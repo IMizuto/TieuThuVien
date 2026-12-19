@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+books_local/
+private_data/
+cache/
+tmp/
+*.log
+node_modules/
+.DS_Store
+Thumbs.db

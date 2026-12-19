@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#F5EFE1" id="meta-theme-color" />
+  <meta name="description" content="Tiểu Thư Viện — đọc truyện đa định dạng, dịch AI song ngữ, TTS và PDF OCR Local-First." />
+  <title>Tiểu Thư Viện</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles/tokens.css" />
+  <link rel="stylesheet" href="./styles/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <p class="eyebrow">Local-First · Warm Folio</p>
+        <h1 class="brand-title">Tiểu <em>Thư Viện</em></h1>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="theme-seg" role="group" aria-label="Chế độ màu giấy">
+          <button type="button" data-theme-set="light" aria-pressed="true">Sáng</button>
+          <button type="button" data-theme-set="sepia" aria-pressed="false">Sepia</button>
+          <button type="button" data-theme-set="dark" aria-pressed="false">Tối</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- VIEW 1: THƯ VIỆN -->
+      <section class="view is-active" id="view-library" aria-label="Thư viện sách">
+        <div class="folio-stage">
+          <div class="folio-stack">
+            <div class="folio-sheet folio-sheet--back" aria-hidden="true"></div>
+            <div class="folio-sheet folio-sheet--mid" aria-hidden="true"></div>
+            <article class="folio-card">
+              <div class="folio-ribbon" aria-hidden="true"></div>
+              <p class="eyebrow">Đợt 1 MVP · Bước 1</p>
+              <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
+              <div class="hairline"></div>
+              <div class="spec-row">
+                <div class="spec-item">
+                  <span class="spec-value">7+</span>
+                  <span class="spec-label">Định dạng</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-value">Hybrid</span>
+                  <span class="spec-label">TTS &amp; OCR</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-value">0 PII</span>
+                  <span class="spec-label">Lưu cục bộ</span>
+                </div>
+              </div>
+              <div class="hairline"></div>
+              <p class="folio-prose drop-cap">
+                Mở truyện <span class="accent-mark">EPUB, MOBI, AZW3, FB2, TXT, HTML và PDF</span> (cả bản scan chữ qua OCR), đọc song ngữ mượt mà với bộ nhớ đệm tại máy và nghe truyện bằng giọng đọc tự nhiên.
+              </p>
+              <div class="folio-actions">
+                <button type="button" class="btn-primary" id="btn-pick-file">Thêm sách vào tủ</button>
+                <button type="button" class="btn-ghost" data-tab-jump="reader">Xem trang mẫu</button>
+                <input type="file" id="file-input" accept=".epub,.mobi,.azw3,.kf8,.fb2,.txt,.html,.htm,.pdf,.md" hidden />
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <div class="drop-zone" id="drop-zone" tabindex="0" role="region" aria-label="Vùng kéo thả tệp sách">
+          <p class="drop-title">Kéo thả tệp truyện vào đây</p>
+          <p class="drop-sub" id="picked-info">Khung Bước 1 đã sẵn sàng — Bước 2 sẽ gắn engine đọc foliate-js &amp; pdf.js.</p>
+        </div>
+
+        <div class="section-head">
+          <h2>Trạng thái hệ thống</h2>
+          <span id="backend-mode">Đang kiểm tra…</span>
+        </div>
+        <ul class="book-list" id="health-list">
+          <li class="book-row">
+            <div class="book-thumb">PY</div>
+            <div class="book-meta">
+              <h3>Máy chủ cục bộ (server.py)</h3>
+              <p id="health-server">Đang kết nối /api/health…</p>
+            </div>
+            <span class="chip" id="chip-server">Chờ</span>
+          </li>
+          <li class="book-row">
+            <div class="book-thumb book-thumb--ochre">TTS</div>
+            <div class="book-meta">
+              <h3>Giọng đọc edge-tts &amp; Web Speech</h3>
+              <p id="health-tts">Tự dùng giọng neural nếu đã cài Python package</p>
+            </div>
+            <span class="chip" id="chip-tts">Chờ</span>
+          </li>
+          <li class="book-row">
+            <div class="book-thumb book-thumb--navy">OCR</div>
+            <div class="book-meta">
+              <h3>Đọc PDF scan (RapidOCR / Tesseract.js)</h3>
+              <p id="health-ocr">Nhận diện trang ảnh theo nhu cầu, nhẹ RAM 8 GB</p>
+            </div>
+            <span class="chip" id="chip-ocr">Chờ</span>
+          </li>
+        </ul>
+      </section>
+
+      <!-- VIEW 2: ĐANG ĐỌC (bản xem thử Warm Folio + song ngữ) -->
+      <section class="view" id="view-reader" aria-label="Trình đọc mẫu">
+        <article class="reader-card">
+          <p class="eyebrow">Bản xem trước · Chương I</p>
+          <h2 class="folio-title">Nhịp giấy <em>song ngữ</em></h2>
+          <div class="hairline"></div>
+          <div class="bilingual-pair">
+            <p class="bilingual-src">A quiet library asks for nothing more than soft light, steady pacing, and room to linger over a good sentence.</p>
+            <p class="bilingual-dst">Một thư viện yên tĩnh chẳng cần gì hơn ngoài ánh sáng dịu, nhịp đọc chậm rãi và khoảng lặng để nán lại trước một câu văn hay.</p>
+          </div>
+          <div class="bilingual-pair">
+            <p class="bilingual-src">Every note, translation, and reading mark stays on your own shelf.</p>
+            <p class="bilingual-dst">Mọi ghi chú, bản dịch và dấu trang đều nằm gọn trên chính giá sách của bạn.</p>
+          </div>
+          <p class="status-note">Bản đọc thật (mở file, chọn câu #220, tô sáng TTS #476 và mini player #218) sẽ được nối ở Bước 2–4.</p>
+        </article>
+      </section>
+
+      <!-- VIEW 3: CÀI ĐẶT -->
+      <section class="view" id="view-settings" aria-label="Cài đặt">
+        <div class="section-head">
+          <h2>Thiết lập cục bộ</h2>
+          <span>Chỉ lưu trên máy này</span>
+        </div>
+        <ul class="settings-list">
+          <li class="settings-row">
+            <div>
+              <strong>Nguồn dịch AI mặc định</strong>
+              <small>Dùng API miễn phí trước hoặc điền khóa cá nhân (BYOK) ở Bước 3.</small>
+            </div>
+            <select class="field-input" id="pref-provider" aria-label="Chọn nguồn dịch">
+              <option value="free">Miễn phí (Google / MyMemory)</option>
+              <option value="openrouter">OpenRouter (BYOK)</option>
+              <option value="gemini">Google Gemini (BYOK)</option>
+              <option value="deepseek">DeepSeek (BYOK)</option>
+              <option value="openai">OpenAI (BYOK)</option>
+              <option value="ollama">Ollama cục bộ</option>
+            </select>
+          </li>
+          <li class="settings-row">
+            <div>
+              <strong>Cỡ chữ đọc truyện</strong>
+              <small>Giá trị áp dụng cho trình đọc khi vào Bước 2.</small>
+            </div>
+            <select class="field-input" id="pref-fontsize" aria-label="Cỡ chữ đọc truyện">
+              <option value="16">Vừa (16px)</option>
+              <option value="18" selected>Thoải mái (18px)</option>
+              <option value="20">Lớn (20px)</option>
+              <option value="22">Rất lớn (22px)</option>
+            </select>
+          </li>
+          <li class="settings-row">
+            <div>
+              <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>
+              <small>Không telemetry, không gửi sách đi đâu ngoài thao tác dịch/TTS do bạn bấm.</small>
+            </div>
+            <span class="chip chip--ok">Local-First</span>
+          </li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <!-- Floating Tab Capsule -->
+  <nav class="tab-capsule" role="tablist" aria-label="Điều hướng chính">
+    <button type="button" class="tab-btn" role="tab" aria-selected="true" data-tab="library">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+      </svg>
+      <span>Thư viện</span>
+    </button>
+    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="reader">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+      </svg>
+      <span>Đang đọc</span>
+    </button>
+    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+      <span>Cài đặt</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

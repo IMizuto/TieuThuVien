@@ -1,0 +1,11 @@
+{
+  "name": "Tiểu Thư Viện",
+  "short_name": "Tiểu Thư Viện",
+  "description": "Đọc truyện đa định dạng, dịch AI song ngữ, TTS và PDF OCR Local-First.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F5EFE1",
+  "theme_color": "#2F5D46",
+  "lang": "vi",
+  "icons": []
+}
