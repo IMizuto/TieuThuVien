@@ -12,6 +12,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles/tokens.css" />
   <link rel="stylesheet" href="./styles/app.css" />
+  <link rel="stylesheet" href="./styles/buttons.css" />
+  <link rel="stylesheet" href="./styles/reader.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -22,7 +24,7 @@
       </div>
 
       <div class="topbar-actions">
-        <div class="theme-seg" role="group" aria-label="Chế độ màu giấy">
+        <div class="theme-seg" id="theme-seg" role="group" aria-label="Chế độ màu giấy">
           <button type="button" data-theme-set="light" aria-pressed="true">Sáng</button>
           <button type="button" data-theme-set="sepia" aria-pressed="false">Sepia</button>
           <button type="button" data-theme-set="dark" aria-pressed="false">Tối</button>
@@ -37,33 +39,95 @@
           <div class="folio-stack">
             <div class="folio-sheet folio-sheet--back" aria-hidden="true"></div>
             <div class="folio-sheet folio-sheet--mid" aria-hidden="true"></div>
-            <article class="folio-card">
+            <article class="folio-card" id="hero-folio-card">
               <div class="folio-ribbon" aria-hidden="true"></div>
-              <p class="eyebrow">Đợt 1 MVP · Bước 1</p>
-              <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
-              <div class="hairline"></div>
-              <div class="spec-row">
-                <div class="spec-item">
-                  <span class="spec-value">7+</span>
-                  <span class="spec-label">Định dạng</span>
+
+              <!-- Empty-library intro state -->
+              <div id="hero-intro">
+                <p class="eyebrow">Đợt 1 MVP · Bước 2</p>
+                <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
+                <div class="hairline"></div>
+                <div class="spec-row">
+                  <div class="spec-item">
+                    <span class="spec-value">7+</span>
+                    <span class="spec-label">Định dạng</span>
+                  </div>
+                  <div class="spec-item">
+                    <span class="spec-value">Offline</span>
+                    <span class="spec-label">foliate + PDF</span>
+                  </div>
+                  <div class="spec-item">
+                    <span class="spec-value">0 PII</span>
+                    <span class="spec-label">Lưu cục bộ</span>
+                  </div>
                 </div>
-                <div class="spec-item">
-                  <span class="spec-value">Hybrid</span>
-                  <span class="spec-label">TTS &amp; OCR</span>
-                </div>
-                <div class="spec-item">
-                  <span class="spec-value">0 PII</span>
-                  <span class="spec-label">Lưu cục bộ</span>
+                <div class="hairline"></div>
+                <p class="folio-prose drop-cap">
+                  Mở truyện <span class="accent-mark">EPUB, MOBI, AZW3, FB2, TXT, HTML và PDF</span> trực tiếp tại máy, tự nhớ vị trí đọc trong IndexedDB và sẵn sàng dịch AI song ngữ &amp; nghe TTS.
+                </p>
+              </div>
+
+              <!-- Continue Reading recent book state (cover + #050 tilt + #058 progress) -->
+              <div class="hero-resume" id="hero-resume" hidden>
+                <button type="button" class="hero-cover" id="hero-cover-btn" aria-label="Đọc tiếp sách gần nhất"></button>
+                <div class="hero-resume-info">
+                  <p class="eyebrow">Đang đọc gần nhất</p>
+                  <h2 class="hero-resume-title" id="hero-resume-title">—</h2>
+                  <p class="hero-resume-meta" id="hero-resume-meta">—</p>
+                  <p class="hero-resume-chap" id="hero-resume-chap"></p>
+                  <div class="hero-progress">
+                    <span class="hero-progress-track"><i id="hero-progress-fill" style="width:0%"></i></span>
+                    <span class="hero-progress-pct" id="hero-progress-pct">0%</span>
+                  </div>
                 </div>
               </div>
-              <div class="hairline"></div>
-              <p class="folio-prose drop-cap">
-                Mở truyện <span class="accent-mark">EPUB, MOBI, AZW3, FB2, TXT, HTML và PDF</span> (cả bản scan chữ qua OCR), đọc song ngữ mượt mà với bộ nhớ đệm tại máy và nghe truyện bằng giọng đọc tự nhiên.
-              </p>
+
               <div class="folio-actions">
-                <button type="button" class="btn-primary" id="btn-pick-file">Thêm sách vào tủ</button>
-                <button type="button" class="btn-ghost" data-tab-jump="reader">Xem trang mẫu</button>
-                <input type="file" id="file-input" accept=".epub,.mobi,.azw3,.kf8,.fb2,.txt,.html,.htm,.pdf,.md" hidden />
+                <button type="button" class="btn-primary" id="btn-hero-resume" hidden>Đọc tiếp</button>
+                <!-- Lucian #010 Split action button -->
+                <div class="ux u010" id="split-add-book" data-state="idle" data-open="0">
+                  <div class="u010-grp">
+                    <button class="u010-main" type="button">
+                      <span class="u010-ic" aria-hidden="true">
+                        <svg class="u010-go" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                        <svg class="u010-spin" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 8 8"/></svg>
+                        <svg class="u010-ok" viewBox="0 0 24 24"><path d="M5.5 12.5l4.2 4.2L18.5 8"/></svg>
+                      </span>
+                      <span class="u010-labs"><span class="u010-lab">Thêm sách vào tủ</span></span>
+                      <span class="u010-bar" aria-hidden="true"></span>
+                    </button>
+                    <span class="u010-div" aria-hidden="true"></span>
+                    <button class="u010-caret" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Chọn cách thêm hoặc mở sách">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></svg>
+                    </button>
+                  </div>
+                  <ul class="u010-menu" role="menu" aria-label="Tùy chọn thêm sách">
+                    <li role="none">
+                      <button class="u010-opt" type="button" role="menuitemradio" aria-checked="true" data-action="pick" data-mode="Thêm sách vào tủ">
+                        <span class="u010-oi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6M9 15h6"/></svg></span>
+                        <span><b>Chọn tệp từ máy</b><small>EPUB, MOBI, AZW3, FB2, PDF, TXT</small></span>
+                        <span class="u010-chk" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.5 6.2l2.2 2.2L9.5 3.6"/></svg></span>
+                      </button>
+                    </li>
+                    <li role="none">
+                      <button class="u010-opt" type="button" role="menuitemradio" aria-checked="false" data-action="paste" data-mode="Dán văn bản nhanh">
+                        <span class="u010-oi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg></span>
+                        <span><b>Dán văn bản nhanh</b><small>Lưu chương truyện hoặc đoạn cần đọc</small></span>
+                        <span class="u010-chk" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.5 6.2l2.2 2.2L9.5 3.6"/></svg></span>
+                      </button>
+                    </li>
+                    <li role="none">
+                      <button class="u010-opt" type="button" role="menuitemradio" aria-checked="false" data-action="recent" data-mode="Đọc tiếp gần nhất">
+                        <span class="u010-oi" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+                        <span><b>Đọc tiếp gần nhất</b><small>Mở lại đúng vị trí đang dở</small></span>
+                        <span class="u010-chk" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M2.5 6.2l2.2 2.2L9.5 3.6"/></svg></span>
+                      </button>
+                    </li>
+                  </ul>
+                  <span class="u010-live" aria-live="polite"></span>
+                </div>
+                <button type="button" class="btn-ghost" data-tab-jump="reader">Trang đọc</button>
+                <input type="file" id="file-input" accept=".epub,.mobi,.azw3,.kf8,.fb2,.fbz,.cbz,.txt,.html,.htm,.pdf,.md" hidden />
               </div>
             </article>
           </div>
@@ -71,8 +135,16 @@
 
         <div class="drop-zone" id="drop-zone" tabindex="0" role="region" aria-label="Vùng kéo thả tệp sách">
           <p class="drop-title">Kéo thả tệp truyện vào đây</p>
-          <p class="drop-sub" id="picked-info">Khung Bước 1 đã sẵn sàng — Bước 2 sẽ gắn engine đọc foliate-js &amp; pdf.js.</p>
+          <p class="drop-sub" id="picked-info">Lưu trực tiếp trong IndexedDB máy bạn — đọc offline 100%, không tải lên máy chủ.</p>
         </div>
+
+        <!-- Tủ sách cá nhân -->
+        <div class="section-head">
+          <h2>Tủ sách của bạn</h2>
+          <span id="library-count">0 cuốn</span>
+        </div>
+        <p class="shelf-empty" id="library-empty">Chưa có sách nào trên giá. Bấm <strong>Thêm sách vào tủ</strong> hoặc kéo thả tệp vào vùng phía trên.</p>
+        <ul class="book-list" id="library-list"></ul>
 
         <div class="section-head">
           <h2>Trạng thái hệ thống</h2>
@@ -106,9 +178,163 @@
         </ul>
       </section>
 
-      <!-- VIEW 2: ĐANG ĐỌC (bản xem thử Warm Folio + song ngữ) -->
-      <section class="view" id="view-reader" aria-label="Trình đọc mẫu">
-        <article class="reader-card">
+      <!-- VIEW 2: ĐANG ĐỌC (Fullscreen Immersive Reader) -->
+      <section class="view" id="view-reader" aria-label="Trình đọc">
+        <div class="reader-shell" id="reader-shell" hidden>
+          <!-- Auto-hiding Top HUD -->
+          <header class="reader-hud-top" id="reader-hud-top">
+            <button type="button" class="hud-icon-btn" id="btn-reader-back" aria-label="Về tủ sách">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <div class="hud-title-wrap">
+              <h2 id="reader-title">Đang mở sách…</h2>
+              <div class="hud-sub"><span id="reader-meta"></span> · <span id="reader-progress">0%</span></div>
+            </div>
+            <!-- Lucian #012 Bookmark ribbon -->
+            <div class="ux u012" id="reader-bookmark">
+              <button class="u012-btn" type="button" aria-pressed="false" aria-label="Đánh dấu trang hiện tại">
+                <span class="u012-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 30">
+                    <path class="u012-in" d="M3 2h18a1.5 1.5 0 0 1 1.5 1.5V27l-10.5-7L1.5 27V3.5A1.5 1.5 0 0 1 3 2z"/>
+                    <path class="u012-out" d="M3 2h18a1.5 1.5 0 0 1 1.5 1.5V27l-10.5-7L1.5 27V3.5A1.5 1.5 0 0 1 3 2z"/>
+                  </svg>
+                </span>
+                <span class="u012-p" style="--a:0deg" aria-hidden="true"></span>
+                <span class="u012-p" style="--a:60deg" aria-hidden="true"></span>
+                <span class="u012-p" style="--a:120deg" aria-hidden="true"></span>
+                <span class="u012-p" style="--a:180deg" aria-hidden="true"></span>
+                <span class="u012-p" style="--a:240deg" aria-hidden="true"></span>
+                <span class="u012-p" style="--a:300deg" aria-hidden="true"></span>
+              </button>
+              <span class="u012-num" id="reader-bm-count">0</span>
+            </div>
+            <button type="button" class="hud-icon-btn" id="btn-reader-toc" aria-label="Mục lục và dấu trang">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16"/></svg>
+            </button>
+            <button type="button" class="hud-icon-btn" id="btn-reader-fs" aria-label="Toàn màn hình">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
+          </header>
+
+          <!-- Fullscreen Reading Stage -->
+          <div class="reader-ocr-banner" id="reader-ocr-banner" hidden>
+            Trang PDF này có rất ít hoặc không có lớp văn bản nhúng (PDF ảnh/scan). Bước 5 sẽ gắn OCR (RapidOCR / Tesseract.js) để bóc chữ, dịch và đọc TTS.
+          </div>
+          <div class="reader-stage" id="reader-stage"></div>
+
+          <!-- Ambient corner menu button (desktop-friendly when HUD hidden) -->
+          <button type="button" class="reader-hud-fab" id="btn-reader-hud-fab" aria-label="Hiện thanh công cụ đọc" title="Hiện công cụ (phím H)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+
+          <!-- Chapter Edge Quick Nav Bar (shown when at top or bottom of a chapter) -->
+          <div class="reader-edge-nav" id="reader-edge-nav" hidden>
+            <button type="button" class="btn-mini" id="btn-edge-prev">← Chương trước</button>
+            <button type="button" class="btn-mini btn-mini--active" id="btn-edge-next">Chương sau →</button>
+          </div>
+
+          <!-- #085 Overscroll Pull Gates (Previous / Next Chapter) -->
+          <div class="ux u085-gate u085-gate--prev" id="reader-gate-prev" aria-hidden="true">
+            <span class="u085-ring"><svg viewBox="0 0 36 36"><circle class="tr" cx="18" cy="18" r="14" pathLength="100"/><circle class="pr" cx="18" cy="18" r="14" pathLength="100"/></svg></span>
+            <span id="reader-gate-prev-txt">Kéo thêm về chương trước</span>
+          </div>
+          <div class="ux u085-gate u085-gate--next" id="reader-gate-next" aria-hidden="true">
+            <span class="u085-ring"><svg viewBox="0 0 36 36"><circle class="tr" cx="18" cy="18" r="14" pathLength="100"/><circle class="pr" cx="18" cy="18" r="14" pathLength="100"/></svg></span>
+            <span id="reader-gate-next-txt">Kéo thêm sang chương sau</span>
+          </div>
+
+          <!-- #058 Ambient Progress Footer (visible when HUD hidden) -->
+          <div class="reader-ambient" id="reader-ambient">
+            <span class="reader-ambient-chap" id="reader-ambient-chap"></span>
+            <span class="reader-ambient-pct" id="reader-ambient-pct">0%</span>
+          </div>
+          <div class="reader-ambient-line" aria-hidden="true"><i id="reader-ambient-fill"></i></div>
+          <div class="reader-tap-hint" id="reader-tap-hint">Chạm giữa màn hình để ẩn / hiện công cụ</div>
+
+          <!-- Auto-hiding Bottom HUD -->
+          <footer class="reader-hud-bottom" id="reader-hud-bottom">
+            <!-- #017 Tilting bubble progress slider -->
+            <div class="ux u017-wrap" id="reader-slider-wrap">
+              <div class="u017-range-box" id="reader-range-box">
+                <span class="u017-bubble" id="reader-range-bubble">0%</span>
+                <input type="range" class="u017-input" id="reader-progress-slider" min="0" max="100" step="0.5" value="0" aria-label="Tiến độ đọc" />
+              </div>
+              <span class="u017-label" id="reader-slider-label">0%</span>
+            </div>
+            <div class="hud-actions">
+              <button type="button" class="hud-act-btn is-active" id="btn-hud-flow">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></svg>
+                <span id="hud-flow-label">Cuộn dọc</span>
+              </button>
+              <button type="button" class="hud-act-btn" id="btn-hud-aa">
+                <span class="hud-act-aa" aria-hidden="true">Aa</span>
+                <span>Hiển thị</span>
+              </button>
+              <button type="button" class="hud-act-btn" id="btn-hud-translate">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
+                <span>Dịch</span>
+              </button>
+              <button type="button" class="hud-act-btn" id="btn-hud-tts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <span>Đọc to</span>
+              </button>
+            </div>
+          </footer>
+
+          <!-- Shared Backdrop for Sheets & Drawer -->
+          <div class="u336-backdrop" id="reader-backdrop"></div>
+
+          <!-- #336 Bottom Sheet (Aa Appearance & Reading Controls) -->
+          <aside class="ux u336-sheet" id="reader-aa-sheet" role="dialog" aria-label="Tùy chỉnh hiển thị đọc">
+            <div class="u336-handle" aria-hidden="true"></div>
+            <div class="u336-head">
+              <strong>Tùy chỉnh đọc</strong>
+              <button type="button" class="btn-mini" id="btn-aa-close">Xong</button>
+            </div>
+            <div class="u336-group">
+              <span class="u336-group-label">Màu nền giấy</span>
+              <div class="u336-pills">
+                <button type="button" class="u336-pill u336-theme-light" data-aa-theme="light">Sáng</button>
+                <button type="button" class="u336-pill u336-theme-sepia" data-aa-theme="sepia">Sepia</button>
+                <button type="button" class="u336-pill u336-theme-dark" data-aa-theme="dark">Tối</button>
+              </div>
+            </div>
+            <div class="u336-group">
+              <span class="u336-group-label">Cỡ chữ (<span id="aa-fs-val">18</span>px)</span>
+              <div class="u017-wrap" style="max-width:none">
+                <div class="u017-range-box" id="aa-fs-box">
+                  <span class="u017-bubble" id="aa-fs-bubble">18px</span>
+                  <input type="range" class="u017-input" id="aa-fs-slider" min="14" max="28" step="1" value="18" aria-label="Cỡ chữ đọc" />
+                </div>
+              </div>
+            </div>
+            <div class="u336-group">
+              <span class="u336-group-label">Giãn dòng</span>
+              <div class="u336-pills">
+                <button type="button" class="u336-pill" data-aa-lh="1.5">Gọn</button>
+                <button type="button" class="u336-pill is-on" data-aa-lh="1.78">Vừa</button>
+                <button type="button" class="u336-pill" data-aa-lh="2.05">Thoáng</button>
+              </div>
+            </div>
+          </aside>
+
+          <!-- #275 Scroll-following TOC & Bookmarks Drawer -->
+          <aside class="ux u275-drawer" id="reader-drawer" role="dialog" aria-label="Mục lục và dấu trang">
+            <div class="reader-drawer-head">
+              <strong>Điều hướng</strong>
+              <button type="button" class="btn-mini" id="btn-drawer-close">Đóng</button>
+            </div>
+            <div class="u275-tabs" role="tablist">
+              <button type="button" class="u275-tab is-on" data-drawer-tab="toc">Mục lục</button>
+              <button type="button" class="u275-tab" data-drawer-tab="bm">Dấu trang</button>
+            </div>
+            <div class="u275-body" id="reader-toc-panel"></div>
+            <div class="u275-body" id="reader-bm-panel" hidden></div>
+          </aside>
+        </div>
+
+        <!-- Mẫu xem trước khi chưa mở sách thật -->
+        <article class="reader-card" id="reader-placeholder">
           <p class="eyebrow">Bản xem trước · Chương I</p>
           <h2 class="folio-title">Nhịp giấy <em>song ngữ</em></h2>
           <div class="hairline"></div>
@@ -120,7 +346,7 @@
             <p class="bilingual-src">Every note, translation, and reading mark stays on your own shelf.</p>
             <p class="bilingual-dst">Mọi ghi chú, bản dịch và dấu trang đều nằm gọn trên chính giá sách của bạn.</p>
           </div>
-          <p class="status-note">Bản đọc thật (mở file, chọn câu #220, tô sáng TTS #476 và mini player #218) sẽ được nối ở Bước 2–4.</p>
+          <p class="status-note">Chọn hoặc dán một cuốn sách ở tab <strong>Thư viện</strong> để vào chế độ đọc <strong>Fullscreen</strong> (chạm giữa màn hình để ẩn/hiện công cụ, kéo mạnh để qua chương).</p>
         </article>
       </section>
 
@@ -148,7 +374,7 @@
           <li class="settings-row">
             <div>
               <strong>Cỡ chữ đọc truyện</strong>
-              <small>Giá trị áp dụng cho trình đọc khi vào Bước 2.</small>
+              <small>Áp dụng trực tiếp cho trình đọc TXT/MD/HTML và EPUB/MOBI/FB2.</small>
             </div>
             <select class="field-input" id="pref-fontsize" aria-label="Cỡ chữ đọc truyện">
               <option value="16">Vừa (16px)</option>
@@ -160,7 +386,7 @@
           <li class="settings-row">
             <div>
               <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>
-              <small>Không telemetry, không gửi sách đi đâu ngoài thao tác dịch/TTS do bạn bấm.</small>
+              <small>Toàn bộ sách và tiến độ nằm trong IndexedDB máy bạn, không gửi ra ngoài.</small>
             </div>
             <span class="chip chip--ok">Local-First</span>
           </li>
@@ -168,6 +394,30 @@
       </section>
     </main>
   </div>
+
+  <!-- Quick Paste Dialog -->
+  <div class="modal-backdrop" id="paste-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="paste-modal-title">
+      <h3 id="paste-modal-title">Dán văn bản đọc nhanh</h3>
+      <input type="text" class="modal-field" id="paste-title" placeholder="Tiêu đề (ví dụ: Chương 1 — The Little Prince)" />
+      <textarea class="modal-field modal-textarea" id="paste-content" placeholder="Dán nội dung truyện, bài báo hoặc đoạn văn song ngữ vào đây…"></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="paste-cancel">Hủy</button>
+        <button type="button" class="btn-primary" id="paste-save">Lưu &amp; Mở đọc</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lucian #450 Back to top with reading progress ring -->
+  <button type="button" class="ux u450-top is-hide" id="btn-back-top" aria-label="Lên đầu trang">
+    <svg class="rg" viewBox="0 0 44 44" aria-hidden="true">
+      <circle class="tr" cx="22" cy="22" r="19.5" />
+      <circle class="pr" cx="22" cy="22" r="19.5" />
+    </svg>
+    <svg class="ar" viewBox="0 0 18 18" aria-hidden="true">
+      <path d="M9 14.5V4M4.5 8 9 3.5 13.5 8" />
+    </svg>
+  </button>
 
   <!-- Floating Tab Capsule -->
   <nav class="tab-capsule" role="tablist" aria-label="Điều hướng chính">
@@ -196,6 +446,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./app.js" defer></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

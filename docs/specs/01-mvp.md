@@ -9,7 +9,7 @@
 | Bước | Đầu việc | Tệp dự kiến | Tiêu chí đạt (Verify) | Trạng thái |
 | :-: | :--- | :--- | :--- | :---: |
 | 1 | Khung dự án, `AGENTS.md`, `.gitignore`, `git init`, `tokens.css` (`Warm Folio` + `--ux-*`), PWA shell, `server.py` | `AGENTS.md`, `index.html`, `styles/tokens.css`, `styles/app.css`, `app.js`, `server.py`, `manifest.webmanifest`, `sw.js` | `localhost:8787` chạy OK, `/api/health` trả JSON, chuyển 3 theme mượt, 0 lỗi Console | `[x]` |
-| 2 | Tích hợp `foliate-js` + `pdf.js` đọc EPUB/MOBI/AZW3/FB2/TXT/HTML/PDF text + lưu thư viện & tiến độ `IndexedDB` + nút `#010`, `#003`, `#012`, `#450`, `#416` | `js/db.js`, `js/library.js`, `js/reader.js`, `vendor/*` | Mở thật file EPUB/TXT/PDF, reload giữ nguyên vị trí đọc | `[ ]` |
+| 2 | Tích hợp `foliate-js` + `pdf.js` đọc EPUB/MOBI/AZW3/FB2/TXT/HTML/PDF text + lưu thư viện & tiến độ `IndexedDB` + nút `#010`, `#003`, `#012`, `#450`, `#416` | `js/db.js`, `js/library.js`, `js/reader.js`, `vendor/*` | Mở thật file EPUB/TXT/PDF, reload giữ nguyên vị trí đọc | `[x]` |
 | 3 | Dịch AI song ngữ (xen kẽ + chạm câu `#220`) đa nguồn BYOK/miễn phí + cache `IndexedDB` | `js/translate.js`, `js/bilingual.js` | Dịch đoạn & cả chương, reload không gọi lại API đã cache | `[ ]` |
 | 4 | TTS Hybrid (`edge-tts` qua `server.py` + fallback Web Speech) + `#476` highlight + `#218` mini player + `#007` play–pause | `server.py`, `js/tts.js`, `styles/tts.css` | Đọc Việt/Anh mượt, highlight khớp đoạn/từ, thu gọn mini player | `[ ]` |
 | 5 | PDF OCR Hybrid (tự nhận PDF scan → `RapidOCR` theo trang / fallback `tesseract.js`) + cache text OCR | `server.py`, `js/ocr.js` | OCR 1 trang PDF ảnh/scan ra chữ để dịch & TTS được | `[ ]` |

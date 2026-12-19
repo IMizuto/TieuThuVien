@@ -1,168 +1,433 @@
-/* Tiểu Thư Viện — Step 1 App Shell (Warm Folio + Circular theme reveal #219) */
-(() => {
-  const THEME_KEY = 'ttv.theme';
-  const PREF_KEY = 'ttv.prefs';
-  const META_COLORS = { light: '#F5EFE1', sepia: '#E9DEC5', dark: '#120D08' };
-  const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* Tiểu Thư Viện — Step 2 App Orchestrator (ES Module)
+ * Connects Warm Folio shell, Lucian controls (#219, #416, #010, #003, #012, #450),
+ * IndexedDB library, and Hybrid Reader (TXT/MD/HTML + lazy foliate-js + lazy pdf.js).
+ */
 
-  const toastEl = document.getElementById('toast');
-  let toastTimer = null;
+import {
+  initJellySegmented,
+  initSplitAction,
+  initBookmarkRibbon,
+  initBackToTop
+} from './js/ui-buttons.js';
+import { createLibrary } from './js/library.js';
+import { createReader } from './js/reader.js';
+import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 
-  function showToast(msg) {
-    if (!toastEl) return;
-    toastEl.textContent = msg;
-    toastEl.classList.add('is-show');
+const THEME_KEY = 'ttv.theme';
+const PREF_KEY = 'ttv.prefs';
+const META_COLORS = { light: '#F5EFE1', sepia: '#E9DEC5', dark: '#120D08' };
+const reduceMotion = () =>
+  window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const toastEl = document.getElementById('toast');
+let toastTimer = null;
+
+function showToast(msg, ms = 2600) {
+  if (!toastEl) return;
+  toastEl.replaceChildren(document.createTextNode(msg));
+  toastEl.classList.add('is-show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), ms);
+}
+
+function showToastUndo(msg, onUndo) {
+  if (!toastEl) return;
+  const wrap = document.createElement('span');
+  wrap.className = 'toast-undo';
+  const txt = document.createElement('span');
+  txt.textContent = msg;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'toast-undo-btn';
+  btn.textContent = 'Hoàn tác';
+  btn.addEventListener('click', () => {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), 2600);
-  }
+    toastEl.classList.remove('is-show');
+    if (onUndo) onUndo();
+  });
+  wrap.append(txt, btn);
+  toastEl.replaceChildren(wrap);
+  toastEl.classList.add('is-show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), 5200);
+}
 
-  function applyTheme(theme) {
-    const valid = ['light', 'sepia', 'dark'].includes(theme) ? theme : 'light';
-    document.documentElement.setAttribute('data-theme', valid);
-    const meta = document.getElementById('meta-theme-color');
-    if (meta) meta.setAttribute('content', META_COLORS[valid]);
-    document.querySelectorAll('[data-theme-set]').forEach((btn) => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.themeSet === valid));
-    });
-    try { localStorage.setItem(THEME_KEY, valid); } catch (_) {}
-  }
+function getPrefs() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch (_) {}
+  return {
+    theme: document.documentElement.getAttribute('data-theme') || 'light',
+    provider: saved.provider || 'free',
+    fontSize: saved.fontSize || '18'
+  };
+}
 
-  function switchThemeWithReveal(theme, originBtn) {
-    if (reduceMotion() || !document.startViewTransition || !originBtn) {
-      applyTheme(theme);
-      return;
-    }
-    const rect = originBtn.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-    const endRadius = Math.hypot(
-      Math.max(x, window.innerWidth - x),
-      Math.max(y, window.innerHeight - y)
-    );
-    const transition = document.startViewTransition(() => applyTheme(theme));
-    transition.ready.then(() => {
-      document.documentElement.animate(
-        {
-          clipPath: [
-            `circle(0px at ${x}px ${y}px)`,
-            `circle(${endRadius}px at ${x}px ${y}px)`
-          ]
-        },
-        { duration: 420, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::view-transition-new(root)' }
-      );
-    }).catch(() => {});
-  }
+let reader = null;
+let jellyTheme = null;
+let backToTop = null;
+let bookmarkRibbon = null;
+let currentTab = 'library';
 
-  function switchTab(tabId) {
-    document.querySelectorAll('.view').forEach((v) => {
-      v.classList.toggle('is-active', v.id === `view-${tabId}`);
-    });
-    document.querySelectorAll('.tab-btn').forEach((b) => {
-      b.setAttribute('aria-selected', String(b.dataset.tab === tabId));
-    });
-    window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
-  }
-
-  function initPrefs() {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch (_) {}
-    const provider = document.getElementById('pref-provider');
-    const fontSize = document.getElementById('pref-fontsize');
-    if (provider && saved.provider) provider.value = saved.provider;
-    if (fontSize && saved.fontSize) fontSize.value = saved.fontSize;
-
-    const persist = () => {
-      const next = {
-        provider: provider ? provider.value : 'free',
-        fontSize: fontSize ? fontSize.value : '18'
-      };
-      try { localStorage.setItem(PREF_KEY, JSON.stringify(next)); } catch (_) {}
-      showToast('Đã lưu cài đặt cục bộ');
-    };
-    if (provider) provider.addEventListener('change', persist);
-    if (fontSize) fontSize.addEventListener('change', persist);
-  }
-
-  function handleFiles(files) {
-    if (!files || !files.length) return;
-    const f = files[0];
-    const mb = (f.size / (1024 * 1024)).toFixed(2);
-    const info = document.getElementById('picked-info');
-    if (info) {
-      info.textContent = `Đã nhận: ${f.name} (${mb} MB). Bước 2 sẽ mở đọc trực tiếp và lưu vào IndexedDB.`;
-    }
-    showToast(`Đã chọn ${f.name}`);
-  }
-
-  function initDropZone() {
-    const pickBtn = document.getElementById('btn-pick-file');
-    const input = document.getElementById('file-input');
-    const zone = document.getElementById('drop-zone');
-    if (pickBtn && input) pickBtn.addEventListener('click', () => input.click());
-    if (input) input.addEventListener('change', () => handleFiles(input.files));
-    if (zone) {
-      ['dragenter', 'dragover'].forEach((evt) => {
-        zone.addEventListener(evt, (e) => { e.preventDefault(); zone.classList.add('is-drag'); });
-      });
-      ['dragleave', 'drop'].forEach((evt) => {
-        zone.addEventListener(evt, (e) => { e.preventDefault(); zone.classList.remove('is-drag'); });
-      });
-      zone.addEventListener('drop', (e) => handleFiles(e.dataTransfer && e.dataTransfer.files));
-    }
-  }
-
-  function setChip(id, text, ok) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = text;
-    el.classList.toggle('chip--ok', Boolean(ok));
-  }
-
-  async function checkHealth() {
-    const mode = document.getElementById('backend-mode');
-    const hServer = document.getElementById('health-server');
-    const hTts = document.getElementById('health-tts');
-    const hOcr = document.getElementById('health-ocr');
-    try {
-      const res = await fetch('./api/health', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (mode) mode.textContent = `Python ${data.python}`;
-      if (hServer) hServer.textContent = `Sẵn sàng tại ${location.host}`;
-      setChip('chip-server', 'Online', true);
-      if (hTts) hTts.textContent = data.edge_tts ? 'edge-tts sẵn sàng (giọng Neural)' : 'Chưa cài edge-tts — dùng Web Speech API';
-      setChip('chip-tts', data.edge_tts ? 'Neural' : 'Fallback', data.edge_tts);
-      if (hOcr) hOcr.textContent = data.rapidocr ? 'RapidOCR (ONNX CPU) sẵn sàng' : 'Chưa cài RapidOCR — fallback Tesseract.js';
-      setChip('chip-ocr', data.rapidocr ? 'ONNX' : 'Browser', data.rapidocr);
-    } catch (_) {
-      if (mode) mode.textContent = 'Chế độ tĩnh';
-      if (hServer) hServer.textContent = 'Chưa bật server.py (vẫn đọc offline được ở Bước 2)';
-      setChip('chip-server', 'Tĩnh', false);
-      setChip('chip-tts', 'Web Speech', false);
-      setChip('chip-ocr', 'Tesseract', false);
-    }
-  }
-
-  // Boot
-  let savedTheme = 'light';
-  try { savedTheme = localStorage.getItem(THEME_KEY) || 'light'; } catch (_) {}
-  applyTheme(savedTheme);
-
+function applyTheme(theme) {
+  const valid = ['light', 'sepia', 'dark'].includes(theme) ? theme : 'light';
+  document.documentElement.setAttribute('data-theme', valid);
+  const meta = document.getElementById('meta-theme-color');
+  if (meta) meta.setAttribute('content', META_COLORS[valid]);
   document.querySelectorAll('[data-theme-set]').forEach((btn) => {
-    btn.addEventListener('click', () => switchThemeWithReveal(btn.dataset.themeSet, btn));
+    btn.setAttribute('aria-pressed', String(btn.dataset.themeSet === valid));
   });
-  document.querySelectorAll('[data-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-  });
-  document.querySelectorAll('[data-tab-jump]').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tabJump));
-  });
+  try { localStorage.setItem(THEME_KEY, valid); } catch (_) {}
+  if (reader) reader.applyAppearance({ theme: valid });
+}
 
-  initPrefs();
-  initDropZone();
-  checkHealth();
-
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+function switchThemeWithReveal(theme, originBtn) {
+  if (reduceMotion() || !document.startViewTransition || !originBtn) {
+    applyTheme(theme);
+    return;
   }
-})();
+  const rect = originBtn.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const endRadius = Math.hypot(
+    Math.max(x, window.innerWidth - x),
+    Math.max(y, window.innerHeight - y)
+  );
+  const transition = document.startViewTransition(() => applyTheme(theme));
+  transition.ready.then(() => {
+    document.documentElement.animate(
+      {
+        clipPath: [
+          `circle(0px at ${x}px ${y}px)`,
+          `circle(${endRadius}px at ${x}px ${y}px)`
+        ]
+      },
+      { duration: 420, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::view-transition-new(root)' }
+    );
+  }).catch(() => {});
+}
+
+function switchTab(tabId) {
+  currentTab = tabId;
+  if (tabId !== 'reader') {
+    reader?.exitFullscreen();
+  } else if (reader?.getActive()) {
+    document.body.classList.add('is-reading');
+  }
+  document.querySelectorAll('.view').forEach((v) => {
+    v.classList.toggle('is-active', v.id === `view-${tabId}`);
+  });
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.tab === tabId));
+  });
+  if (tabId === 'library' && library) library.refresh().catch(() => {});
+  updateBackToTopVisibility();
+  window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
+}
+
+function updateBackToTopVisibility() {
+  if (!backToTop) return;
+  const activeBook = reader?.getActive();
+  const scrolled = window.scrollY > 220;
+  if (currentTab === 'reader' && activeBook) {
+    backToTop.setVisible(scrolled || activeBook.currentFraction > 0.05);
+    backToTop.setProgress(activeBook.currentFraction || 0);
+  } else {
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    backToTop.setVisible(scrolled);
+    backToTop.setProgress(window.scrollY / maxScroll);
+  }
+}
+
+function initPrefs() {
+  const saved = getPrefs();
+  const provider = document.getElementById('pref-provider');
+  const fontSize = document.getElementById('pref-fontsize');
+  if (provider) provider.value = saved.provider;
+  if (fontSize) fontSize.value = saved.fontSize;
+
+  const persist = () => {
+    const next = {
+      provider: provider ? provider.value : 'free',
+      fontSize: fontSize ? fontSize.value : '18'
+    };
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(next)); } catch (_) {}
+    if (reader) reader.applyAppearance({ fontSize: next.fontSize });
+    showToast('Đã lưu cài đặt cục bộ');
+  };
+  if (provider) provider.addEventListener('change', persist);
+  if (fontSize) fontSize.addEventListener('change', persist);
+}
+
+// Initialize Reader & Library
+const readerShell = document.getElementById('reader-shell');
+const readerPlaceholder = document.getElementById('reader-placeholder');
+
+bookmarkRibbon = initBookmarkRibbon(document.getElementById('reader-bookmark'), async () => {
+  return reader ? reader.toggleBookmark() : null;
+});
+
+backToTop = initBackToTop(document.getElementById('btn-back-top'));
+
+reader = createReader({
+  stageEl: document.getElementById('reader-stage'),
+  titleEl: document.getElementById('reader-title'),
+  metaEl: document.getElementById('reader-meta'),
+  progressEl: document.getElementById('reader-progress'),
+  tocPanelEl: document.getElementById('reader-toc-panel'),
+  bookmarksPanelEl: document.getElementById('reader-bm-panel'),
+  ocrBannerEl: document.getElementById('reader-ocr-banner'),
+  onProgressChange: (frac) => {
+    if (backToTop && currentTab === 'reader') backToTop.setProgress(frac);
+  },
+  onBookmarkState: (active, count) => {
+    if (bookmarkRibbon) bookmarkRibbon.setState(active, count);
+  },
+  onThemeChange: (theme) => {
+    applyTheme(theme);
+    jellyTheme?.sync(theme, true);
+  },
+  onFontSizeChange: (fs) => {
+    const sel = document.getElementById('pref-fontsize');
+    if (sel) sel.value = String(fs);
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+      localStorage.setItem(PREF_KEY, JSON.stringify({ ...saved, fontSize: String(fs) }));
+    } catch (_) {}
+  },
+  onBack: () => switchTab('library'),
+  onToast: showToast
+});
+
+async function openBookInReader(meta, blob) {
+  if (readerShell) readerShell.hidden = false;
+  if (readerPlaceholder) readerPlaceholder.hidden = true;
+  switchTab('reader');
+  await reader.open(meta, blob, getPrefs());
+  updateBackToTopVisibility();
+}
+
+const heroIntroEl = document.getElementById('hero-intro');
+const heroResumeEl = document.getElementById('hero-resume');
+const heroCoverBtn = document.getElementById('hero-cover-btn');
+const heroResumeTitle = document.getElementById('hero-resume-title');
+const heroResumeMeta = document.getElementById('hero-resume-meta');
+const heroResumeChap = document.getElementById('hero-resume-chap');
+const heroProgressFill = document.getElementById('hero-progress-fill');
+const heroProgressPct = document.getElementById('hero-progress-pct');
+const btnHeroResume = document.getElementById('btn-hero-resume');
+const btnHeroJump = document.querySelector('[data-tab-jump="reader"]');
+
+let recentBookId = null;
+
+function renderHeroContinue(books = []) {
+  const recent = books[0] || null;
+  const hasBook = Boolean(recent);
+  if (heroIntroEl) heroIntroEl.hidden = hasBook;
+  if (heroResumeEl) heroResumeEl.hidden = !hasBook;
+  if (btnHeroResume) btnHeroResume.hidden = !hasBook;
+  if (btnHeroJump) btnHeroJump.hidden = hasBook;
+  if (!recent) {
+    recentBookId = null;
+    return;
+  }
+
+  recentBookId = recent.id;
+  const pct = Math.round((Number(recent.progress) || 0) * 100);
+  if (heroResumeTitle) heroResumeTitle.textContent = recent.title;
+  const fmt = (recent.format || 'TXT').toUpperCase();
+  if (heroResumeMeta) heroResumeMeta.textContent = `${recent.author ? recent.author + ' · ' : ''}${fmt}`;
+  if (heroResumeChap) {
+    heroResumeChap.textContent = recent.lastChapter && recent.lastChapter !== recent.title
+      ? recent.lastChapter
+      : (pct > 0 ? 'Đang đọc dở' : 'Chưa bắt đầu đọc');
+  }
+  if (heroProgressFill) heroProgressFill.style.width = `${pct}%`;
+  if (heroProgressPct) heroProgressPct.textContent = `${pct}%`;
+
+  if (heroCoverBtn) {
+    heroCoverBtn.replaceChildren();
+    if (recent.coverDataUrl) {
+      const img = document.createElement('img');
+      img.src = recent.coverDataUrl;
+      img.alt = `Bìa ${recent.title}`;
+      heroCoverBtn.append(img);
+    } else {
+      const fb = document.createElement('span');
+      fb.className = `hero-cover-fallback ${coverToneClass(recent.format)}`;
+      const fmtSpan = document.createElement('span');
+      fmtSpan.className = 'hero-cover-fmt';
+      fmtSpan.textContent = fmt;
+      const tSpan = document.createElement('span');
+      tSpan.className = 'hero-cover-title';
+      tSpan.textContent = recent.title;
+      fb.append(fmtSpan, tSpan);
+      heroCoverBtn.append(fb);
+    }
+    bindCoverSpotlightTilt(heroCoverBtn);
+  }
+}
+
+btnHeroResume?.addEventListener('click', () => {
+  if (recentBookId) library.openById(recentBookId);
+});
+heroCoverBtn?.addEventListener('click', () => {
+  if (recentBookId) library.openById(recentBookId);
+});
+
+const library = createLibrary({
+  listEl: document.getElementById('library-list'),
+  countEl: document.getElementById('library-count'),
+  emptyEl: document.getElementById('library-empty'),
+  onOpenBook: openBookInReader,
+  onBooksChange: renderHeroContinue,
+  onToast: showToast,
+  onToastUndo: showToastUndo
+});
+
+document.getElementById('btn-reader-back')?.addEventListener('click', () => {
+  reader?.exitFullscreen();
+  switchTab('library');
+});
+
+// File import + Split action (#010) + Quick Paste Modal
+const fileInput = document.getElementById('file-input');
+const pickedInfo = document.getElementById('picked-info');
+const pasteModal = document.getElementById('paste-modal');
+const pasteTitle = document.getElementById('paste-title');
+const pasteContent = document.getElementById('paste-content');
+
+let splitCtrl = null;
+
+async function handleFiles(files) {
+  if (!files || !files.length) return;
+  const f = files[0];
+  splitCtrl?.flashState('busy', 'Đang lưu…');
+  try {
+    const meta = await library.importFile(f);
+    if (meta) {
+      if (pickedInfo) {
+        pickedInfo.textContent = `Đã lưu vào tủ sách: ${meta.title} (${meta.format.toUpperCase()}). Bấm mở để đọc ngay.`;
+      }
+      splitCtrl?.flashState('done', 'Đã thêm sách');
+      showToast(`Đã thêm "${meta.title}"`);
+      // Auto-open immediately for smooth UX
+      await library.openById(meta.id);
+    } else {
+      splitCtrl?.flashState('idle');
+    }
+  } catch (err) {
+    splitCtrl?.flashState('idle');
+    showToast(`Lỗi lưu tệp: ${err?.message || err}`);
+  }
+}
+
+splitCtrl = initSplitAction(document.getElementById('split-add-book'), async (action) => {
+  if (action === 'pick') {
+    fileInput?.click();
+  } else if (action === 'paste') {
+    if (pasteModal) {
+      pasteModal.hidden = false;
+      pasteTitle?.focus();
+    }
+  } else if (action === 'recent') {
+    await library.openMostRecent();
+  }
+});
+
+fileInput?.addEventListener('change', () => {
+  handleFiles(fileInput.files);
+  fileInput.value = '';
+});
+
+const dropZone = document.getElementById('drop-zone');
+if (dropZone) {
+  ['dragenter', 'dragover'].forEach((evt) => {
+    dropZone.addEventListener(evt, (e) => { e.preventDefault(); dropZone.classList.add('is-drag'); });
+  });
+  ['dragleave', 'drop'].forEach((evt) => {
+    dropZone.addEventListener(evt, (e) => { e.preventDefault(); dropZone.classList.remove('is-drag'); });
+  });
+  dropZone.addEventListener('drop', (e) => handleFiles(e.dataTransfer && e.dataTransfer.files));
+}
+
+document.getElementById('paste-cancel')?.addEventListener('click', () => {
+  if (pasteModal) pasteModal.hidden = true;
+});
+pasteModal?.addEventListener('click', (e) => {
+  if (e.target === pasteModal) pasteModal.hidden = true;
+});
+document.getElementById('paste-save')?.addEventListener('click', async () => {
+  const title = pasteTitle?.value || '';
+  const body = pasteContent?.value || '';
+  if (!body.trim()) {
+    showToast('Vui lòng dán ít nhất một đoạn văn bản');
+    return;
+  }
+  const meta = await library.importTextSnippet(title, body);
+  if (pasteModal) pasteModal.hidden = true;
+  if (pasteTitle) pasteTitle.value = '';
+  if (pasteContent) pasteContent.value = '';
+  if (meta) {
+    showToast(`Đã lưu "${meta.title}"`);
+    await library.openById(meta.id);
+  }
+});
+
+// System health check
+function setChip(id, text, ok) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('chip--ok', Boolean(ok));
+}
+
+async function checkHealth() {
+  const mode = document.getElementById('backend-mode');
+  const hServer = document.getElementById('health-server');
+  const hTts = document.getElementById('health-tts');
+  const hOcr = document.getElementById('health-ocr');
+  try {
+    const res = await fetch('./api/health', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (mode) mode.textContent = `Python ${data.python}`;
+    if (hServer) hServer.textContent = `Sẵn sàng tại ${location.host}`;
+    setChip('chip-server', 'Online', true);
+    if (hTts) hTts.textContent = data.edge_tts ? 'edge-tts sẵn sàng (giọng Neural)' : 'Chưa cài edge-tts — dùng Web Speech API';
+    setChip('chip-tts', data.edge_tts ? 'Neural' : 'Fallback', data.edge_tts);
+    if (hOcr) hOcr.textContent = data.rapidocr ? 'RapidOCR (ONNX CPU) sẵn sàng' : 'Chưa cài RapidOCR — fallback Tesseract.js';
+    setChip('chip-ocr', data.rapidocr ? 'ONNX' : 'Browser', data.rapidocr);
+  } catch (_) {
+    if (mode) mode.textContent = 'Chế độ tĩnh';
+    if (hServer) hServer.textContent = 'Chưa bật server.py (vẫn đọc offline bình thường)';
+    setChip('chip-server', 'Tĩnh', false);
+    setChip('chip-tts', 'Web Speech', false);
+    setChip('chip-ocr', 'Tesseract', false);
+  }
+}
+
+// Boot
+let savedTheme = 'light';
+try { savedTheme = localStorage.getItem(THEME_KEY) || 'light'; } catch (_) {}
+applyTheme(savedTheme);
+
+jellyTheme = initJellySegmented(document.getElementById('theme-seg'), (theme, btn) => {
+  switchThemeWithReveal(theme, btn);
+});
+jellyTheme.sync(savedTheme, true);
+
+document.querySelectorAll('[data-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+document.querySelectorAll('[data-tab-jump]').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tabJump));
+});
+window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
+
+initPrefs();
+library.refresh().catch(() => {});
+checkHealth();
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}

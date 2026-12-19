@@ -1,0 +1,604 @@
+/* Tiểu Thư Viện — Selected Lucian UX/UI Prompt components mapped to Warm Folio tokens
+ * MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/
+ * Components: #010 Split action, #003 Hold to delete, #012 Bookmark ribbon,
+ *             #450 Back to top + progress ring, #416 Jelly thumb segmented control.
+ */
+
+/* #416 — Jelly thumb inside existing .theme-seg */
+.theme-seg.u416-tl {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--radius-chip);
+  background: var(--ux-surface-2);
+  border: 1px solid var(--ux-line);
+  gap: 0;
+}
+
+.theme-seg .u416-th {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: var(--l, 3px);
+  right: var(--r, 3px);
+  border-radius: var(--radius-chip);
+  background: var(--ux-surface);
+  box-shadow: 0 0 0 1px var(--ux-line), 0 1px 2px var(--ux-shadow), 0 6px 14px -8px var(--ux-shadow-strong);
+  transition: left var(--tl, 0.5s) cubic-bezier(0.3, 1.25, 0.45, 1),
+              right var(--tr, 0.5s) cubic-bezier(0.3, 1.25, 0.45, 1);
+  pointer-events: none;
+}
+
+.theme-seg.u416-tl button {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  box-shadow: none;
+}
+
+.theme-seg.u416-tl button[aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ux-ink);
+  font-weight: 600;
+}
+
+/* #010 — Split action button (compact, responsive for 375px) */
+.u010 {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  z-index: 8;
+}
+
+.u010-grp {
+  display: inline-flex;
+  align-items: stretch;
+  min-height: 46px;
+  max-width: 100%;
+  border-radius: var(--radius-btn);
+  background: var(--ux-accent);
+  color: var(--ux-accent-ink);
+  box-shadow: 0 12px 24px -14px var(--ux-shadow-strong);
+  transition: background-color 0.35s var(--ux-ease), transform 0.35s var(--ux-spring);
+}
+
+.u010-main {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 16px 0 12px;
+  border: 0;
+  border-radius: var(--radius-btn) 0 0 var(--radius-btn);
+  background: none;
+  color: inherit;
+  overflow: hidden;
+  min-width: 0;
+  transition: transform 0.3s var(--ux-spring);
+}
+
+.u010-main:active {
+  transform: scale(0.97);
+}
+
+.u010-ic {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ux-accent-ink) 18%, transparent);
+  color: var(--ux-accent-ink);
+}
+
+.u010-ic svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.25s var(--ux-ease), transform 0.4s var(--ux-spring);
+}
+
+.u010-ic .u010-spin,
+.u010-ic .u010-ok {
+  position: absolute;
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+.u010-spin {
+  animation: u010-rot 0.9s linear infinite;
+}
+
+@keyframes u010-rot {
+  to { rotate: 360deg; }
+}
+
+.u010-labs {
+  position: relative;
+  height: 22px;
+  overflow: hidden;
+  text-align: left;
+}
+
+.u010-labs span {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 22px;
+  white-space: nowrap;
+  transition: transform 0.45s var(--ux-spring), opacity 0.25s var(--ux-ease);
+}
+
+.u010-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: color-mix(in srgb, var(--ux-accent-ink) 65%, transparent);
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  opacity: 0;
+}
+
+.u010[data-state="busy"] .u010-bar {
+  opacity: 1;
+  animation: u010-fill 1.1s cubic-bezier(0.4, 0.1, 0.3, 1) forwards;
+}
+
+@keyframes u010-fill {
+  to { transform: scaleX(1); }
+}
+
+.u010[data-state="busy"] .u010-ic .u010-go {
+  opacity: 0;
+  transform: translate(4px, -4px) scale(0.6);
+}
+
+.u010[data-state="busy"] .u010-ic .u010-spin {
+  opacity: 1;
+  transform: none;
+}
+
+.u010[data-state="done"] .u010-ic .u010-go {
+  opacity: 0;
+}
+
+.u010[data-state="done"] .u010-ic .u010-ok {
+  opacity: 1;
+  transform: none;
+}
+
+.u010-div {
+  width: 1px;
+  margin: 10px 0;
+  background: color-mix(in srgb, var(--ux-accent-ink) 28%, transparent);
+}
+
+.u010-caret {
+  width: 42px;
+  border: 0;
+  border-radius: 0 var(--radius-btn) var(--radius-btn) 0;
+  background: none;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  transition: background-color 0.25s var(--ux-ease);
+}
+
+.u010-caret:hover {
+  background: color-mix(in srgb, var(--ux-accent-ink) 12%, transparent);
+}
+
+.u010-caret svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.4s var(--ux-spring);
+}
+
+.u010[data-open="1"] .u010-caret svg {
+  transform: rotate(180deg);
+}
+
+.u010-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  width: min(272px, calc(100vw - 40px));
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 18px;
+  background: var(--ux-surface);
+  box-shadow: 0 0 0 1px var(--ux-line), 0 24px 48px -20px var(--ux-shadow-strong);
+  transform-origin: 20% 0;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.95);
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.18s var(--ux-ease),
+              transform 0.35s var(--ux-spring),
+              visibility 0s linear 0.22s;
+  z-index: 25;
+}
+
+.u010[data-open="1"] .u010-menu {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  visibility: visible;
+  transition: opacity 0.24s var(--ux-ease), transform 0.45s var(--ux-spring);
+}
+
+.u010-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+  color: var(--ux-ink);
+  transition: background-color 0.2s var(--ux-ease);
+}
+
+.u010-opt:hover,
+.u010-opt:focus-visible {
+  background: var(--ux-surface-2);
+  outline: none;
+}
+
+.u010-oi {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--ux-accent-soft);
+  color: var(--ux-accent);
+}
+
+.u010-oi svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u010-opt b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.u010-opt small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ux-ink-2);
+}
+
+.u010-chk {
+  margin-left: auto;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--ux-accent);
+  color: var(--ux-accent-ink);
+  transform: scale(0);
+  transition: transform 0.35s var(--ux-spring);
+}
+
+.u010-chk svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u010-opt[aria-checked="true"] .u010-chk {
+  transform: none;
+}
+
+.u010-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* #003 — Compact Hold-to-Delete button for library rows */
+.u003-btn {
+  --p: 0;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 78px;
+  height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-chip);
+  overflow: hidden;
+  isolation: isolate;
+  background: color-mix(in srgb, var(--ux-danger) 10%, var(--ux-surface));
+  color: var(--ux-danger);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-danger) 36%, transparent);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  transition: transform 0.3s var(--ux-spring);
+}
+
+.u003-btn .u003-lab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.u003-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u003-btn .u003-fill {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: var(--ux-danger);
+  color: var(--ux-accent-ink);
+  clip-path: inset(0 calc(100% - var(--p) * 100%) 0 0 round 999px);
+  pointer-events: none;
+}
+
+.u003-btn.is-holding {
+  transform: scale(0.95);
+}
+
+/* #012 — Compact Bookmark ribbon toggle in Reader bar */
+.u012 {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.u012-btn {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+  border: 1px solid var(--ux-line);
+  display: grid;
+  place-items: center;
+  transition: transform 0.4s var(--ux-spring), border-color 0.25s;
+}
+
+.u012-btn:active {
+  transform: scale(0.9);
+}
+
+.u012-icon {
+  position: relative;
+  width: 18px;
+  height: 22px;
+}
+
+.u012-icon svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.u012-out {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+}
+
+.u012-in {
+  fill: var(--ux-accent);
+  clip-path: inset(0 0 100% 0);
+  transition: clip-path 0.45s cubic-bezier(0.6, 0, 0.3, 1);
+}
+
+.u012.is-on .u012-in {
+  clip-path: inset(0 0 0 0);
+}
+
+.u012.is-on .u012-out {
+  stroke: var(--ux-accent);
+}
+
+.u012.is-on .u012-icon {
+  animation: u012-drop 0.6s var(--ux-ease);
+}
+
+@keyframes u012-drop {
+  0% { transform: translateY(0); }
+  30% { transform: translateY(4px) scaleY(0.9); }
+  60% { transform: translateY(-3px); }
+  100% { transform: none; }
+}
+
+.u012-p {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 2px;
+  background: var(--ux-accent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.u012.is-burst .u012-p {
+  animation: u012-burst 0.65s var(--ux-ease) forwards;
+}
+
+@keyframes u012-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(-14px) scale(0.6); }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(-32px) scale(1.05); }
+}
+
+.u012-num {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ux-ink-2);
+  min-width: 12px;
+}
+
+/* #450 — Floating Back-to-top button with reading progress ring */
+.u450-top {
+  position: fixed;
+  right: max(16px, calc((100vw - 880px) / 2 + 16px));
+  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  z-index: 18;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ux-surface);
+  color: var(--ux-ink);
+  box-shadow: 0 0 0 1px var(--ux-line), 0 10px 22px -12px var(--ux-shadow-strong);
+  overflow: hidden;
+  transition: transform 0.4s var(--ux-spring), opacity 0.25s, visibility 0s;
+}
+
+.u450-top:active {
+  transform: scale(0.92);
+}
+
+.u450-top > * {
+  grid-area: 1 / 1;
+}
+
+.u450-top svg.rg {
+  position: absolute;
+  inset: 0;
+  width: 44px;
+  height: 44px;
+  transform: rotate(-90deg);
+}
+
+.u450-top .rg circle {
+  fill: none;
+  stroke-width: 2.6;
+}
+
+.u450-top .rg .tr {
+  stroke: var(--ux-line);
+}
+
+.u450-top .rg .pr {
+  stroke: var(--ux-accent);
+  stroke-linecap: round;
+  stroke-dasharray: 122.5;
+  stroke-dashoffset: calc(122.5 * (1 - var(--p, 0)));
+  transition: stroke-dashoffset 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.u450-top svg.ar {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u450-top.is-fly svg.ar {
+  animation: u450-fly 0.6s cubic-bezier(0.5, 0, 0.3, 1);
+}
+
+@keyframes u450-fly {
+  45% { transform: translateY(-24px); opacity: 0; }
+  46% { transform: translateY(20px); opacity: 0; }
+}
+
+.u450-top.is-hide {
+  transform: translateY(10px) scale(0.6);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.3s var(--ux-ease), opacity 0.2s, visibility 0s 0.3s;
+}
+
+/* Undo toast pill */
+.toast-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.toast-undo-btn {
+  border: 0;
+  border-radius: var(--radius-chip);
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--bg-page) 20%, transparent);
+  color: var(--bg-page);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-seg .u416-th,
+  .u010-menu,
+  .u010-labs span,
+  .u012-in,
+  .u450-top,
+  .u450-top .rg .pr {
+    transition: none !important;
+    animation: none !important;
+  }
+}
