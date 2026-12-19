@@ -465,6 +465,9 @@ body.reader-hud-open .reader-hud-fab {
   z-index: 23;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: max-content;
+  max-width: calc(100vw - 24px);
   gap: 8px;
   padding: 6px;
   border-radius: 999px;
@@ -475,6 +478,18 @@ body.reader-hud-open .reader-hud-fab {
   -webkit-backdrop-filter: blur(12px);
 }
 
+.reader-edge-nav .btn-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 18px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-size: 13px;
+}
+
+.reader-edge-nav .btn-mini[hidden],
 .reader-edge-nav[hidden] {
   display: none !important;
 }
