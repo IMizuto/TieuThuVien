@@ -7,13 +7,32 @@ import { uid, saveBook, listBooks, getBookFile, deleteBook, restoreBook } from '
 import { bindHoldToDelete } from './ui-buttons.js';
 
 const SUPPORTED_EXT = new Set([
-  'epub', 'mobi', 'azw3', 'kf8', 'fb2', 'fbz', 'cbz', 'txt', 'md', 'html', 'htm', 'pdf'
+  'epub', 'mobi', 'azw3', 'kf8', 'fb2', 'fbz', 'cbz', 'cbr', 'docx', 'txt', 'md', 'html', 'htm', 'pdf'
 ]);
 
-function detectFormat(fileName = '') {
-  const lower = fileName.toLowerCase();
+const MIME_TO_EXT = {
+  'application/pdf': 'pdf',
+  'application/epub+zip': 'epub',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/x-cbz': 'cbz',
+  'application/vnd.comicbook+zip': 'cbz',
+  'application/x-cbr': 'cbr',
+  'application/vnd.comicbook-rar': 'cbr',
+  'text/html': 'html',
+  'text/markdown': 'md',
+  'text/plain': 'txt'
+};
+
+function detectFormat(fileName = '', mime = '') {
+  const lower = String(fileName || '').toLowerCase();
   if (lower.endsWith('.fb2.zip')) return 'fbz';
   const dot = lower.lastIndexOf('.');
+  if (dot >= 0) {
+    const ext = lower.slice(dot + 1);
+    if (SUPPORTED_EXT.has(ext)) return ext;
+  }
+  const cleanMime = String(mime || '').split(';', 1)[0].trim().toLowerCase();
+  if (MIME_TO_EXT[cleanMime]) return MIME_TO_EXT[cleanMime];
   return dot >= 0 ? lower.slice(dot + 1) : 'txt';
 }
 
@@ -30,7 +49,8 @@ function formatBytes(bytes = 0) {
 
 function thumbModifier(fmt) {
   if (fmt === 'pdf') return 'book-thumb--ochre';
-  if (['mobi', 'azw3', 'kf8', 'fb2', 'fbz'].includes(fmt)) return 'book-thumb--navy';
+  if (fmt === 'cbz' || fmt === 'cbr') return 'book-thumb--ochre';
+  if (['mobi', 'azw3', 'kf8', 'fb2', 'fbz', 'docx'].includes(fmt)) return 'book-thumb--navy';
   return '';
 }
 
@@ -122,7 +142,7 @@ export function createLibrary({
 
   async function importFile(file) {
     if (!file) return null;
-    const fmt = detectFormat(file.name);
+    const fmt = detectFormat(file.name, file.type);
     if (!SUPPORTED_EXT.has(fmt)) {
       if (onToast) onToast(`Chưa hỗ trợ định dạng .${fmt}`);
       return null;

@@ -10,19 +10,20 @@ import { dumpBackupData, mergeBackupData } from './db.js';
 import { TR_PREFS_KEY, LEGACY_PREF_KEY, API_KEYS_STORAGE } from './translate.js';
 
 const BACKUP_FORMAT = 'tieu-thu-vien-backup';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 const SAFE_LS_KEYS = [
   'ttv.theme',
   LEGACY_PREF_KEY,
   TR_PREFS_KEY,
   'ttv.readerFlow',
   'ttv.bilingualMode',
-  'ttv.ttsPrefs'
+  'ttv.ttsPrefs',
+  'ttv.comicPrefs'
 ];
 
-export async function buildBackupPayload({ includeApiKeys = false, onProgress } = {}) {
+export async function buildBackupPayload({ includeApiKeys = false, includeDictCache = false, onProgress } = {}) {
   onProgress?.(0.2);
-  const dbData = await dumpBackupData();
+  const dbData = await dumpBackupData({ includeDictCache });
   onProgress?.(0.6);
 
   const prefs = {};
@@ -38,6 +39,7 @@ export async function buildBackupPayload({ includeApiKeys = false, onProgress } 
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
     includesApiKeys: Boolean(includeApiKeys),
+    includesDictCache: Boolean(includeDictCache),
     prefs,
     data: dbData
   };

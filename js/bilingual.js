@@ -15,8 +15,10 @@ import {
   getTranslatePrefs,
   saveTranslatePrefs,
   translateText,
-  translateBatch
+  translateBatch,
+  explainTermWithAI
 } from './translate.js';
+import { MAX_DICT_LEN, lookupTerm } from './dict.js';
 
 const MODE_KEY = 'ttv.bilingualMode';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
@@ -25,7 +27,7 @@ const MAX_SELECT_LEN = 1500;
 function loadMode() {
   try {
     const v = localStorage.getItem(MODE_KEY);
-    if (v === 'off' || v === 'tap' || v === 'interleave') return v;
+    if (v === 'off' || v === 'tap' || v === 'interleave' || v === 'parallel') return v;
   } catch (_) {}
   return 'tap';
 }
@@ -135,22 +137,39 @@ export function createBilingualController({
   getPdfPageText,
   getHighlights,
   onSaveHighlight,
+  onOpenGlossary,
+  getGlossaryCount,
   onToast,
   onTranslateActiveChange
 }) {
   // #220 Popup refs
   const tipEl = document.getElementById('u220-tip');
   const tipBtnTr = document.getElementById('u220-btn-tr');
+  const tipBtnDict = document.getElementById('u220-btn-dict');
   const tipBtnHl = document.getElementById('u220-btn-hl');
+  const tipBtnGl = document.getElementById('u220-btn-gl');
   const tipBtnCp = document.getElementById('u220-btn-cp');
 
   // Result card refs
   const cardEl = document.getElementById('u220-card');
   const cardBadge = document.getElementById('u220-badge');
+  const cardTabTr = document.getElementById('u220-tab-tr');
+  const cardTabDict = document.getElementById('u220-tab-dict');
+  const cardTrView = document.getElementById('u220-tr-view');
+  const cardDictView = document.getElementById('u220-dict-view');
+  const cardDictWord = document.getElementById('u220-dict-word');
+  const cardDictPhon = document.getElementById('u220-dict-phon');
+  const cardDictHv = document.getElementById('u220-dict-hv');
+  const cardDictChars = document.getElementById('u220-dict-chars');
+  const cardDictEntries = document.getElementById('u220-dict-entries');
+  const cardDictNote = document.getElementById('u220-dict-note');
+  const cardDictAiBtn = document.getElementById('u220-dict-ai');
+  const cardDictAiOut = document.getElementById('u220-dict-ai-out');
   const cardSrc = document.getElementById('u220-src');
   const cardDst = document.getElementById('u220-dst');
   const cardBtnCp = document.getElementById('u220-card-cp');
   const cardBtnHl = document.getElementById('u220-card-hl');
+  const cardBtnGl = document.getElementById('u220-card-gl');
   const cardBtnClose = document.getElementById('u220-card-close');
 
   // Translate sheet refs
@@ -160,12 +179,17 @@ export function createBilingualController({
   const sheetBtnRun = document.getElementById('btn-tr-run-chapter');
   const sheetBtnCancel = document.getElementById('btn-tr-cancel');
   const sheetBtnClear = document.getElementById('btn-tr-clear');
+  const sheetBtnGlossary = document.getElementById('btn-tr-glossary');
+  const sheetGlossaryCount = document.getElementById('tr-glossary-count');
   const sheetProgressWrap = document.getElementById('tr-sheet-progress');
   const sheetProgressFill = document.getElementById('tr-progress-fill');
   const sheetProgressLabel = document.getElementById('tr-progress-label');
   const sheetProgressCache = document.getElementById('tr-progress-cache');
   const sheetPdfWrap = document.getElementById('tr-pdf-result');
   const sheetProviderNote = document.getElementById('tr-sheet-provider');
+  const sheetParallelHint = document.getElementById('tr-parallel-hint');
+
+  const isWideViewport = () => window.matchMedia && window.matchMedia('(min-width: 768px)').matches;
 
   let mode = loadMode();
   let currentCtx = null; // { root, doc, bookId, isIframe, iframe }
@@ -176,6 +200,18 @@ export function createBilingualController({
   let cpTimer = null;
   let selDebounce = null;
   let runningChapter = false;
+  let cardTab = 'tr'; // 'tr' | 'dict'
+  let lastDictResult = null;
+
+  function setCardTab(tab) {
+    cardTab = tab === 'dict' ? 'dict' : 'tr';
+    cardTabTr?.classList.toggle('is-on', cardTab === 'tr');
+    cardTabDict?.classList.toggle('is-on', cardTab === 'dict');
+    cardTabTr?.setAttribute('aria-selected', String(cardTab === 'tr'));
+    cardTabDict?.setAttribute('aria-selected', String(cardTab === 'dict'));
+    if (cardTrView) cardTrView.hidden = cardTab !== 'tr';
+    if (cardDictView) cardDictView.hidden = cardTab !== 'dict';
+  }
 
   function syncSheetUI() {
     const prefs = getTranslatePrefs();
@@ -189,11 +225,28 @@ export function createBilingualController({
     }
     const active = getActiveBook?.();
     if (sheetBtnRun) {
-      sheetBtnRun.textContent = active?.mode === 'pdf' ? 'Dịch trang PDF này' : 'Dịch xen kẽ chương';
+      sheetBtnRun.textContent = active?.mode === 'pdf'
+        ? 'Dịch trang PDF này'
+        : (mode === 'parallel' ? 'Dịch song song chương' : 'Dịch xen kẽ chương');
       sheetBtnRun.disabled = runningChapter || !active;
     }
     if (sheetBtnCancel) sheetBtnCancel.hidden = !runningChapter;
-    if (onTranslateActiveChange) onTranslateActiveChange(mode === 'interleave' || runningChapter);
+    if (sheetParallelHint) {
+      sheetParallelHint.hidden = mode !== 'parallel';
+      if (mode === 'parallel') {
+        sheetParallelHint.textContent = !isWideViewport()
+          ? 'Màn nhỏ (<768px) tự động gập về dạng xen kẽ.'
+          : (active?.prefs?.flow === 'paginated'
+            ? 'Mẹo: chuyển sang Cuộn dọc để xem 2 cột song song rộng rãi hơn.'
+            : 'Đang đọc song song 2 cột (cuộn đồng bộ theo từng đoạn).');
+      }
+    }
+    if (sheetGlossaryCount && typeof getGlossaryCount === 'function') {
+      sheetGlossaryCount.textContent = String(getGlossaryCount() || 0);
+    }
+    const isBiActive = mode === 'interleave' || mode === 'parallel' || runningChapter;
+    document.body.classList.toggle('is-bi-parallel', mode === 'parallel');
+    if (onTranslateActiveChange) onTranslateActiveChange(isBiActive, mode === 'parallel');
   }
 
   function hideTip() {
@@ -236,7 +289,8 @@ export function createBilingualController({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const midX = rect.left + rect.width / 2;
-    const clampedX = Math.max(122, Math.min(vw - 122, midX));
+    const halfW = Math.max(122, Math.min(vw / 2 - 8, (tipEl.offsetWidth || 296) / 2));
+    const clampedX = Math.max(halfW, Math.min(vw - halfW, midX));
     const placeBelow = rect.top < 72 || rect.top > vh;
     const anchorY = placeBelow
       ? Math.max(18, Math.min(vh - 70, rect.bottom))
@@ -276,6 +330,7 @@ export function createBilingualController({
       iframe: ctx.iframe,
       dst: ''
     };
+    if (tipBtnDict) tipBtnDict.hidden = text.length > MAX_DICT_LEN;
     positionTip(rect);
   }
 
@@ -286,6 +341,7 @@ export function createBilingualController({
     cardAbort?.abort();
     cardAbort = new AbortController();
 
+    setCardTab('tr');
     if (cardEl) cardEl.classList.add('is-on');
     if (cardSrc) cardSrc.textContent = selSnap.text;
     if (cardDst) {
@@ -394,22 +450,77 @@ export function createBilingualController({
     return blocks;
   }
 
+  function unwrapParallelRows(root) {
+    if (!root) return;
+    const scope = root.body || root;
+    scope.querySelectorAll('.ttv-bi-row').forEach((row) => {
+      while (row.firstChild) row.before(row.firstChild);
+      row.remove();
+    });
+    scope.classList?.remove('ttv-bi-parallel');
+    if (root.documentElement) root.documentElement.classList.remove('ttv-bi-parallel');
+  }
+
+  function applyParallelLayout(root, enabled) {
+    if (!root) return;
+    const doc = root.ownerDocument || root;
+    const scope = root.body || root;
+    if (!enabled) {
+      unwrapParallelRows(root);
+      return;
+    }
+    scope.classList?.add('ttv-bi-parallel');
+    if (root.documentElement) root.documentElement.classList.add('ttv-bi-parallel');
+    const dstNodes = Array.from(scope.querySelectorAll('.ttv-bi-dst'));
+    for (const dst of dstNodes) {
+      if (dst.parentElement?.classList?.contains('ttv-bi-row')) continue;
+      const src = dst.previousElementSibling;
+      if (!src || src.classList.contains('ttv-bi-dst') || src.classList.contains('ttv-bi-row')) continue;
+      const row = doc.createElement('div');
+      row.className = 'ttv-bi-row';
+      if (dst.dataset.ttvFor) row.dataset.ttvRow = dst.dataset.ttvFor;
+      src.before(row);
+      row.append(src, dst);
+    }
+  }
+
   function clearInjectedTranslations(root) {
     if (!root) return;
+    unwrapParallelRows(root);
     const scope = root.body || root;
     scope.querySelectorAll('.ttv-bi-dst').forEach((n) => n.remove());
   }
 
-  function ensureDstNode(el, id, doc) {
+  function ensureDstNode(el, id, doc, useParallel = false) {
+    const parentRow = el.parentElement?.classList?.contains('ttv-bi-row') ? el.parentElement : null;
     const existing = el.nextElementSibling;
     if (existing?.classList?.contains('ttv-bi-dst') && existing.dataset.ttvFor === id) {
+      if (useParallel && !parentRow) {
+        const row = doc.createElement('div');
+        row.className = 'ttv-bi-row';
+        row.dataset.ttvRow = id;
+        el.before(row);
+        row.append(el, existing);
+      }
       return existing;
     }
     const div = doc.createElement('div');
     div.className = 'ttv-bi-dst is-loading';
     div.dataset.ttvFor = id;
     div.textContent = 'Đang dịch…';
-    el.insertAdjacentElement('afterend', div);
+    if (useParallel) {
+      if (parentRow) {
+        el.insertAdjacentElement('afterend', div);
+      } else {
+        const row = doc.createElement('div');
+        row.className = 'ttv-bi-row';
+        row.dataset.ttvRow = id;
+        el.before(row);
+        row.append(el, div);
+      }
+    } else {
+      el.insertAdjacentElement('afterend', div);
+    }
     return div;
   }
 
@@ -511,8 +622,12 @@ export function createBilingualController({
       return;
     }
 
-    mode = 'interleave';
-    saveMode(mode);
+    const useParallel = mode === 'parallel';
+    if (!useParallel) {
+      mode = 'interleave';
+      saveMode(mode);
+    }
+    applyParallelLayout(currentCtx.root, useParallel);
     abortChapter();
     activeAbort = new AbortController();
     runningChapter = true;
@@ -524,9 +639,10 @@ export function createBilingualController({
     for (const blk of blocks) {
       const existing = blk.el.nextElementSibling;
       if (existing?.classList?.contains('ttv-bi-dst') && !existing.classList.contains('is-err') && !existing.classList.contains('is-loading')) {
+        if (useParallel) applyParallelLayout(currentCtx.root, true);
         continue;
       }
-      const dstEl = ensureDstNode(blk.el, blk.id, doc);
+      const dstEl = ensureDstNode(blk.el, blk.id, doc, useParallel);
       dstEl.classList.remove('is-err');
       dstEl.classList.add('is-loading');
       dstEl.textContent = 'Đang dịch…';
@@ -538,7 +654,7 @@ export function createBilingualController({
       runningChapter = false;
       activeAbort = null;
       syncSheetUI();
-      if (onToast) onToast('Chương này đã được dịch xen kẽ đầy đủ');
+      if (onToast) onToast(useParallel ? 'Chương này đã sẵn sàng ở chế độ song song 2 cột' : 'Chương này đã được dịch xen kẽ đầy đủ');
       return;
     }
 
@@ -560,7 +676,14 @@ export function createBilingualController({
     } catch (err) {
       if (err?.name === 'AbortError') {
         mapById.forEach(({ dstEl }) => {
-          if (dstEl.classList.contains('is-loading')) dstEl.remove();
+          if (dstEl.classList.contains('is-loading')) {
+            const row = dstEl.parentElement?.classList?.contains('ttv-bi-row') ? dstEl.parentElement : null;
+            dstEl.remove();
+            if (row) {
+              while (row.firstChild) row.before(row.firstChild);
+              row.remove();
+            }
+          }
         });
         if (onToast) onToast('Đã hủy dịch chương');
       } else {
@@ -608,7 +731,8 @@ export function createBilingualController({
   }
 
   function setMode(nextMode) {
-    if (!['off', 'tap', 'interleave'].includes(nextMode)) return;
+    if (!['off', 'tap', 'interleave', 'parallel'].includes(nextMode)) return;
+    const prevMode = mode;
     mode = nextMode;
     saveMode(mode);
     if (mode === 'off') {
@@ -619,7 +743,12 @@ export function createBilingualController({
       abortChapter();
       if (currentCtx?.root) clearInjectedTranslations(currentCtx.root);
     } else if (mode === 'interleave') {
-      // Explicit user click inside sheet triggers chapter translation
+      if (currentCtx?.root && prevMode === 'parallel') {
+        applyParallelLayout(currentCtx.root, false);
+      }
+      translateCurrentChapter();
+    } else if (mode === 'parallel') {
+      if (currentCtx?.root) applyParallelLayout(currentCtx.root, true);
       translateCurrentChapter();
     }
     syncSheetUI();
@@ -684,6 +813,7 @@ export function createBilingualController({
     abortChapter();
     hideAllPopups();
     currentCtx = null;
+    document.body.classList.remove('is-bi-parallel');
     if (sheetProgressWrap) sheetProgressWrap.hidden = true;
     if (sheetPdfWrap) {
       sheetPdfWrap.hidden = true;
@@ -691,14 +821,183 @@ export function createBilingualController({
     }
   }
 
+  async function lookupSelection() {
+    if (!currentSel?.text) return;
+    const selSnap = { ...currentSel };
+    hideTip();
+    cardAbort?.abort();
+    cardAbort = new AbortController();
+    lastDictResult = null;
+
+    setCardTab('dict');
+    if (cardEl) cardEl.classList.add('is-on');
+    if (cardBadge) {
+      cardBadge.classList.remove('is-err');
+      cardBadge.textContent = 'Đang tra…';
+    }
+    if (cardDictWord) cardDictWord.textContent = selSnap.text.slice(0, MAX_DICT_LEN);
+    if (cardDictPhon) cardDictPhon.textContent = '';
+    if (cardDictHv) { cardDictHv.hidden = true; cardDictHv.textContent = ''; }
+    if (cardDictChars) { cardDictChars.hidden = true; cardDictChars.replaceChildren(); }
+    if (cardDictEntries) cardDictEntries.replaceChildren();
+    if (cardDictNote) { cardDictNote.hidden = true; cardDictNote.textContent = ''; }
+    if (cardDictAiOut) { cardDictAiOut.hidden = true; cardDictAiOut.textContent = ''; }
+    if (cardDictAiBtn) {
+      const prefs = getTranslatePrefs();
+      cardDictAiBtn.hidden = !PROVIDERS[prefs.provider]?.isLLM;
+      cardDictAiBtn.disabled = false;
+      cardDictAiBtn.textContent = 'Giải thích AI (theo ngữ cảnh)';
+    }
+
+    try {
+      const res = await lookupTerm(selSnap.text, { signal: cardAbort.signal });
+      if (!res) return;
+      lastDictResult = res;
+      if (cardDictWord) cardDictWord.textContent = res.word;
+      if (cardDictPhon) cardDictPhon.textContent = res.phonetic ? `/${res.phonetic.replace(/^\/+|\/+$/g, '')}/` : '';
+      if (cardBadge) {
+        cardBadge.classList.remove('is-err');
+        cardBadge.textContent = res.fromCache ? 'Cache cục bộ' : (res.source || 'Từ điển');
+      }
+      if (res.hanviet && cardDictHv) {
+        cardDictHv.hidden = false;
+        cardDictHv.textContent = `Hán-Việt: ${res.hanviet}`;
+      }
+      if (res.chars?.length && cardDictChars) {
+        cardDictChars.hidden = false;
+        cardDictChars.replaceChildren();
+        for (const c of res.chars.slice(0, 12)) {
+          const li = document.createElement('li');
+          li.className = 'u220-dict-char';
+          const top = document.createElement('div');
+          top.className = 'u220-dict-char-top';
+          const glyph = document.createElement('strong');
+          glyph.textContent = c.ch;
+          const hv = document.createElement('span');
+          hv.className = 'u220-dict-char-hv';
+          hv.textContent = c.hv;
+          top.append(glyph, hv);
+          if (c.pinyin) {
+            const py = document.createElement('span');
+            py.className = 'u220-dict-char-py';
+            py.textContent = c.pinyin;
+            top.append(py);
+          }
+          li.append(top);
+          if (c.gloss) {
+            const gl = document.createElement('div');
+            gl.className = 'u220-dict-char-gloss';
+            gl.textContent = c.gloss;
+            li.append(gl);
+          }
+          cardDictChars.append(li);
+        }
+      }
+      if (res.entries?.length && cardDictEntries) {
+        cardDictEntries.replaceChildren();
+        for (const entry of res.entries) {
+          const sec = document.createElement('div');
+          sec.className = 'u220-dict-entry';
+          if (entry.pos) {
+            const pos = document.createElement('span');
+            pos.className = 'u220-dict-pos';
+            pos.textContent = entry.pos;
+            sec.append(pos);
+          }
+          for (const d of entry.defs || []) {
+            const p = document.createElement('p');
+            p.className = 'u220-dict-def';
+            p.textContent = d.def;
+            sec.append(p);
+            if (d.example) {
+              const ex = document.createElement('p');
+              ex.className = 'u220-dict-ex';
+              ex.textContent = `“${d.example}”`;
+              sec.append(ex);
+            }
+          }
+          cardDictEntries.append(sec);
+        }
+      }
+      if (res.onlineError && cardDictNote) {
+        cardDictNote.hidden = false;
+        cardDictNote.textContent = res.onlineError;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (cardBadge) { cardBadge.classList.add('is-err'); cardBadge.textContent = 'Lỗi'; }
+      if (cardDictNote) {
+        cardDictNote.hidden = false;
+        cardDictNote.textContent = err?.message || 'Không tra được từ này.';
+      }
+    }
+  }
+
+  async function runDictAIExplain() {
+    const term = lastDictResult?.word || currentSel?.text || '';
+    if (!term || !cardDictAiOut || !cardDictAiBtn) return;
+    cardDictAiBtn.disabled = true;
+    cardDictAiBtn.textContent = 'Đang giải thích…';
+    cardDictAiOut.hidden = false;
+    cardDictAiOut.classList.remove('is-err');
+    cardDictAiOut.textContent = 'Đang gọi AI theo ngữ cảnh…';
+    try {
+      const out = await explainTermWithAI(term, currentSel?.text || '', { signal: cardAbort?.signal });
+      cardDictAiOut.textContent = out.text;
+      cardDictAiBtn.textContent = `Đã giải thích (${out.model || out.provider})`;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      cardDictAiOut.classList.add('is-err');
+      cardDictAiOut.textContent = err?.message || 'Không gọi được AI.';
+      cardDictAiBtn.disabled = false;
+      cardDictAiBtn.textContent = 'Thử lại AI';
+    }
+  }
+
   // Bind UI controls once
   tipBtnTr?.addEventListener('click', (e) => { e.stopPropagation(); translateSelection(); });
+  tipBtnDict?.addEventListener('click', (e) => { e.stopPropagation(); lookupSelection(); });
   tipBtnHl?.addEventListener('click', (e) => { e.stopPropagation(); highlightSelection(); });
+  tipBtnGl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const src = (currentSel?.text || '').slice(0, 120);
+    hideTip();
+    onOpenGlossary?.({ prefillSrc: src, prefillDst: '' });
+  });
   tipBtnCp?.addEventListener('click', (e) => { e.stopPropagation(); copySelection(false); });
 
+  cardTabTr?.addEventListener('click', () => {
+    if (cardTab === 'tr') return;
+    if (currentSel?.text && !currentSel?.dst) translateSelection();
+    else setCardTab('tr');
+  });
+  cardTabDict?.addEventListener('click', () => {
+    if (cardTab === 'dict') return;
+    if (currentSel?.text && lastDictResult?.word !== currentSel.text.slice(0, MAX_DICT_LEN)) lookupSelection();
+    else setCardTab('dict');
+  });
+  cardDictAiBtn?.addEventListener('click', runDictAIExplain);
+
   cardBtnClose?.addEventListener('click', hideCard);
-  cardBtnCp?.addEventListener('click', () => copySelection(true));
+  cardBtnCp?.addEventListener('click', () => {
+    if (cardTab === 'dict' && lastDictResult) {
+      const txt = [lastDictResult.word, lastDictResult.hanviet ? `Hán-Việt: ${lastDictResult.hanviet}` : '', lastDictResult.phonetic].filter(Boolean).join(' · ');
+      copyToClipboard(txt);
+      if (onToast) onToast('Đã sao chép mục từ điển');
+    } else {
+      copySelection(true);
+    }
+  });
   cardBtnHl?.addEventListener('click', highlightSelection);
+  cardBtnGl?.addEventListener('click', () => {
+    const src = (cardTab === 'dict' && lastDictResult?.word ? lastDictResult.word : (currentSel?.text || cardSrc?.textContent || '')).trim().slice(0, 120);
+    const dst = (cardTab === 'dict' && lastDictResult?.hanviet
+      ? lastDictResult.hanviet
+      : (currentSel?.dst || (cardDst?.classList.contains('is-loading') || cardDst?.classList.contains('is-err') ? '' : cardDst?.textContent) || '')).trim().slice(0, 200);
+    hideCard();
+    onOpenGlossary?.({ prefillSrc: src, prefillDst: dst });
+  });
+  sheetBtnGlossary?.addEventListener('click', () => onOpenGlossary?.({}));
 
   // Close tip on click outside
   document.addEventListener('pointerdown', (e) => {
@@ -722,6 +1021,13 @@ export function createBilingualController({
   sheetBtnRun?.addEventListener('click', () => translateCurrentChapter());
   sheetBtnCancel?.addEventListener('click', () => abortChapter());
   sheetBtnClear?.addEventListener('click', () => clearChapterTranslations());
+
+  // Keep parallel hint accurate on viewport rotation / resize
+  window.addEventListener('resize', () => {
+    if (mode === 'parallel' && sheetParallelHint && !sheetParallelHint.hidden) {
+      syncSheetUI();
+    }
+  }, { passive: true });
 
   syncSheetUI();
 

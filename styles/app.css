@@ -513,7 +513,7 @@ button {
   border-bottom: 1px solid var(--line-hairline);
 }
 
-.settings-row strong {
+.settings-row > div > strong {
   display: block;
   font-family: var(--font-serif);
   font-size: 16px;
@@ -1096,7 +1096,7 @@ button {
 .pdf-slot-label {
   position: absolute;
   top: 8px;
-  right: 10px;
+  left: 10px;
   padding: 2px 8px;
   border-radius: var(--radius-chip);
   background: var(--bg-glass);

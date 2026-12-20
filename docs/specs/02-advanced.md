@@ -1,0 +1,20 @@
+# Spec: Tiểu Thư Viện — Đợt 2 (Song ngữ nâng cao, Từ điển & CBZ/CBR/DOCX)
+- **Mục tiêu:** Nâng cấp trải nghiệm đọc sâu trên **Tiểu Thư Viện** với đọc song song 2 cột, glossary tên riêng 2 tầng, từ điển Hán-Việt/đa ngữ hybrid, chế độ truyện tranh CBZ/CBR và trình đọc DOCX thuần JS — giữ chuẩn nhẹ cho máy 8 GB RAM và Local-First 100%.
+- **Phạm vi Đợt 2:** Nâng cấp `ttv-db` v1 → v2 + Glossary 2 tầng (`#220`) + Đọc song song 2 cột (`>=768px`, gập `<768px`) + Từ điển Hán-Việt offline nạp lười & API đa ngữ có cache + CBZ/CBR manga mode + DOCX thuần JS (tái dùng `zip.js`/`fflate.js`) + cập nhật sao lưu JSON.
+- **Ngoài phạm vi (chuyển Đợt 3):** Xuất EPUB song ngữ, đồng bộ WebDAV, đóng gói APK Android, tối ưu RapidOCR quét nền nhiều trang.
+- **Ràng buộc kỹ thuật:** Vanilla HTML/CSS/JS + Python 3.13 stdlib; Zero-PII/BYOK (Luật 91/2025/QH15); RAM 8 GB (không precache gói từ điển/binary lớn trong SW, giải phóng Blob URL khi đổi trang); `100dvh`, `375px` & `1280px`, `prefers-reduced-motion`.
+- **UI/UX:** Giữ nguyên nhận diện `Warm Folio` (`styles/tokens.css`, Sáng/Sepia/Tối OLED) và các linh kiện Lucian đã chốt (`#220`, `#336`, `#017`, `#004`, `#058`, `#476`).
+
+## Bảng bước & Tiêu chí nghiệm thu
+| Bước | Đầu việc | Tệp dự kiến | Tiêu chí đạt (Verify) | Trạng thái |
+| :-: | :--- | :--- | :--- | :---: |
+| 1 | Nâng cấp `ttv-db` v1 → v2 (thêm `glossary`, `dictCache`) + **Glossary 2 tầng** (riêng sách + chung, chèn lọc theo từ khóa vào `buildSystemPrompt`, thêm nhanh từ `#220`, nhập/xuất JSON/CSV) | `js/db.js`, `js/glossary.js`, `js/translate.js`, `js/bilingual.js`, `styles/bilingual.css`, `index.html`, `sw.js` | Không mất dữ liệu v1; dịch đoạn chứa tên riêng tuân đúng glossary | `[x]` |
+| 2 | **Đọc song song 2 cột** (`mode: 'parallel'`): chia 2 cột cạnh nhau ở `>=768px` (cuộn đồng bộ theo đoạn, giữ theme `Warm Folio`), tự gập về `interleave` ở `<768px` | `js/bilingual.js`, `js/reader.js`, `styles/bilingual.css`, `index.html`, `sw.js` | Kiểm tra `1280px` & `375px`, cuộn 2 cột khớp đoạn, 0 lỗi Console | `[x]` |
+| 3 | **Từ điển Hán-Việt & tra nhanh (`#220`)**: gói `data/hanviet-core.json` nạp lười (`~200–400 KB`) + API miễn phí (Wiktionary/Jisho/Free Dictionary) + cache `dictCache` + tùy chọn giải thích AI (BYOK) | `js/dict.js`, `data/hanviet-core.json`, `js/bilingual.js`, `styles/bilingual.css`, `index.html`, `sw.js` | Tra chữ Hán offline ra Hán-Việt + nghĩa; tra Anh/Nhật cache không gọi lại API | `[x]` |
+| 4 | **CBZ/CBR Manga Mode**: fix lọc đuôi không phân biệt hoa/thường; đọc LTR/RTL, fit ngang/dọc, đơn/đôi, webtoon dọc, zoom chạm đúp; endpoint `/api/cbr` tạm trong `server.py` (nếu có `7z`/`unrar`/`bsdtar`, chặn path traversal) kèm fallback offline | `js/comic.js`, `js/reader.js`, `js/library.js`, `styles/reader.css`, `server.py`, `sw.js` | Mở thật `.cbz` (`.JPG`/`.png`) đổi RTL/LTR & webtoon mượt; `.cbr` báo hướng dẫn rõ khi thiếu tool/offline | `[x]` |
+| 5 | **DOCX thuần JS**: tái dùng `vendor/foliate-js/vendor/zip.js` & `fflate.js` → tách chương theo Heading 1/2 (TOC), giữ đậm/nghiêng/bảng/ảnh nhúng/chú thích, nạp vào `reader.js` dùng chung theme/TTS/song ngữ/từ điển | `js/docx.js`, `js/reader.js`, `js/library.js`, `sw.js` | Mở thật `.docx` có Heading, ảnh, bảng → TOC, highlight, TTS & song ngữ chạy tốt | `[x]` |
+| 6 | **Sao lưu JSON** (gộp `glossary`, tùy chọn `dictCache`, giữ mặc định Zero-PII) + `ui-audit` + `verify-evidence` + `step-review` + cập nhật `AGENTS.md` | `js/backup.js`, `js/db.js`, `index.html`, `docs/specs/02-advanced.md`, `AGENTS.md` | Xuất/Nhập khôi phục đủ sách + glossary; `fast_check` sạch, 0 lỗi Console | `[x]` |
+
+## Đối chiếu lệch (Converge khi hoàn tất)
+- [x] Mọi mục tiêu & ràng buộc đã khớp code thực tế (6/6 bước Đợt 2, `Warm Folio`, Zero-PII Luật 91/2025/QH15, RAM 8 GB).
+- [x] Các điểm lệch phát sinh đã cập nhật/ghi chú (`data/hanviet-core.json` 9.466 chữ / 324,2 KB trích từ Unicode Unihan License v3 nạp lười qua `ttv-dict-v1`; `server.py` dùng sẵn `UnRAR.exe` trên máy; thêm polyfill `pdf.js 5.5` + vá `renderTocPanel()` cho `docx`/`comic`; vá inline `strong` trong `settings-row`; `sw.js = ttv-shell-v27`).

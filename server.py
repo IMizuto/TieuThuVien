@@ -8,6 +8,7 @@ Zero-PII: never logs or writes user text to disk.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import hashlib
 import importlib.util
@@ -17,12 +18,17 @@ import mimetypes
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("TTV_HOST", "127.0.0.1")
@@ -37,6 +43,11 @@ RATE_RE = re.compile(r"^([+-])(\d{1,3})%$")
 MAX_TTS_BODY = 32 * 1024
 MAX_TTS_CHARS = 2000
 MAX_OCR_BODY = 8 * 1024 * 1024
+MAX_CBR_BODY = 150 * 1024 * 1024
+MAX_CBR_SESSIONS = 3
+CBR_TTL_SECONDS = 15 * 60
+CBR_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".avif", ".jxl"}
+CBR_SESSION_RE = re.compile(r"^[a-f0-9]{32}$")
 MAX_CACHE_ITEMS = 20
 
 CURATED_VOICES = [
@@ -58,6 +69,100 @@ _last_edge_call = 0.0
 HAS_WORD_RE = re.compile(r"[^\W_]", re.UNICODE)
 _ocr_engine = None
 _ocr_lock = threading.Lock()
+_cbr_sessions: OrderedDict[str, dict] = OrderedDict()
+_cbr_lock = threading.Lock()
+
+
+def _detect_cbr_tool() -> tuple[str | None, str | None]:
+    """Find an installed extractor for CBR (RAR) archives."""
+    for name in ("7z", "7za", "unrar"):
+        found = shutil.which(name)
+        if found:
+            return name, found
+    win_7z = Path(r"C:\Program Files\7-Zip\7z.exe")
+    if win_7z.is_file():
+        return "7z", str(win_7z)
+    win_7z_x86 = Path(r"C:\Program Files (x86)\7-Zip\7z.exe")
+    if win_7z_x86.is_file():
+        return "7z", str(win_7z_x86)
+    win_unrar = Path(r"C:\Program Files\WinRAR\UnRAR.exe")
+    if win_unrar.is_file():
+        return "unrar", str(win_unrar)
+    tar_path = shutil.which("tar")
+    if tar_path:
+        return "bsdtar", tar_path
+    return None, None
+
+
+def _natural_sort_key(text: str):
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", text)]
+
+
+def _destroy_cbr_session(entry: dict | None) -> None:
+    if not entry:
+        return
+    tmpdir = entry.get("tmpdir")
+    if tmpdir:
+        try:
+            tmpdir.cleanup()
+        except Exception:
+            pass
+
+
+def _prune_cbr_sessions() -> None:
+    now = time.time()
+    stale = [k for k, v in _cbr_sessions.items() if now - v.get("created", 0) > CBR_TTL_SECONDS]
+    for k in stale:
+        _destroy_cbr_session(_cbr_sessions.pop(k, None))
+    while len(_cbr_sessions) > MAX_CBR_SESSIONS:
+        _, old = _cbr_sessions.popitem(last=False)
+        _destroy_cbr_session(old)
+
+
+def _cleanup_all_cbr_sessions() -> None:
+    with _cbr_lock:
+        for _, v in list(_cbr_sessions.items()):
+            _destroy_cbr_session(v)
+        _cbr_sessions.clear()
+
+
+atexit.register(_cleanup_all_cbr_sessions)
+
+
+def _extract_cbr_to_dir(archive_path: Path, out_dir: Path, tool_kind: str, tool_bin: str) -> None:
+    if tool_kind == "7z":
+        cmd = [tool_bin, "x", "-y", f"-o{out_dir}", str(archive_path)]
+    elif tool_kind == "unrar":
+        cmd = [tool_bin, "x", "-o+", "-idq", str(archive_path), str(out_dir) + os.sep]
+    else:
+        cmd = [tool_bin, "-xf", str(archive_path), "-C", str(out_dir)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:180]
+        raise RuntimeError(detail or f"{tool_kind} exited with code {proc.returncode}")
+
+
+def _collect_safe_comic_images(base_dir: Path) -> list[Path]:
+    real_base = os.path.realpath(base_dir)
+    prefix = real_base if real_base.endswith(os.sep) else real_base + os.sep
+    found: list[Path] = []
+    for root, _, files in os.walk(real_base):
+        if "__MACOSX" in root.split(os.sep):
+            continue
+        for fname in files:
+            if fname.startswith("._"):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in CBR_IMAGE_EXTS:
+                continue
+            full = os.path.realpath(os.path.join(root, fname))
+            # Strict path-traversal guard (blocks Zip Slip / symlinks escaping session dir)
+            if not full.startswith(prefix):
+                continue
+            if os.path.isfile(full):
+                found.append(Path(full))
+    found.sort(key=lambda p: _natural_sort_key(os.path.relpath(p, real_base)))
+    return found
 
 
 def _get_rapidocr():
@@ -226,14 +331,17 @@ class TTVHandler(SimpleHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:
-        clean_path = self.path.split("?", 1)[0]
+        parsed = urlparse(self.path)
+        clean_path = parsed.path
         if clean_path == "/api/health":
+            cbr_kind, _ = _detect_cbr_tool()
             self._send_json(200, {
                 "ok": True,
                 "app": "Tieu Thu Vien",
                 "python": platform.python_version(),
                 "edge_tts": has_module("edge_tts"),
                 "rapidocr": has_module("rapidocr_onnxruntime") or has_module("rapidocr"),
+                "cbr_tool": cbr_kind,
             })
             return
         if clean_path == "/api/tts/voices":
@@ -243,7 +351,126 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 "voices": CURATED_VOICES,
             })
             return
+        if clean_path == "/api/cbr/page":
+            self._handle_cbr_page_get(parse_qs(parsed.query))
+            return
         super().do_GET()
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/cbr/session":
+            self._send_json(404, {"ok": False, "error": "Không tìm thấy endpoint"})
+            return
+        sid = (parse_qs(parsed.query).get("session") or [""])[0]
+        if not CBR_SESSION_RE.match(sid):
+            self._send_json(400, {"ok": False, "error": "Session ID không hợp lệ"})
+            return
+        with _cbr_lock:
+            entry = _cbr_sessions.pop(sid, None)
+        _destroy_cbr_session(entry)
+        self._send_json(200, {"ok": True})
+
+    def _handle_cbr_page_get(self, qs: dict[str, list[str]]) -> None:
+        sid = (qs.get("session") or [""])[0]
+        idx_raw = (qs.get("index") or [""])[0]
+        if not CBR_SESSION_RE.match(sid):
+            self._send_json(400, {"ok": False, "error": "Session ID không hợp lệ"})
+            return
+        try:
+            idx = int(idx_raw)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "Chỉ số trang không hợp lệ"})
+            return
+        with _cbr_lock:
+            _prune_cbr_sessions()
+            entry = _cbr_sessions.get(sid)
+            if not entry:
+                self._send_json(404, {"ok": False, "error": "Phiên CBR đã hết hạn hoặc bị đóng"})
+                return
+            pages = entry["pages"]
+            if idx < 0 or idx >= len(pages):
+                self._send_json(404, {"ok": False, "error": "Trang không tồn tại"})
+                return
+            target = pages[idx]
+            real_base = entry["real_base"]
+            prefix = real_base if real_base.endswith(os.sep) else real_base + os.sep
+            real_target = os.path.realpath(target)
+            if not real_target.startswith(prefix) or not os.path.isfile(real_target):
+                self._send_json(403, {"ok": False, "error": "Đường dẫn trang không hợp lệ"})
+                return
+            data = Path(real_target).read_bytes()
+        mime = mimetypes.guess_type(real_target)[0] or "application/octet-stream"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _handle_cbr_session_post(self) -> None:
+        tool_kind, tool_bin = _detect_cbr_tool()
+        if not tool_kind or not tool_bin:
+            self._send_json(503, {
+                "ok": False,
+                "error": "Máy chưa có công cụ giải nén RAR (7-Zip / UnRAR / bsdtar). Hãy cài 7-Zip hoặc chuyển .cbr sang .cbz."
+            })
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_CBR_BODY:
+            self._send_json(400, {"ok": False, "error": "Kích thước tệp CBR không hợp lệ (tối đa 150 MB)"})
+            return
+
+        raw_bytes = self.rfile.read(length)
+        tmpdir = tempfile.TemporaryDirectory(prefix="ttv_cbr_")
+        base_path = Path(tmpdir.name)
+        archive_path = base_path / "input.cbr"
+        out_dir = base_path / "pages"
+        out_dir.mkdir(exist_ok=True)
+        try:
+            archive_path.write_bytes(raw_bytes)
+            del raw_bytes
+            _extract_cbr_to_dir(archive_path, out_dir, tool_kind, tool_bin)
+            # Remove uploaded archive right after extraction to halve disk usage
+            try:
+                archive_path.unlink()
+            except OSError:
+                pass
+            pages = _collect_safe_comic_images(out_dir)
+            if not pages:
+                tmpdir.cleanup()
+                self._send_json(400, {"ok": False, "error": "Không tìm thấy trang ảnh hợp lệ trong tệp CBR"})
+                return
+            sid = uuid.uuid4().hex
+            with _cbr_lock:
+                _cbr_sessions[sid] = {
+                    "tmpdir": tmpdir,
+                    "real_base": os.path.realpath(out_dir),
+                    "pages": pages,
+                    "created": time.time(),
+                }
+                _prune_cbr_sessions()
+            self._send_json(200, {
+                "ok": True,
+                "session": sid,
+                "tool": tool_kind,
+                "count": len(pages),
+                "pages": [p.name for p in pages],
+            })
+        except Exception as exc:
+            try:
+                tmpdir.cleanup()
+            except Exception:
+                pass
+            self._send_json(422, {
+                "ok": False,
+                "error": f"Không giải nén được CBR bằng {tool_kind} ({exc}). Nếu là RAR5, hãy cài 7-Zip hoặc chuyển sang .cbz."
+            })
 
     def _handle_ocr_post(self) -> None:
         if not (has_module("rapidocr_onnxruntime") or has_module("rapidocr")):
@@ -284,6 +511,22 @@ class TTVHandler(SimpleHTTPRequestHandler):
         clean_path = self.path.split("?", 1)[0]
         if clean_path == "/api/ocr":
             self._handle_ocr_post()
+            return
+        if clean_path == "/api/cbr/session":
+            self._handle_cbr_session_post()
+            return
+        if clean_path == "/api/cbr/close":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(min(length, 4096)).decode("utf-8")) if length > 0 else {}
+            except Exception:
+                body = {}
+            sid = str(body.get("session") or "")
+            if CBR_SESSION_RE.match(sid):
+                with _cbr_lock:
+                    entry = _cbr_sessions.pop(sid, None)
+                _destroy_cbr_session(entry)
+            self._send_json(200, {"ok": True})
             return
         if clean_path != "/api/tts":
             self._send_json(404, {"ok": False, "error": "Không tìm thấy endpoint"})

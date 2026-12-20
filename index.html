@@ -129,7 +129,7 @@
                   <span class="u010-live" aria-live="polite"></span>
                 </div>
                 <button type="button" class="btn-ghost" data-tab-jump="reader">Trang đọc</button>
-                <input type="file" id="file-input" accept=".epub,.mobi,.azw3,.kf8,.fb2,.fbz,.cbz,.txt,.html,.htm,.pdf,.md" hidden />
+                <input type="file" id="file-input" accept=".epub,.mobi,.azw3,.kf8,.fb2,.fbz,.cbz,.cbr,.docx,.txt,.html,.htm,.pdf,.md" hidden />
               </div>
             </article>
           </div>
@@ -354,7 +354,9 @@
                 <button type="button" class="u336-pill" data-bi-mode="off">Tắt</button>
                 <button type="button" class="u336-pill is-on" data-bi-mode="tap">Bôi đen (#220)</button>
                 <button type="button" class="u336-pill" data-bi-mode="interleave">Xen kẽ</button>
+                <button type="button" class="u336-pill" data-bi-mode="parallel">Song song</button>
               </div>
+              <p class="tr-mode-hint" id="tr-parallel-hint" hidden></p>
             </div>
             <div class="u336-group">
               <span class="u336-group-label" id="tr-sheet-provider">Nguồn: Miễn phí (Google GTX / MyMemory)</span>
@@ -382,6 +384,7 @@
               <button type="button" class="btn-mini btn-mini--active" id="btn-tr-run-chapter">Dịch xen kẽ chương</button>
               <button type="button" class="btn-mini" id="btn-tr-cancel" hidden>Hủy</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
+              <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
             </div>
             <div class="tr-sheet-progress" id="tr-sheet-progress" hidden aria-live="polite">
               <div class="tr-progress-track"><div class="tr-progress-fill" id="tr-progress-fill"></div></div>
@@ -394,15 +397,61 @@
             <p class="tr-privacy-note">Chỉ gửi đoạn văn khi bạn bấm Dịch. Bản dịch được lưu cache cục bộ trong IndexedDB máy bạn.</p>
           </aside>
 
+          <!-- #336 Bottom Sheet (Two-tier Glossary Manager — Phase 2 Step 1) -->
+          <aside class="ux u336-sheet glossary-sheet" id="reader-glossary-sheet" role="dialog" aria-label="Quản lý Glossary tên riêng và thuật ngữ">
+            <div class="u336-handle" aria-hidden="true"></div>
+            <div class="u336-head">
+              <strong>Glossary tên riêng</strong>
+              <button type="button" class="btn-mini" id="btn-gl-close">Xong</button>
+            </div>
+            <div class="u336-pills" role="tablist" aria-label="Phạm vi Glossary">
+              <button type="button" class="u336-pill is-on" data-gl-scope="book" role="tab">Sách này (<span id="gl-count-book">0</span>)</button>
+              <button type="button" class="u336-pill" data-gl-scope="global" role="tab">Toàn thư viện (<span id="gl-count-global">0</span>)</button>
+            </div>
+            <form class="gl-form" id="gl-form" autocomplete="off">
+              <div class="gl-form-row">
+                <input type="text" class="field-input field-input--compact" id="gl-src" placeholder="Từ gốc (vd: 林凡)" aria-label="Từ gốc" required />
+                <span class="lang-arrow" aria-hidden="true">→</span>
+                <input type="text" class="field-input field-input--compact" id="gl-dst" placeholder="Bản quy ước (vd: Lâm Phàm)" aria-label="Bản dịch quy ước" required />
+              </div>
+              <div class="gl-form-row">
+                <input type="text" class="field-input field-input--compact" id="gl-note" placeholder="Ghi chú ngắn (tùy chọn)" aria-label="Ghi chú" />
+                <label class="gl-check"><input type="checkbox" id="gl-case" /> Phân biệt hoa/thường</label>
+              </div>
+              <div class="gl-form-actions">
+                <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách này</button>
+                <button type="button" class="btn-mini" id="btn-gl-cancel-edit" hidden>Hủy sửa</button>
+              </div>
+            </form>
+            <input type="search" class="field-input field-input--compact" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
+            <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
+            <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
+            <div class="gl-io-row">
+              <button type="button" class="btn-mini" id="btn-gl-import">Nhập JSON/CSV</button>
+              <button type="button" class="btn-mini" id="btn-gl-exp-json">Xuất JSON</button>
+              <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
+              <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
+            </div>
+            <p class="tr-privacy-note">Khi dịch AI (BYOK/Ollama), chỉ các mục xuất hiện trong đoạn đang dịch được gửi kèm để giữ nhất quán tên riêng và tiết kiệm token.</p>
+          </aside>
+
           <!-- Lucian #220 Selection Popup Toolbar -->
-          <div class="ux u220-tip" id="u220-tip" role="toolbar" aria-label="Công cụ dịch và tô sáng câu">
+          <div class="ux u220-tip" id="u220-tip" role="toolbar" aria-label="Công cụ dịch, tra từ và tô sáng câu">
             <button type="button" id="u220-btn-tr" aria-label="Dịch đoạn đang chọn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
               <span>Dịch</span>
             </button>
+            <button type="button" id="u220-btn-dict" aria-label="Tra từ điển Hán-Việt và đa ngữ">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L14 14"/></svg>
+              <span>Tra từ</span>
+            </button>
             <button type="button" id="u220-btn-hl" aria-label="Tô sáng và lưu">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5l4 4-6 6H3.5v-4z"/><path d="M2 14.5h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
               <span>Tô sáng</span>
+            </button>
+            <button type="button" id="u220-btn-gl" aria-label="Thêm vào Glossary tên riêng">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h8.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 0 3 15V2.5z"/><path d="M6 6h4.5M6 8.8h3"/></svg>
+              <span>Glossary</span>
             </button>
             <button type="button" class="u220-cp" id="u220-btn-cp" aria-label="Sao chép đoạn gốc">
               <svg class="u220-cpi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M10.5 3.2V3a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5"/></svg>
@@ -411,19 +460,40 @@
             </button>
           </div>
 
-          <!-- Floating Translation Result Card (companion to #220) -->
-          <div class="ux u220-card" id="u220-card" role="dialog" aria-label="Kết quả dịch nhanh">
+          <!-- Floating Translation & Dictionary Result Card (companion to #220) -->
+          <div class="ux u220-card" id="u220-card" role="dialog" aria-label="Kết quả dịch nhanh và tra từ">
             <div class="u220-card-head">
-              <span class="u220-badge" id="u220-badge">Dịch nhanh</span>
-              <button type="button" class="u220-close" id="u220-card-close" aria-label="Đóng bản dịch">×</button>
+              <div class="u220-head-left">
+                <div class="u220-tabs" role="tablist" aria-label="Chế độ thẻ tra cứu">
+                  <button type="button" class="u220-tab is-on" id="u220-tab-tr" role="tab" aria-selected="true">Dịch</button>
+                  <button type="button" class="u220-tab" id="u220-tab-dict" role="tab" aria-selected="false">Từ điển</button>
+                </div>
+                <span class="u220-badge" id="u220-badge">Dịch nhanh</span>
+              </div>
+              <button type="button" class="u220-close" id="u220-card-close" aria-label="Đóng thẻ">×</button>
             </div>
             <div class="u220-card-body">
-              <p class="u220-src" id="u220-src"></p>
-              <p class="u220-dst" id="u220-dst"></p>
+              <div id="u220-tr-view">
+                <p class="u220-src" id="u220-src"></p>
+                <p class="u220-dst" id="u220-dst"></p>
+              </div>
+              <div class="u220-dict-view" id="u220-dict-view" hidden>
+                <div class="u220-dict-headword">
+                  <strong id="u220-dict-word"></strong>
+                  <span class="u220-dict-phon" id="u220-dict-phon"></span>
+                </div>
+                <p class="u220-dict-hv" id="u220-dict-hv" hidden></p>
+                <ul class="u220-dict-chars" id="u220-dict-chars" hidden></ul>
+                <div class="u220-dict-entries" id="u220-dict-entries"></div>
+                <p class="u220-dict-note" id="u220-dict-note" hidden></p>
+                <p class="u220-dict-ai-out" id="u220-dict-ai-out" hidden></p>
+                <button type="button" class="btn-mini u220-dict-ai-btn" id="u220-dict-ai" hidden>Giải thích AI (theo ngữ cảnh)</button>
+              </div>
             </div>
             <div class="u220-card-actions">
+              <button type="button" class="btn-mini" id="u220-card-gl">Lưu Glossary</button>
               <button type="button" class="btn-mini" id="u220-card-hl">Tô sáng &amp; lưu</button>
-              <button type="button" class="btn-mini btn-mini--active" id="u220-card-cp">Chép bản dịch</button>
+              <button type="button" class="btn-mini btn-mini--active" id="u220-card-cp">Chép</button>
             </div>
           </div>
 
@@ -630,11 +700,23 @@
             <button type="button" class="btn-mini" id="btn-clear-ocr-cache">Xóa OCR</button>
           </li>
 
+          <li class="settings-row">
+            <div>
+              <strong>Bộ nhớ đệm từ điển online</strong>
+              <small id="dict-cache-count">Đang kiểm tra…</small>
+            </div>
+            <button type="button" class="btn-mini" id="btn-clear-dict-cache">Xóa từ điển</button>
+          </li>
+
           <li class="settings-row settings-row--stack">
             <div>
-              <strong>Sao lưu &amp; khôi phục JSON</strong>
-              <small>Lưu tiến độ đọc, dấu trang, tô sáng, cache dịch/OCR &amp; cài đặt. Mặc định <strong>không</strong> kèm API key BYOK.</small>
+              <strong>Sao lưu &amp; khôi phục JSON (v2)</strong>
+              <small>Lưu tiến độ đọc, dấu trang, tô sáng, glossary tên riêng, cache dịch/OCR &amp; cài đặt. Mặc định <strong>không</strong> kèm API key BYOK.</small>
             </div>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="backup-include-dict" />
+              <span>Kèm cache từ điển online (tùy chọn, mặc định tắt cho tệp gọn)</span>
+            </label>
             <label class="backup-opt-label">
               <input type="checkbox" id="backup-include-keys" />
               <span>Kèm API key BYOK (chỉ bật nếu tự lưu trên máy riêng)</span>
@@ -666,7 +748,7 @@
           <li class="settings-row">
             <div>
               <strong>Cỡ chữ đọc truyện</strong>
-              <small>Áp dụng trực tiếp cho trình đọc TXT/MD/HTML và EPUB/MOBI/FB2.</small>
+              <small>Áp dụng trực tiếp cho trình đọc TXT/MD/HTML, DOCX và EPUB/MOBI/FB2.</small>
             </div>
             <select class="field-input" id="pref-fontsize" aria-label="Cỡ chữ đọc truyện">
               <option value="16">Vừa (16px)</option>

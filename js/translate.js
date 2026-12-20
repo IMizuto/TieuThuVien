@@ -15,6 +15,11 @@ import {
   countTranslations,
   clearAllTranslations
 } from './db.js';
+import {
+  getEffectiveGlossaryForBook,
+  matchGlossaryForText,
+  glossaryFingerprint
+} from './glossary.js';
 
 export const TR_PREFS_KEY = 'ttv.translatePrefs';
 export const API_KEYS_STORAGE = 'ttv.apiKeys';
@@ -172,11 +177,20 @@ export function hashText(text) {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export function makeCacheKey({ bookId = '_global', text, provider, sourceLang = 'auto', targetLang = 'vi', model = '' }) {
+export function makeCacheKey({
+  bookId = '_global',
+  text,
+  provider,
+  sourceLang = 'auto',
+  targetLang = 'vi',
+  model = '',
+  glossaryHash = ''
+}) {
   const h = hashText(text);
   const p = PROVIDERS[provider] ? provider : 'free';
   const m = PROVIDERS[p].isLLM ? (model || PROVIDERS[p].defaultModel) : 'gtx';
-  return `tr1|${bookId || '_global'}|${sourceLang}>${targetLang}|${p}|${m}|${h}`;
+  const g = PROVIDERS[p].isLLM && glossaryHash ? `|g:${glossaryHash}` : '';
+  return `tr1|${bookId || '_global'}|${sourceLang}>${targetLang}|${p}|${m}|${h}${g}`;
 }
 
 /** Light heuristic language detector for MyMemory fallback when sourceLang === 'auto'. */
@@ -186,7 +200,7 @@ export function detectSourceLang(text = '') {
   if (/[\uac00-\ud7af]/.test(s)) return 'ko';
   if (/[\u4e00-\u9fff]/.test(s)) return 'zh';
   if (/[\u0400-\u04ff]/.test(s)) return 'ru';
-  if (/[ăâđêôơưĂÂĐÊÔƠƯáàảãạéèẻẽẹíìỉĩịóòỏõọúùủũụýỳỷỹỵ]/.test(s)) return 'vi';
+  if (/[ăâđêôơưĂÂĐÊÔƠƯ\u1ea0-\u1ef9áàãéèíìóòõúùýỳ]/.test(s)) return 'vi';
   return 'en';
 }
 
@@ -275,18 +289,29 @@ async function translateFreeSingle(text, sourceLang, targetLang, signal) {
 
 /* ---- LLM adapters (OpenAI-compatible, Gemini, Ollama) ---- */
 
-function buildSystemPrompt(sourceLang, targetLang, isBatch) {
+function formatGlossaryBlock(glossaryPairs = []) {
+  if (!glossaryPairs || !glossaryPairs.length) return '';
+  const lines = glossaryPairs.map((p) =>
+    p.note ? `- "${p.src}" → "${p.dst}" (${p.note})` : `- "${p.src}" → "${p.dst}"`
+  );
+  return `\nQuy ước tên riêng & thuật ngữ bắt buộc giữ đúng:\n${lines.join('\n')}`;
+}
+
+function buildSystemPrompt(sourceLang, targetLang, isBatch, glossaryPairs = []) {
   const srcDesc = sourceLang && sourceLang !== 'auto' ? (LANG_LABELS[sourceLang] || sourceLang) : 'ngôn ngữ gốc';
   const dstDesc = LANG_LABELS[targetLang] || targetLang;
+  const glBlock = formatGlossaryBlock(glossaryPairs);
   if (isBatch) {
     return (
       `Bạn là dịch giả văn học chuyên nghiệp. Hãy dịch chính xác, mượt mà và giữ đúng giọng văn từ ${srcDesc} sang ${dstDesc}. ` +
-      'Đầu vào là một mảng JSON các đoạn văn bản. CHỈ trả về duy nhất một mảng JSON gồm đúng số lượng phần tử tương ứng, không thêm giải thích hay markdown.'
+      'Đầu vào là một mảng JSON các đoạn văn bản. CHỈ trả về duy nhất một mảng JSON gồm đúng số lượng phần tử tương ứng, không thêm giải thích hay markdown.' +
+      glBlock
     );
   }
   return (
     `Bạn là dịch giả văn học chuyên nghiệp. Hãy dịch chính xác, tự nhiên và giữ đúng giọng văn từ ${srcDesc} sang ${dstDesc}. ` +
-    'CHỈ trả về bản dịch, không thêm mở đầu, chú thích hay dấu ngoặc kép thừa.'
+    'CHỈ trả về bản dịch, không thêm mở đầu, chú thích hay dấu ngoặc kép thừa.' +
+    glBlock
   );
 }
 
@@ -444,7 +469,18 @@ export async function translateText(rawText, opts = {}) {
   const skipCache = Boolean(opts.skipCache);
   const signal = opts.signal;
 
-  const cacheKey = makeCacheKey({ bookId, text, provider, sourceLang, targetLang, model });
+  const isLLM = Boolean(PROVIDERS[provider]?.isLLM);
+  let matchedGlossary = [];
+  let glossaryHash = '';
+  if (isLLM && !opts.skipGlossary) {
+    const activeGlossary = Array.isArray(opts.glossaryItems)
+      ? opts.glossaryItems
+      : await getEffectiveGlossaryForBook(bookId === '_global' ? null : bookId);
+    matchedGlossary = matchGlossaryForText(text, activeGlossary);
+    glossaryHash = glossaryFingerprint(matchedGlossary);
+  }
+
+  const cacheKey = makeCacheKey({ bookId, text, provider, sourceLang, targetLang, model, glossaryHash });
   if (!skipCache) {
     try {
       const hit = await getTranslation(cacheKey);
@@ -469,7 +505,7 @@ export async function translateText(rawText, opts = {}) {
     fallbackUsed = out.fallbackUsed;
   } else {
     const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
-    const systemPrompt = buildSystemPrompt(sourceLang, targetLang, false);
+    const systemPrompt = buildSystemPrompt(sourceLang, targetLang, false, matchedGlossary);
     dst = await invokeLLM({ provider, apiKey, model, ollamaUrl, systemPrompt, userPrompt: text, signal });
   }
 
@@ -510,13 +546,25 @@ export async function translateBatch(items = [], opts = {}) {
   const onItemDone = opts.onItemDone;
   const onProgress = opts.onProgress;
 
+  const isLLM = Boolean(PROVIDERS[provider]?.isLLM);
+  const activeGlossary = isLLM && !opts.skipGlossary
+    ? (Array.isArray(opts.glossaryItems)
+      ? opts.glossaryItems
+      : await getEffectiveGlossaryForBook(bookId === '_global' ? null : bookId))
+    : [];
+
   const prepared = items
     .map((it) => ({ ...it, clean: normalizeText(it.text) }))
     .filter((it) => it.clean.length > 0)
-    .map((it) => ({
-      ...it,
-      cacheKey: makeCacheKey({ bookId, text: it.clean, provider, sourceLang, targetLang, model })
-    }));
+    .map((it) => {
+      const matched = isLLM ? matchGlossaryForText(it.clean, activeGlossary) : [];
+      const glossaryHash = glossaryFingerprint(matched);
+      return {
+        ...it,
+        matchedGlossary: matched,
+        cacheKey: makeCacheKey({ bookId, text: it.clean, provider, sourceLang, targetLang, model, glossaryHash })
+      };
+    });
 
   // 1) Batch-read IndexedDB cache in a single transaction
   const cachedMap = await getTranslationsByKeys(prepared.map((p) => p.cacheKey)).catch(() => new Map());
@@ -593,13 +641,14 @@ export async function translateBatch(items = [], opts = {}) {
     for (const chunk of chunks) {
       if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
       if (chunk.length === 1) {
-        const systemPrompt = buildSystemPrompt(sourceLang, targetLang, false);
+        const systemPrompt = buildSystemPrompt(sourceLang, targetLang, false, chunk[0].matchedGlossary);
         const dst = await invokeLLM({
           provider, apiKey, model, ollamaUrl, systemPrompt, userPrompt: chunk[0].clean, signal
         });
         recordResult(chunk[0], dst, false);
       } else {
-        const systemPrompt = buildSystemPrompt(sourceLang, targetLang, true);
+        const chunkGlossary = matchGlossaryForText(chunk.map((c) => c.clean).join('\n'), activeGlossary);
+        const systemPrompt = buildSystemPrompt(sourceLang, targetLang, true, chunkGlossary);
         const userPrompt = JSON.stringify(chunk.map((c) => c.clean));
         const raw = await invokeLLM({
           provider, apiKey, model, ollamaUrl, systemPrompt, userPrompt, signal
@@ -609,9 +658,9 @@ export async function translateBatch(items = [], opts = {}) {
           chunk.forEach((item, i) => recordResult(item, parsed[i], false));
         } else {
           // Graceful fallback: translate each item singly if model didn't obey strict JSON array
-          const singleSys = buildSystemPrompt(sourceLang, targetLang, false);
           for (const item of chunk) {
             if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
+            const singleSys = buildSystemPrompt(sourceLang, targetLang, false, item.matchedGlossary);
             const dst = await invokeLLM({
               provider, apiKey, model, ollamaUrl, systemPrompt: singleSys, userPrompt: item.clean, signal
             });
@@ -626,6 +675,29 @@ export async function translateBatch(items = [], opts = {}) {
     await putTranslationsBatch(persistRecs).catch(() => {});
   }
   return results;
+}
+
+/** Optional BYOK/Ollama contextual explanation for dictionary card (explicit user click only). */
+export async function explainTermWithAI(term, contextText = '', opts = {}) {
+  const cleanTerm = normalizeText(term).slice(0, 80);
+  if (!cleanTerm) throw new Error('Thiếu từ cần giải thích');
+  const prefs = getTranslatePrefs();
+  const provider = PROVIDERS[opts.provider] ? opts.provider : prefs.provider;
+  if (!PROVIDERS[provider]?.isLLM) {
+    throw new Error('Cần chọn nguồn AI (BYOK hoặc Ollama) trong Cài đặt để giải thích theo ngữ cảnh.');
+  }
+  const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
+  const model = resolveModel(prefs, provider, opts.model);
+  const ollamaUrl = (opts.ollamaUrl || prefs.ollamaUrl).replace(/\/+$/, '');
+  const systemPrompt =
+    'Bạn là từ điển văn học song ngữ chính xác. Giải thích ngắn gọn từ/cụm từ sang tiếng Việt ' +
+    '(gồm âm Hán-Việt nếu là chữ Hán/Nhật, nghĩa chính, sắc thái trong ngữ cảnh nếu có). Trình bày 2–4 dòng súc tích, không markdown.';
+  const ctx = normalizeText(contextText).slice(0, 260);
+  const userPrompt = ctx && ctx !== cleanTerm
+    ? `Từ: "${cleanTerm}"\nNgữ cảnh: "${ctx}"`
+    : `Từ: "${cleanTerm}"`;
+  const text = await invokeLLM({ provider, apiKey, model, ollamaUrl, systemPrompt, userPrompt, signal: opts.signal });
+  return { text, provider, model };
 }
 
 /** Quick connectivity check for Settings UI (skips cache). */

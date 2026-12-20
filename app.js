@@ -23,6 +23,7 @@ import {
   clearTranslationCache
 } from './js/translate.js';
 import { getOcrCacheCount, clearOcrCache } from './js/ocr.js';
+import { countDictCache, clearDictCache, countGlossary } from './js/db.js';
 import {
   buildBackupPayload,
   triggerJsonDownload,
@@ -170,6 +171,16 @@ async function refreshTranslateCacheUI() {
     ocrEl.textContent = ocrCount > 0
       ? `Đã lưu cục bộ ${ocrCount} trang PDF scan đã OCR`
       : 'Chưa có trang PDF OCR nào trong bộ nhớ đệm';
+  }
+  const dictEl = document.getElementById('dict-cache-count');
+  if (dictEl) {
+    const [dictCount, glCount] = await Promise.all([
+      countDictCache().catch(() => 0),
+      countGlossary().catch(() => 0)
+    ]);
+    dictEl.textContent = dictCount > 0
+      ? `Đã lưu ${dictCount} mục tra từ online · ${glCount} thuật ngữ glossary`
+      : `Chưa có mục tra từ online · ${glCount} thuật ngữ glossary`;
   }
 }
 
@@ -328,11 +339,25 @@ function initPrefs() {
     showToast(`Đã xóa ${count} trang OCR khỏi cache`);
   });
 
-  // Backup Export (#004) & Restore JSON (Step 6)
+  // Dict cache clear (Phase 2 · Step 6)
+  document.getElementById('btn-clear-dict-cache')?.addEventListener('click', async () => {
+    const count = await countDictCache().catch(() => 0);
+    if (!count) {
+      showToast('Bộ nhớ đệm từ điển đang trống');
+      return;
+    }
+    await clearDictCache();
+    await refreshTranslateCacheUI();
+    showToast(`Đã xóa ${count} mục từ điển khỏi cache`);
+  });
+
+  // Backup Export (#004) & Restore JSON v2 (Step 6)
   const includeKeysEl = document.getElementById('backup-include-keys');
+  const includeDictEl = document.getElementById('backup-include-dict');
   initBackupDownloadButton(document.getElementById('btn-export-backup-wrap'), async (setProgress) => {
     const includeApiKeys = Boolean(includeKeysEl?.checked);
-    const payload = await buildBackupPayload({ includeApiKeys, onProgress: setProgress });
+    const includeDictCache = Boolean(includeDictEl?.checked);
+    const payload = await buildBackupPayload({ includeApiKeys, includeDictCache, onProgress: setProgress });
     const { fileName, bytes } = triggerJsonDownload(payload);
     const kb = Math.max(1, Math.round(bytes / 1024));
     showToast(`Đã xuất ${fileName} (${kb} KB)${includeApiKeys ? ' — CÓ kèm API key' : ''}`);
@@ -355,7 +380,7 @@ function initPrefs() {
       applyTheme(nextTheme);
       jellyTheme?.sync(nextTheme, true);
       syncByokUI();
-      showToast(`Đã khôi phục: ${res.counts.books} sách, ${res.counts.bookmarks} dấu trang/tô sáng, ${res.counts.translations} bản dịch, ${res.counts.ocrCache} trang OCR${res.restoredKeys ? ' (+ API key)' : ''}`, 4200);
+      showToast(`Đã khôi phục: ${res.counts.books} sách, ${res.counts.bookmarks} dấu trang, ${res.counts.glossary || 0} glossary, ${res.counts.translations} bản dịch, ${res.counts.ocrCache} OCR${res.counts.dictCache ? `, ${res.counts.dictCache} từ điển` : ''}${res.restoredKeys ? ' (+ API key)' : ''}`, 4600);
     } catch (err) {
       showToast(`Lỗi nhập sao lưu: ${err?.message || err}`, 3600);
     }
@@ -555,6 +580,13 @@ if (dropZone) {
     dropZone.addEventListener(evt, (e) => { e.preventDefault(); dropZone.classList.remove('is-drag'); });
   });
   dropZone.addEventListener('drop', (e) => handleFiles(e.dataTransfer && e.dataTransfer.files));
+  dropZone.addEventListener('click', () => fileInput?.click());
+  dropZone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput?.click();
+    }
+  });
 }
 
 document.getElementById('paste-cancel')?.addEventListener('click', () => {
@@ -598,7 +630,8 @@ async function checkHealth() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (mode) mode.textContent = `Python ${data.python}`;
-    if (hServer) hServer.textContent = `Sẵn sàng tại ${location.host}`;
+    const cbrNote = data.cbr_tool ? ` · CBR (${data.cbr_tool})` : ' · thiếu tool CBR';
+    if (hServer) hServer.textContent = `Sẵn sàng tại ${location.host}${cbrNote}`;
     setChip('chip-server', 'Online', true);
     if (hTts) hTts.textContent = data.edge_tts ? 'edge-tts sẵn sàng (giọng Neural)' : 'Chưa cài edge-tts — dùng Web Speech API';
     setChip('chip-tts', data.edge_tts ? 'Neural' : 'Fallback', data.edge_tts);

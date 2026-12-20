@@ -780,7 +780,234 @@ body.is-reading .reader-ocr-banner {
   box-shadow: var(--shadow-card);
 }
 
+/* ---- CBZ / CBR Manga & Comic Mode (Phase 2 · Step 4) ---- */
+.comic-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+}
+
+.comic-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 10px 64px;
+  -webkit-overflow-scrolling: touch;
+  user-select: none;
+  cursor: pointer;
+}
+
+.comic-viewport.is-webtoon {
+  display: block;
+  padding: 0 0 72px;
+}
+
+.comic-spread {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: auto;
+}
+
+.comic-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  box-shadow: 0 6px 24px -10px rgba(0, 0, 0, 0.25);
+}
+
+.comic-viewport.is-double .comic-img {
+  max-width: calc(50% - 4px);
+}
+
+.comic-viewport.is-fit-height .comic-img {
+  max-height: calc(100dvh - 88px);
+  width: auto;
+  max-width: 100%;
+}
+
+.comic-viewport.is-zoomed {
+  display: block;
+  align-items: flex-start;
+  justify-content: flex-start;
+  cursor: zoom-out;
+}
+
+.comic-viewport.is-zoomed .comic-spread {
+  width: 195%;
+  max-width: none;
+}
+
+.comic-viewport.is-zoomed .comic-img {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+}
+
+.comic-webtoon-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+.comic-slot {
+  width: 100%;
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-well);
+}
+
+.comic-slot .comic-img {
+  width: 100%;
+  max-width: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.comic-slot-ph {
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+}
+
+.comic-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  max-width: calc(100vw - 16px);
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-page) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-tab);
+  overflow-x: auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-standard);
+}
+
+body.reader-hud-open .comic-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.comic-btn {
+  border: 1px solid transparent;
+  background: var(--bg-well);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.comic-btn.is-on {
+  background: var(--accent);
+  color: var(--bg-page);
+}
+
+.comic-page-badge {
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+/* ---- DOCX pure-JS typography, tables, images & footnotes (Phase 2 · Step 5) ---- */
+.docx-prose .docx-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1em auto;
+  border-radius: 6px;
+}
+
+.docx-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 1em 0;
+}
+
+.docx-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.docx-table th,
+.docx-table td {
+  border: 1px solid var(--line-strong);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.docx-table th {
+  background: var(--bg-well);
+  font-weight: 600;
+}
+
+.docx-fn-ref {
+  color: var(--accent);
+  font-size: 0.72em;
+  margin-left: 1px;
+}
+
+.docx-footnotes {
+  margin-top: 2em;
+  padding-top: 1em;
+  border-top: 1px solid var(--line);
+  font-size: 0.85em;
+  color: var(--ink-secondary);
+}
+
+.docx-footnotes h4 {
+  margin: 0 0 0.5em;
+  font-size: 0.9em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.docx-footnotes ol {
+  margin: 0;
+  padding-left: 1.4em;
+}
+
+.docx-chap-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2.2em;
+  padding-top: 1em;
+  border-top: 1px dashed var(--line);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .comic-toolbar,
   .reader-hud-top,
   .reader-hud-bottom,
   .u336-sheet,

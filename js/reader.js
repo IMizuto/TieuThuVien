@@ -11,8 +11,11 @@
 import { updateBook, listBookmarks, addBookmark, deleteBookmark } from './db.js';
 import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
+import { createGlossaryController } from './glossary.js';
 import { createTtsController } from './tts.js';
 import { getCachedOcr, runPageOcr } from './ocr.js';
+import { mountComicReader } from './comic.js';
+import { openDocxBlob } from './docx.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -45,8 +48,42 @@ async function ensureFoliate() {
   }
 }
 
+function installPdfjsPolyfills() {
+  // Feature-detected polyfills for pdf.js 5.5.207 on older mobile WebViews / browsers
+  if (typeof Promise.withResolvers !== 'function') {
+    Promise.withResolvers = function () {
+      let resolve, reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+  }
+  if (typeof Promise.try !== 'function') {
+    Promise.try = function (fn, ...args) {
+      return new Promise((resolve) => resolve(fn(...args)));
+    };
+  }
+  if (typeof Map.prototype.getOrInsertComputed !== 'function') {
+    Object.defineProperty(Map.prototype, 'getOrInsertComputed', {
+      configurable: true,
+      writable: true,
+      value: function (key, callback) {
+        if (this.has(key)) return this.get(key);
+        const val = callback(key);
+        this.set(key, val);
+        return val;
+      }
+    });
+  }
+  if (typeof URL.parse !== 'function') {
+    URL.parse = function (url, base) {
+      try { return new URL(url, base); } catch (_) { return null; }
+    };
+  }
+}
+
 async function ensurePdfjs() {
   if (!pdfjsLibCache) {
+    installPdfjsPolyfills();
     const modUrl = new URL('../vendor/foliate-js/vendor/pdfjs/pdf.mjs', import.meta.url).toString();
     const workerUrl = new URL('../vendor/foliate-js/vendor/pdfjs/pdf.worker.mjs', import.meta.url).toString();
     await import(modUrl);
@@ -86,12 +123,13 @@ function extractBlocksFromHtml(html) {
   return blocks;
 }
 
-function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled' }) {
+function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', parallel = false }) {
   const pal = THEME_PALETTE[theme] || THEME_PALETTE.light;
   const fs = Number(fontSize) || 18;
   const lh = Number(lineHeight) || 1.78;
+  const measure = parallel ? 'min(1180px, 94vw)' : '68ch';
   const pad = flow === 'scrolled'
-    ? 'max-width: 68ch !important; margin: 0 auto !important; padding: 36px 22px 92px !important;'
+    ? `max-width: ${measure} !important; margin: 0 auto !important; padding: 36px 22px 92px !important;`
     : 'padding: 18px 20px !important;';
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
@@ -116,9 +154,22 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled' }) {
       line-height: ${Math.max(1.5, lh - 0.1).toFixed(2)} !important;
       color: ${pal.muted} !important;
       white-space: pre-wrap !important;
+      overflow-wrap: break-word !important;
     }
     .ttv-bi-dst.is-loading { opacity: 0.65 !important; font-style: italic !important; }
     .ttv-bi-dst.is-err { color: #E5484D !important; border-left-color: #E5484D !important; font-family: -apple-system, sans-serif !important; font-size: 0.8em !important; cursor: pointer !important; }
+    .ttv-bi-row { display: block; }
+    @media (min-width: 768px) {
+      .ttv-bi-row {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+        gap: clamp(16px, 2.5vw, 32px) !important;
+        align-items: start !important;
+        margin: 0 0 1.15em !important;
+      }
+      .ttv-bi-row > :first-child { margin: 0 !important; }
+      .ttv-bi-row > .ttv-bi-dst { margin: 0 !important; padding: 2px 0 2px 14px !important; }
+    }
     mark.ttv-hl {
       background-color: ${theme === 'dark' ? 'rgba(143, 191, 159, 0.28)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.24)' : '#D7E3D2'} !important;
       color: ${pal.ink} !important;
@@ -217,6 +268,7 @@ export function createReader({
   let sectionSwitchCooldownUntil = 0;
   let wheelArmedDir = null; // ONLY armed by an idle timer after user stops scrolling at edge
   let bilingual = null;
+  let glossary = null;
   let tts = null;
 
   function setHudOpen(open) {
@@ -228,6 +280,7 @@ export function createReader({
   function closeOverlays() {
     aaSheetEl?.classList.remove('is-open');
     trSheetEl?.classList.remove('is-open');
+    document.getElementById('reader-glossary-sheet')?.classList.remove('is-open');
     drawerEl?.classList.remove('is-open');
     backdropEl?.classList.remove('is-open');
   }
@@ -235,6 +288,7 @@ export function createReader({
   function openAaSheet() {
     syncAaSheetUI();
     trSheetEl?.classList.remove('is-open');
+    document.getElementById('reader-glossary-sheet')?.classList.remove('is-open');
     drawerEl?.classList.remove('is-open');
     aaSheetEl?.classList.add('is-open');
     backdropEl?.classList.add('is-open');
@@ -242,8 +296,10 @@ export function createReader({
 
   function openTrSheet() {
     bilingual?.hideAllPopups();
+    glossary?.refreshCount?.();
     bilingual?.syncSheetUI();
     aaSheetEl?.classList.remove('is-open');
+    document.getElementById('reader-glossary-sheet')?.classList.remove('is-open');
     drawerEl?.classList.remove('is-open');
     trSheetEl?.classList.add('is-open');
     backdropEl?.classList.add('is-open');
@@ -252,6 +308,7 @@ export function createReader({
   function openDrawer(tab = 'toc') {
     aaSheetEl?.classList.remove('is-open');
     trSheetEl?.classList.remove('is-open');
+    document.getElementById('reader-glossary-sheet')?.classList.remove('is-open');
     switchDrawerTab(tab);
     drawerEl?.classList.add('is-open');
     backdropEl?.classList.add('is-open');
@@ -614,6 +671,13 @@ export function createReader({
       } else if (active?.mode === 'pdf') {
         e.preventDefault();
         active.renderPdfPage?.(active.pageNum + 1);
+      } else if (active?.mode === 'comic' && active.comicCtrl) {
+        e.preventDefault();
+        if (active.comicCtrl.getDir() === 'rtl') active.comicCtrl.prevPage();
+        else active.comicCtrl.nextPage();
+      } else if (active?.mode === 'docx' && active.renderDocxChapter) {
+        e.preventDefault();
+        active.renderDocxChapter(active.sectionIndex + 1);
       }
     } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       if (active?.mode === 'foliate') {
@@ -623,6 +687,13 @@ export function createReader({
       } else if (active?.mode === 'pdf') {
         e.preventDefault();
         active.renderPdfPage?.(active.pageNum - 1);
+      } else if (active?.mode === 'comic' && active.comicCtrl) {
+        e.preventDefault();
+        if (active.comicCtrl.getDir() === 'rtl') active.comicCtrl.nextPage();
+        else active.comicCtrl.prevPage();
+      } else if (active?.mode === 'docx' && active.renderDocxChapter) {
+        e.preventDefault();
+        active.renderDocxChapter(active.sectionIndex - 1);
       }
     }
   }
@@ -677,6 +748,12 @@ export function createReader({
     if (active.pdfDoc) {
       try { active.pdfDoc.destroy(); } catch (_) {}
     }
+    if (active.comicCtrl) {
+      try { active.comicCtrl.destroy(); } catch (_) {}
+    }
+    if (active.docxData) {
+      try { active.docxData.destroy(); } catch (_) {}
+    }
     if (active.ocrAbort) {
       try { active.ocrAbort.abort(); } catch (_) {}
     }
@@ -723,7 +800,7 @@ export function createReader({
   function renderTocPanel() {
     if (!tocPanelEl || !active) return;
     tocPanelEl.replaceChildren();
-    const toc = active.view?.book?.toc || [];
+    const toc = active.view?.book?.toc || active.toc || [];
     if (!toc.length) {
       const p = document.createElement('p');
       p.className = 'status-note';
@@ -738,7 +815,7 @@ export function createReader({
     toc.forEach((item) => {
       const li = document.createElement('li');
       li.className = 'drawer-item u275-item';
-      if (active.currentTocHref && item.href === active.currentTocHref) {
+      if (active.currentTocHref !== null && active.currentTocHref !== undefined && item.href === active.currentTocHref) {
         li.classList.add('is-current');
       }
       const btn = document.createElement('button');
@@ -746,7 +823,13 @@ export function createReader({
       btn.className = 'drawer-jump';
       btn.textContent = item.label || 'Chương';
       btn.addEventListener('click', () => {
-        active.view?.goTo(item.href);
+        if (active.mode === 'docx' && active.renderDocxChapter) {
+          active.renderDocxChapter(item.href);
+        } else if (active.mode === 'comic' && active.comicCtrl) {
+          active.comicCtrl.goToPage(item.href);
+        } else {
+          active.view?.goTo(item.href);
+        }
         closeOverlays();
         setHudOpen(false);
       });
@@ -848,6 +931,10 @@ export function createReader({
       await active.view.goTo(location);
     } else if (active.mode === 'pdf') {
       await active.renderPdfPage?.(Math.max(1, Math.min(active.numPages, Number(location) || 1)));
+    } else if (active.mode === 'comic' && active.comicCtrl) {
+      active.comicCtrl.goToPage(Math.max(1, Math.min(active.numPages, Number(location) || 1)));
+    } else if (active.mode === 'docx' && active.renderDocxChapter) {
+      active.renderDocxChapter(Math.max(0, Math.min((active.docxData?.chapters?.length || 1) - 1, Number(location) || 0)));
     }
   }
 
@@ -862,6 +949,13 @@ export function createReader({
     } else if (active.mode === 'pdf') {
       const target = Math.max(1, Math.min(active.numPages, Math.round(clamped * (active.numPages - 1)) + 1));
       await active.renderPdfPage?.(target);
+    } else if (active.mode === 'comic' && active.comicCtrl) {
+      const target = Math.max(1, Math.min(active.numPages, Math.round(clamped * (active.numPages - 1)) + 1));
+      active.comicCtrl.goToPage(target);
+    } else if (active.mode === 'docx' && active.renderDocxChapter) {
+      const total = active.docxData?.chapters?.length || 1;
+      const target = Math.max(0, Math.min(total - 1, Math.round(clamped * (total - 1))));
+      active.renderDocxChapter(target);
     }
   }
 
@@ -983,7 +1077,7 @@ export function createReader({
         view.renderer.setAttribute('margin', '12px');
       }
       if (view.renderer?.setStyles) {
-        view.renderer.setStyles(buildFoliateCSS({ ...active.prefs, flow: nextFlow }));
+        view.renderer.setStyles(buildFoliateCSS({ ...active.prefs, flow: nextFlow, parallel: bilingual?.getMode?.() === 'parallel' }));
       }
     }
     active.toggleFlow = () => {
@@ -1027,10 +1121,105 @@ export function createReader({
     emitBookmarkUI();
   }
 
+  async function openDocxBook(meta, blob) {
+    const docxData = await openDocxBlob(blob, meta.title);
+    active.docxData = docxData;
+    active.toc = docxData.toc;
+
+    // Sync embedded DOCX title / author once
+    const metaPatch = {};
+    if (docxData.metadata.title && docxData.metadata.title !== meta.title) {
+      meta.title = docxData.metadata.title;
+      metaPatch.title = docxData.metadata.title;
+      if (titleEl) titleEl.textContent = meta.title;
+    }
+    if (docxData.metadata.author && !meta.author) {
+      meta.author = docxData.metadata.author;
+      metaPatch.author = docxData.metadata.author;
+      if (metaEl) metaEl.textContent = `DOCX · ${meta.author}`;
+    }
+    if (Object.keys(metaPatch).length) {
+      updateBook(meta.id, metaPatch).catch(() => {});
+    }
+
+    const total = docxData.chapters.length;
+    const renderDocxChapter = (idx) => {
+      if (!active || active.mode !== 'docx') return;
+      const clamped = Math.max(0, Math.min(total - 1, Number(idx) || 0));
+      active.sectionIndex = clamped;
+      active.currentLocation = clamped;
+      active.currentTocHref = clamped;
+      const ch = docxData.chapters[clamped];
+      active.currentChapter = ch.title || `Phần ${clamped + 1}`;
+      active.currentFraction = total > 1 ? clamped / (total - 1) : 1;
+
+      const article = document.createElement('article');
+      article.className = 'reader-prose docx-prose';
+      article.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;
+      article.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
+      article.innerHTML = ch.html;
+
+      if (total > 1) {
+        const nav = document.createElement('nav');
+        nav.className = 'docx-chap-nav';
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'btn-mini';
+        prevBtn.textContent = '← Chương trước';
+        prevBtn.disabled = clamped <= 0;
+        prevBtn.addEventListener('click', () => renderDocxChapter(clamped - 1));
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'btn-mini btn-mini--active';
+        nextBtn.textContent = 'Chương sau →';
+        nextBtn.disabled = clamped >= total - 1;
+        nextBtn.addEventListener('click', () => renderDocxChapter(clamped + 1));
+        nav.append(prevBtn, nextBtn);
+        article.append(nav);
+      }
+
+      stageEl.replaceChildren(article);
+      stageEl.scrollTop = 0;
+      active.currentSnippet = (article.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+      active.currentDocCtx = { root: stageEl, isIframe: false };
+      updateFlowButtonUI('scrolled');
+      updateProgressUI(active.currentFraction, active.currentChapter);
+      bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
+      tts?.onChapterChanged();
+      scheduleSave(clamped, active.currentFraction);
+      emitBookmarkUI();
+    };
+
+    active.renderDocxChapter = renderDocxChapter;
+    renderTocPanel();
+    const startIdx = Math.max(0, Math.min(total - 1, Number(meta.location) || 0));
+    renderDocxChapter(startIdx);
+
+    let lastY = 0;
+    active.scrollHandler = () => {
+      if (!active || active.mode !== 'docx') return;
+      if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
+      lastY = stageEl.scrollTop;
+    };
+    stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
+  }
+
   async function openPdfBook(meta, blob) {
     const pdfjsLib = await ensurePdfjs();
     const buf = await blob.arrayBuffer();
-    const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+    let pdfDoc;
+    try {
+      pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+    } catch (err) {
+      const name = err?.name || '';
+      if (name === 'PasswordException') {
+        throw new Error('Tệp PDF này có mật khẩu bảo vệ. Hãy gỡ mật khẩu trước khi mở.');
+      }
+      if (name === 'InvalidPDFException') {
+        throw new Error('Tệp PDF bị hỏng hoặc không đúng định dạng PDF chuẩn.');
+      }
+      throw err;
+    }
     active.pdfDoc = pdfDoc;
     active.numPages = pdfDoc.numPages;
 
@@ -1299,7 +1488,11 @@ export function createReader({
       ? 'text'
       : ext === 'pdf'
         ? 'pdf'
-        : 'foliate';
+        : ['cbz', 'cbr'].includes(ext)
+          ? 'comic'
+          : ext === 'docx'
+            ? 'docx'
+            : 'foliate';
 
     const bookmarks = await listBookmarks(meta.id).catch(() => []);
     active = {
@@ -1335,8 +1528,35 @@ export function createReader({
     try {
       if (mode === 'text') await openTextBook(meta, blob);
       else if (mode === 'pdf') await openPdfBook(meta, blob);
-      else await openFoliateBook(meta, blob);
+      else if (mode === 'docx') await openDocxBook(meta, blob);
+      else if (mode === 'comic') {
+        const ctrl = await mountComicReader({
+          stageEl,
+          bookId: meta.id,
+          ext,
+          blob,
+          initialPage: Math.max(1, Number(meta.location) || 1),
+          onPageChange: ({ pageNum, numPages, fraction, label }) => {
+            if (!active) return;
+            active.pageNum = pageNum;
+            active.numPages = numPages;
+            active.currentLocation = pageNum;
+            active.currentFraction = fraction;
+            active.currentChapter = label || `Trang ${pageNum}/${numPages}`;
+            updateProgressUI(fraction, `Trang ${pageNum}/${numPages}`);
+            scheduleSave();
+          },
+          onToggleHud: () => setHudOpen(!hudOpen),
+          onToast
+        });
+        active.comicCtrl = ctrl;
+        active.numPages = ctrl.count;
+        active.toc = ctrl.names.map((name, i) => ({ label: `Trang ${i + 1} · ${name}`, href: i + 1 }));
+        active.toggleFlow = () => ctrl.toggleFlow();
+        renderTocPanel();
+      } else await openFoliateBook(meta, blob);
       await updateBook(meta.id, { lastOpenedAt: Date.now() }).catch(() => {});
+      glossary?.refreshCount?.();
     } catch (err) {
       const msg = document.createElement('p');
       msg.className = 'status-note';
@@ -1358,7 +1578,7 @@ export function createReader({
         prose.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
       }
     } else if (active.mode === 'foliate' && active.view?.renderer?.setStyles) {
-      active.view.renderer.setStyles(buildFoliateCSS({ ...active.prefs }));
+      active.view.renderer.setStyles(buildFoliateCSS({ ...active.prefs, parallel: bilingual?.getMode?.() === 'parallel' }));
     }
     syncAaSheetUI();
   }
@@ -1373,11 +1593,33 @@ export function createReader({
     if (active?.toggleFlow) active.toggleFlow();
     else if (onToast) onToast('Chế độ cuộn dọc đang bật cho tệp văn bản');
   });
+  // Two-tier Glossary controller (Phase 2 · Step 1)
+  glossary = createGlossaryController({
+    getActiveBook: () => active,
+    onOpenBackdrop: () => {
+      aaSheetEl?.classList.remove('is-open');
+      trSheetEl?.classList.remove('is-open');
+      drawerEl?.classList.remove('is-open');
+      backdropEl?.classList.add('is-open');
+    },
+    onCloseBackdrop: () => {
+      backdropEl?.classList.remove('is-open');
+    },
+    onToast,
+    onGlossaryChange: () => {
+      bilingual?.syncSheetUI();
+    }
+  });
+
   // Bilingual controller (#220 selection popup + interleaved chapter translation)
   bilingual = createBilingualController({
     getActiveBook: () => active,
     getPdfPageText: () => (active?.getPdfCurrentText ? active.getPdfCurrentText() : Promise.resolve('')),
     getHighlights: () => (active?.bookmarks || []).filter((b) => b.kind === 'highlight'),
+    onOpenGlossary: (opts) => {
+      glossary?.open(opts || {});
+    },
+    getGlossaryCount: () => glossary?.getActiveCount?.() || 0,
     onSaveHighlight: async ({ text, note }) => {
       if (!active) return;
       const pct = Math.round((active.currentFraction || 0) * 100);
@@ -1399,8 +1641,13 @@ export function createReader({
       if (onToast) onToast('Đã tô sáng & lưu vào Dấu trang');
     },
     onToast,
-    onTranslateActiveChange: (isActive) => {
+    onTranslateActiveChange: (isActive, isParallel = false) => {
       btnTranslate?.classList.toggle('is-active', Boolean(isActive));
+      if (active?.view?.renderer?.setStyles) {
+        try {
+          active.view.renderer.setStyles(buildFoliateCSS({ ...active.prefs, parallel: Boolean(isParallel) }));
+        } catch (_) {}
+      }
     }
   });
 
@@ -1507,7 +1754,7 @@ export function createReader({
   document.addEventListener('keydown', (e) => {
     if (!document.body.classList.contains('is-reading')) return;
     if (e.key === 'Escape') {
-      if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open')) closeOverlays();
+      if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open') || glossary?.isOpen?.()) closeOverlays();
       else if (document.getElementById('u220-card')?.classList.contains('is-on')) bilingual?.hideAllPopups();
       else if (hudOpen) setHudOpen(false);
       return;

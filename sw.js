@@ -1,5 +1,6 @@
-const CACHE_NAME = 'ttv-shell-v19';
+const CACHE_NAME = 'ttv-shell-v27';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
+const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
 const SHELL_ASSETS = [
   './',
@@ -7,6 +8,10 @@ const SHELL_ASSETS = [
   './app.js',
   './js/db.js',
   './js/covers.js',
+  './js/glossary.js',
+  './js/dict.js',
+  './js/comic.js',
+  './js/docx.js',
   './js/translate.js',
   './js/bilingual.js',
   './js/tts.js',
@@ -37,7 +42,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== CACHE_NAME && k !== RUNTIME_VENDOR_CACHE)
+          .filter((k) => k !== CACHE_NAME && k !== RUNTIME_VENDOR_CACHE && k !== RUNTIME_DICT_CACHE)
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -48,6 +53,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.pathname.startsWith('/api/')) return;
   if (event.request.method !== 'GET') return;
+
+  // Lazy runtime cache for Hán-Việt dictionary JSON (not precached on initial install)
+  if (url.pathname.includes('/data/hanviet-core.json')) {
+    event.respondWith(
+      caches.open(RUNTIME_DICT_CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const res = await fetch(event.request);
+        if (res.ok) cache.put(event.request, res.clone());
+        return res;
+      })
+    );
+    return;
+  }
 
   // Lazy runtime cache for vendor/foliate-js & pdf.js (don't bloat initial install)
   if (url.pathname.includes('/vendor/')) {
