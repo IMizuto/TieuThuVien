@@ -4,25 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Left open book page (#F5EFE1 Warm Folio paper) -->
+    <!-- First Serif T -->
     <path
-        android:fillColor="#F5EFE1"
-        android:pathData="M52,37 C46,33 36,33 28,37 L28,70 C36,66 46,66 52,70 Z" />
-    <!-- Right open book page -->
+        android:fillColor="#34281D"
+        android:pathData="M23.0,35.0 L42.0,35.0 L42.0,41.4 L40.2,41.4 C39.5,38.6 38.0,37.6 35.1,37.6 L35.1,68.8 C35.1,71.8 36.2,73.0 38.6,73.3 L38.6,75.0 L26.4,75.0 L26.4,73.3 C28.8,73.0 29.9,71.8 29.9,68.8 L29.9,37.6 C27.0,37.6 25.5,38.6 24.8,41.4 L23.0,41.4 Z" />
+    <!-- Second Serif T -->
     <path
-        android:fillColor="#EDE4D0"
-        android:pathData="M56,37 C62,33 72,33 80,37 L80,70 C72,66 62,66 56,70 Z" />
-    <!-- Subtle book spine -->
+        android:fillColor="#34281D"
+        android:pathData="M43.0,35.0 L62.0,35.0 L62.0,41.4 L60.2,41.4 C59.5,38.6 58.0,37.6 55.1,37.6 L55.1,68.8 C55.1,71.8 56.2,73.0 58.6,73.3 L58.6,75.0 L46.4,75.0 L46.4,73.3 C48.8,73.0 49.9,71.8 49.9,68.8 L49.9,37.6 C47.0,37.6 45.5,38.6 44.8,41.4 L43.0,41.4 Z" />
+    <!-- Swallow-tail bookmark ribbon above center T -->
     <path
-        android:fillColor="#264C39"
-        android:pathData="M52.5,36.5h3v34h-3z" />
-    <!-- Terracotta bookmark ribbon (#B85A3A) -->
+        android:fillColor="#C8641E"
+        android:pathData="M49.9,25.0 L52.5,27.5 L55.1,25.0 L55.1,30.2 L52.5,33.0 L49.9,30.2 Z" />
+    <!-- Serif V in warm terracotta-ochre -->
     <path
-        android:fillColor="#B85A3A"
-        android:pathData="M66,34.5 L72,34.5 L72,56 L69,52.5 L66,56 Z" />
-    <!-- Subtle text lines on left page -->
-    <path
-        android:fillColor="#2F5D46"
-        android:fillAlpha="0.32"
-        android:pathData="M33,44 h14 v2 h-14 z M33,50 h12 v2 h-12 z M33,56 h14 v2 h-14 z" />
+        android:fillColor="#C8641E"
+        android:pathData="M60.8,43.0 L70.0,43.0 L70.0,44.6 C68.1,44.9 67.8,45.8 68.6,48.3 L73.6,65.4 L79.4,47.8 C80.4,44.7 82.0,43.0 84.8,42.8 C85.2,42.8 85.5,43.1 85.4,43.7 C83.8,44.4 82.6,45.9 81.4,49.1 L72.8,75.0 L70.8,75.0 L62.6,48.4 C61.9,46.0 61.2,45.0 59.8,44.6 L59.8,43.0 Z" />
 </vector>

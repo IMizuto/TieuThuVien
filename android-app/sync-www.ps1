@@ -20,7 +20,8 @@ $rootDirs = @(
     'js',
     'styles',
     'data',
-    'vendor'
+    'vendor',
+    'icons'
 )
 
 foreach ($f in $rootFiles) {
@@ -44,7 +45,9 @@ $requiredChecks = @(
     'index.html',
     'js\reader.js',
     'data\hanviet-core.json',
-    'vendor\foliate-js\vendor\pdfjs\pdf.mjs'
+    'vendor\foliate-js\vendor\pdfjs\pdf.mjs',
+    'icons\favicon.svg',
+    'icons\icon-192.png'
 )
 foreach ($rel in $requiredChecks) {
     if (-not (Test-Path (Join-Path $destDir $rel) -PathType Leaf)) {

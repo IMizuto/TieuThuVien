@@ -71,8 +71,49 @@ button {
 
 .topbar-brand {
   display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-mark {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  box-shadow: var(--shadow-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.brand-mark svg {
+  width: 36px;
+  height: 36px;
+  display: block;
+}
+
+.brand-mark-ink {
+  fill: var(--ink);
+}
+
+.brand-mark-ribbon {
+  fill: var(--accent-ochre);
+}
+
+:root[data-theme="dark"] .brand-mark-ribbon {
+  fill: var(--warn);
+}
+
+.brand-text {
+  display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-width: 0;
 }
 
 .eyebrow {

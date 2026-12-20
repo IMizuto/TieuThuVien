@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v34';
+const CACHE_NAME = 'ttv-shell-v36';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
@@ -29,6 +29,10 @@ const SHELL_ASSETS = [
   './styles/reader.css',
   './styles/bilingual.css',
   './styles/tts.css',
+  './icons/favicon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png',
   './manifest.webmanifest'
 ];
 
