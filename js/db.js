@@ -109,42 +109,45 @@ export async function updateBook(id, patch) {
   return updated;
 }
 
-/** Delete book metadata, raw Blob, bookmarks, and cached translations (returns backup snapshot for Undo). */
+/** Delete book metadata, raw Blob, bookmarks, cached translations, and OCR cache (returns backup snapshot for Undo). */
 export async function deleteBook(id) {
   const db = await openDB();
-  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readonly');
+  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache'], 'readonly');
   const meta = await reqToPromise(snapTx.objectStore('books').get(id));
   const fileRec = await reqToPromise(snapTx.objectStore('files').get(id));
-  const bmIndex = snapTx.objectStore('bookmarks').index('bookId');
-  const bookmarks = await reqToPromise(bmIndex.getAll(id));
-  const trIndex = snapTx.objectStore('translations').index('bookId');
-  const translations = await reqToPromise(trIndex.getAll(id));
+  const bookmarks = await reqToPromise(snapTx.objectStore('bookmarks').index('bookId').getAll(id));
+  const translations = await reqToPromise(snapTx.objectStore('translations').index('bookId').getAll(id));
+  const ocrItems = await reqToPromise(snapTx.objectStore('ocrCache').index('bookId').getAll(id));
   await txDone(snapTx);
 
   if (!meta) return null;
 
-  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readwrite');
+  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache'], 'readwrite');
   delTx.objectStore('books').delete(id);
   delTx.objectStore('files').delete(id);
   const bmStore = delTx.objectStore('bookmarks');
   bookmarks.forEach((b) => bmStore.delete(b.id));
   const trStore = delTx.objectStore('translations');
   translations.forEach((t) => trStore.delete(t.key));
+  const ocrStore = delTx.objectStore('ocrCache');
+  ocrItems.forEach((o) => ocrStore.delete(o.key));
   await txDone(delTx);
 
-  return { meta, fileRec, bookmarks, translations };
+  return { meta, fileRec, bookmarks, translations, ocrItems };
 }
 
 export async function restoreBook(snapshot) {
   if (!snapshot || !snapshot.meta) return null;
   const db = await openDB();
-  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readwrite');
+  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache'], 'readwrite');
   tx.objectStore('books').put(snapshot.meta);
   if (snapshot.fileRec) tx.objectStore('files').put(snapshot.fileRec);
   const bmStore = tx.objectStore('bookmarks');
   (snapshot.bookmarks || []).forEach((b) => bmStore.put(b));
   const trStore = tx.objectStore('translations');
   (snapshot.translations || []).forEach((t) => trStore.put(t));
+  const ocrStore = tx.objectStore('ocrCache');
+  (snapshot.ocrItems || []).forEach((o) => ocrStore.put(o));
   await txDone(tx);
   return snapshot.meta;
 }
@@ -243,5 +246,53 @@ export async function clearAllTranslations() {
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
   tx.objectStore('translations').clear();
+  await txDone(tx);
+}
+
+/* ---- OCR cache CRUD (ttv-db v1 `ocrCache` store) ---- */
+
+export async function getOcrPage(key) {
+  const db = await openDB();
+  const tx = db.transaction('ocrCache', 'readonly');
+  return reqToPromise(tx.objectStore('ocrCache').get(key));
+}
+
+export async function putOcrPage(record) {
+  const db = await openDB();
+  const tx = db.transaction('ocrCache', 'readwrite');
+  tx.objectStore('ocrCache').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function getOcrByBook(bookId) {
+  const db = await openDB();
+  const tx = db.transaction('ocrCache', 'readonly');
+  return reqToPromise(tx.objectStore('ocrCache').index('bookId').getAll(bookId));
+}
+
+export async function countOcrPages() {
+  const db = await openDB();
+  const tx = db.transaction('ocrCache', 'readonly');
+  return reqToPromise(tx.objectStore('ocrCache').count());
+}
+
+export async function deleteOcrByBook(bookId) {
+  const db = await openDB();
+  const readTx = db.transaction('ocrCache', 'readonly');
+  const items = await reqToPromise(readTx.objectStore('ocrCache').index('bookId').getAll(bookId));
+  await txDone(readTx);
+  if (!items.length) return 0;
+  const delTx = db.transaction('ocrCache', 'readwrite');
+  const store = delTx.objectStore('ocrCache');
+  items.forEach((it) => store.delete(it.key));
+  await txDone(delTx);
+  return items.length;
+}
+
+export async function clearAllOcr() {
+  const db = await openDB();
+  const tx = db.transaction('ocrCache', 'readwrite');
+  tx.objectStore('ocrCache').clear();
   await txDone(tx);
 }

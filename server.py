@@ -36,6 +36,7 @@ VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$")
 RATE_RE = re.compile(r"^([+-])(\d{1,3})%$")
 MAX_TTS_BODY = 32 * 1024
 MAX_TTS_CHARS = 2000
+MAX_OCR_BODY = 8 * 1024 * 1024
 MAX_CACHE_ITEMS = 20
 
 CURATED_VOICES = [
@@ -55,6 +56,54 @@ _tts_lock = threading.Lock()
 _tts_sem = threading.Semaphore(1)
 _last_edge_call = 0.0
 HAS_WORD_RE = re.compile(r"[^\W_]", re.UNICODE)
+_ocr_engine = None
+_ocr_lock = threading.Lock()
+
+
+def _get_rapidocr():
+    global _ocr_engine
+    with _ocr_lock:
+        if _ocr_engine is not None:
+            return _ocr_engine
+        if has_module("rapidocr_onnxruntime"):
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+            return _ocr_engine
+        if has_module("rapidocr"):
+            from rapidocr import RapidOCR
+            _ocr_engine = RapidOCR()
+            return _ocr_engine
+        return None
+
+
+def _run_rapidocr_image(image_b64: str) -> tuple[str, list[str]]:
+    if "," in image_b64 and image_b64.startswith("data:image/"):
+        image_b64 = image_b64.split(",", 1)[1]
+    raw = base64.b64decode(image_b64, validate=False)
+    if not raw or len(raw) > MAX_OCR_BODY:
+        raise ValueError("Ảnh trang PDF không hợp lệ hoặc quá lớn")
+    from PIL import Image
+    import numpy as np
+
+    with Image.open(io.BytesIO(raw)) as im:
+        rgb = im.convert("RGB")
+        arr = np.array(rgb)
+    engine = _get_rapidocr()
+    if engine is None:
+        raise RuntimeError("RapidOCR chưa được cài đặt")
+    result = engine(arr)
+    # rapidocr_onnxruntime returns (items, elapsed); rapidocr v2+ returns object with .txts
+    lines: list[str] = []
+    if isinstance(result, tuple):
+        items = result[0] or []
+        for item in items:
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], str):
+                t = item[1].strip()
+                if t:
+                    lines.append(t)
+    elif hasattr(result, "txts") and result.txts:
+        lines = [str(t).strip() for t in result.txts if str(t).strip()]
+    return "\n".join(lines).strip(), lines
 
 
 def has_module(name: str) -> bool:
@@ -196,8 +245,46 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    def _handle_ocr_post(self) -> None:
+        if not (has_module("rapidocr_onnxruntime") or has_module("rapidocr")):
+            self._send_json(503, {"ok": False, "error": "RapidOCR chưa được cài — tự fallback Tesseract.js"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_OCR_BODY:
+            self._send_json(400, {"ok": False, "error": "Kích thước ảnh không hợp lệ (tối đa 8 MB)"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON không hợp lệ"})
+            return
+        img_b64 = body.get("imageBase64") or ""
+        if not isinstance(img_b64, str) or not img_b64.strip():
+            self._send_json(400, {"ok": False, "error": "Thiếu dữ liệu ảnh trang PDF"})
+            return
+        try:
+            text, lines = _run_rapidocr_image(img_b64)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        except Exception as exc:
+            self._send_json(502, {"ok": False, "error": f"Lỗi RapidOCR: {exc}"})
+            return
+        self._send_json(200, {
+            "ok": True,
+            "engine": "rapidocr",
+            "text": text,
+            "lines": lines,
+        })
+
     def do_POST(self) -> None:
         clean_path = self.path.split("?", 1)[0]
+        if clean_path == "/api/ocr":
+            self._handle_ocr_post()
+            return
         if clean_path != "/api/tts":
             self._send_json(404, {"ok": False, "error": "Không tìm thấy endpoint"})
             return

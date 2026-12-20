@@ -576,6 +576,14 @@ library.refresh().catch(() => {});
 checkHealth();
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !swReloaded && !document.body.classList.contains('is-reading')) {
+      swReloaded = true;
+      location.reload();
+    }
+  });
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
     reg.update().catch(() => {});
   }).catch(() => {});

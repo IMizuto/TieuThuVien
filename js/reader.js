@@ -12,6 +12,7 @@ import { updateBook, listBookmarks, addBookmark, deleteBookmark } from './db.js'
 import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
 import { createTtsController } from './tts.js';
+import { getCachedOcr, runPageOcr } from './ocr.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -185,6 +186,16 @@ export function createReader({
   const trSheetEl = document.getElementById('reader-tr-sheet');
   const btnTrClose = document.getElementById('btn-tr-close');
   const drawerEl = document.getElementById('reader-drawer');
+  const ocrMsgEl = document.getElementById('ocr-banner-msg');
+  const ocrLangEl = document.getElementById('ocr-lang');
+  const btnOcrRun = document.getElementById('btn-ocr-run');
+  const ocrProgBar = document.getElementById('ocr-progress-bar');
+  const ocrProgFill = document.getElementById('ocr-progress-fill');
+  const ocrResWrap = document.getElementById('ocr-result-wrap');
+  const ocrResText = document.getElementById('ocr-result-text');
+  const btnOcrToggle = document.getElementById('btn-ocr-toggle-text');
+  const btnOcrTranslate = document.getElementById('btn-ocr-translate');
+  const btnOcrTts = document.getElementById('btn-ocr-tts');
   const btnDrawerClose = document.getElementById('btn-drawer-close');
   const drawerTabs = Array.from(document.querySelectorAll('[data-drawer-tab]'));
 
@@ -402,7 +413,7 @@ export function createReader({
     targetDoc.addEventListener('pointerup', (e) => {
       if (Date.now() - downTime > 320) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
-      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .tts-player, .reader-hud-top, .reader-hud-bottom');
+      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .tts-player, .reader-ocr-banner, .reader-hud-top, .reader-hud-bottom');
       if (interactive) return;
       const sel = targetDoc.getSelection?.() || window.getSelection?.();
       if (sel && sel.toString().trim().length > 0) return;
@@ -666,11 +677,16 @@ export function createReader({
     if (active.pdfDoc) {
       try { active.pdfDoc.destroy(); } catch (_) {}
     }
+    if (active.ocrAbort) {
+      try { active.ocrAbort.abort(); } catch (_) {}
+    }
     if (stageEl) {
       stageEl.replaceChildren();
       stageEl.classList.remove('is-foliate');
     }
     if (ocrBannerEl) ocrBannerEl.hidden = true;
+    if (ocrProgBar) ocrProgBar.hidden = true;
+    if (ocrResWrap) ocrResWrap.hidden = true;
     active = null;
   }
 
@@ -1056,6 +1072,31 @@ export function createReader({
       slots.push({ num: i, slot, canvas, rendered: false, rendering: false });
     }
 
+    const ocrTexts = new Map();
+    let ocrAbort = null;
+
+    function syncOcrBannerUI(extracted, ocrRec = null) {
+      if (!ocrBannerEl) return;
+      const isScan = extracted.length < 25;
+      if (!isScan && !ocrRec) {
+        ocrBannerEl.hidden = true;
+        return;
+      }
+      ocrBannerEl.hidden = false;
+      if (ocrProgBar) ocrProgBar.hidden = true;
+      if (ocrRec && ocrRec.text) {
+        if (ocrMsgEl) ocrMsgEl.textContent = `Đã OCR trang ${active.pageNum} (${ocrRec.engine || 'cache'} · ${ocrRec.lang || 'auto'})`;
+        if (btnOcrRun) { btnOcrRun.disabled = false; btnOcrRun.textContent = 'OCR lại'; }
+        if (ocrResWrap) ocrResWrap.hidden = false;
+        if (ocrResText) { ocrResText.textContent = ocrRec.text; ocrResText.hidden = false; }
+        if (btnOcrToggle) btnOcrToggle.textContent = 'Ẩn chữ';
+      } else {
+        if (ocrMsgEl) ocrMsgEl.textContent = `Trang ${active.pageNum} chưa có lớp chữ (PDF ảnh/scan).`;
+        if (btnOcrRun) { btnOcrRun.disabled = false; btnOcrRun.textContent = 'Nhận diện chữ'; }
+        if (ocrResWrap) ocrResWrap.hidden = true;
+      }
+    }
+
     async function updateCurrentPageMeta(target) {
       active.pageNum = target;
       active.currentChapter = `Trang ${target} / ${pdfDoc.numPages}`;
@@ -1069,12 +1110,60 @@ export function createReader({
           pageCacheText.set(target, extracted);
         } catch (_) {}
       }
-      active.currentSnippet = extracted.slice(0, 90) || active.currentChapter;
-      if (ocrBannerEl) ocrBannerEl.hidden = !(extracted.length < 25);
+      let ocrRec = ocrTexts.get(target) || null;
+      if (extracted.length < 25 && !ocrRec) {
+        ocrRec = await getCachedOcr(meta.id, target, ocrLangEl?.value || 'vie+eng').catch(() => null);
+        if (ocrRec?.text) ocrTexts.set(target, ocrRec);
+      }
+      const effectiveText = (extracted.length >= 25 ? extracted : (ocrRec?.text || extracted));
+      active.currentSnippet = effectiveText.slice(0, 90) || active.currentChapter;
+      syncOcrBannerUI(extracted, ocrRec);
       const frac = pdfDoc.numPages > 1 ? (target - 1) / (pdfDoc.numPages - 1) : 1;
       scheduleSave(target, frac);
       emitBookmarkUI();
     }
+
+    active.runCurrentPageOcr = async () => {
+      if (!active || active.mode !== 'pdf') return;
+      const target = active.pageNum || 1;
+      const lang = ocrLangEl?.value || 'vie+eng';
+      ocrAbort?.abort();
+      ocrAbort = new AbortController();
+      active.ocrAbort = ocrAbort;
+      if (btnOcrRun) { btnOcrRun.disabled = true; btnOcrRun.textContent = 'Đang OCR…'; }
+      if (ocrProgBar) ocrProgBar.hidden = false;
+      if (ocrProgFill) ocrProgFill.style.width = '4%';
+      try {
+        const force = ocrTexts.has(target);
+        const rec = await runPageOcr({
+          bookId: meta.id,
+          pageNum: target,
+          pdfDoc,
+          lang,
+          force,
+          signal: ocrAbort.signal,
+          onProgress: (pct, msg) => {
+            if (ocrProgFill) ocrProgFill.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+            if (ocrMsgEl && msg) ocrMsgEl.textContent = msg;
+          }
+        });
+        if (rec.text) {
+          ocrTexts.set(target, rec);
+          active.currentSnippet = rec.text.slice(0, 90);
+          syncOcrBannerUI(pageCacheText.get(target) || '', rec);
+          tts?.onChapterChanged();
+          onToast?.(rec.fromCache ? `Đã lấy OCR trang ${target} từ cache` : `Đã OCR xong trang ${target} (${rec.engine})`);
+        } else {
+          syncOcrBannerUI(pageCacheText.get(target) || '', null);
+          onToast?.('Không nhận diện thấy chữ trên trang này');
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          syncOcrBannerUI(pageCacheText.get(target) || '', ocrTexts.get(target) || null);
+          onToast?.(`Lỗi OCR: ${err?.message || err}`);
+        }
+      }
+    };
 
     async function renderSlot(entry) {
       if (!active || active.mode !== 'pdf' || entry.rendered || entry.rendering) return;
@@ -1166,16 +1255,23 @@ export function createReader({
     active.renderPdfPage = renderPdfPage;
     active.getPdfCurrentText = async () => {
       const target = active?.pageNum || 1;
-      if (pageCacheText.has(target)) return pageCacheText.get(target);
-      try {
-        const pg = await pdfDoc.getPage(target);
-        const tc = await pg.getTextContent();
-        const txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
-        pageCacheText.set(target, txt);
-        return txt;
-      } catch (_) {
-        return '';
+      let txt = pageCacheText.get(target);
+      if (txt === undefined) {
+        txt = '';
+        try {
+          const pg = await pdfDoc.getPage(target);
+          const tc = await pg.getTextContent();
+          txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+          pageCacheText.set(target, txt);
+        } catch (_) {}
       }
+      if (txt.length >= 25) return txt;
+      const ocrHit = ocrTexts.get(target) || await getCachedOcr(meta.id, target, ocrLangEl?.value || 'vie+eng').catch(() => null);
+      if (ocrHit?.text) {
+        ocrTexts.set(target, ocrHit);
+        return ocrHit.text;
+      }
+      return txt;
     };
     active.toggleFlow = () => {
       const next = flow === 'scrolled' ? 'paginated' : 'scrolled';
@@ -1337,6 +1433,23 @@ export function createReader({
     openTrSheet();
   });
   btnTts?.addEventListener('click', () => {
+    setHudOpen(false);
+    tts?.openAndStart({ autoPlay: true });
+  });
+
+  // OCR Banner controls (Step 5)
+  btnOcrRun?.addEventListener('click', () => active?.runCurrentPageOcr?.());
+  btnOcrToggle?.addEventListener('click', () => {
+    if (!ocrResText || !btnOcrToggle) return;
+    const hide = !ocrResText.hidden;
+    ocrResText.hidden = hide;
+    btnOcrToggle.textContent = hide ? 'Xem chữ' : 'Ẩn chữ';
+  });
+  btnOcrTranslate?.addEventListener('click', () => {
+    openTrSheet();
+    bilingual?.translateCurrentChapter();
+  });
+  btnOcrTts?.addEventListener('click', () => {
     setHudOpen(false);
     tts?.openAndStart({ autoPlay: true });
   });

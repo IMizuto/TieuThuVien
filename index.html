@@ -220,7 +220,28 @@
 
           <!-- Fullscreen Reading Stage -->
           <div class="reader-ocr-banner" id="reader-ocr-banner" hidden>
-            Trang PDF này có rất ít hoặc không có lớp văn bản nhúng (PDF ảnh/scan). Bước 5 sẽ gắn OCR (RapidOCR / Tesseract.js) để bóc chữ, dịch và đọc TTS.
+            <div class="ocr-banner-head">
+              <span id="ocr-banner-msg">Trang PDF này chưa có lớp chữ (PDF ảnh/scan).</span>
+              <div class="ocr-banner-actions">
+                <select class="ocr-lang-select" id="ocr-lang" aria-label="Ngôn ngữ OCR">
+                  <option value="vie+eng" selected>Việt + Anh</option>
+                  <option value="eng">English</option>
+                  <option value="vie">Tiếng Việt</option>
+                </select>
+                <button type="button" class="btn-mini btn-mini--active" id="btn-ocr-run">Nhận diện chữ</button>
+              </div>
+            </div>
+            <div class="ocr-progress-bar" id="ocr-progress-bar" hidden>
+              <i id="ocr-progress-fill" style="width:0%"></i>
+            </div>
+            <div class="ocr-result-wrap" id="ocr-result-wrap" hidden>
+              <p class="ocr-result-text" id="ocr-result-text"></p>
+              <div class="ocr-result-actions">
+                <button type="button" class="btn-mini" id="btn-ocr-toggle-text">Ẩn chữ</button>
+                <button type="button" class="btn-mini" id="btn-ocr-translate">Dịch trang</button>
+                <button type="button" class="btn-mini btn-mini--active" id="btn-ocr-tts">Đọc to</button>
+              </div>
+            </div>
           </div>
           <div class="reader-stage" id="reader-stage"></div>
 

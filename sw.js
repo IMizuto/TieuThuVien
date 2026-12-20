@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v16';
+const CACHE_NAME = 'ttv-shell-v18';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 
 const SHELL_ASSETS = [
@@ -10,6 +10,7 @@ const SHELL_ASSETS = [
   './js/translate.js',
   './js/bilingual.js',
   './js/tts.js',
+  './js/ocr.js',
   './js/ui-buttons.js',
   './js/library.js',
   './js/reader.js',
@@ -24,7 +25,9 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.all(SHELL_ASSETS.map((u) => cache.add(new Request(u, { cache: 'reload' })))))
+      .then(() => self.skipWaiting())
   );
 });
 
