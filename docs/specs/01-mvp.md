@@ -13,8 +13,8 @@
 | 3 | Dịch AI song ngữ (xen kẽ + chạm câu `#220`) đa nguồn BYOK/miễn phí + cache `IndexedDB` | `js/translate.js`, `js/bilingual.js`, `styles/bilingual.css` | Dịch đoạn & cả chương, reload không gọi lại API đã cache | `[x]` |
 | 4 | TTS Hybrid (`edge-tts` qua `server.py` + fallback Web Speech) + `#476` highlight + `#218` mini player + `#007` play–pause | `server.py`, `js/tts.js`, `styles/tts.css` | Đọc Việt/Anh mượt, highlight khớp đoạn/từ, thu gọn mini player | `[x]` |
 | 5 | PDF OCR Hybrid (tự nhận PDF scan → `RapidOCR` theo trang / fallback `tesseract.js`) + cache text OCR | `server.py`, `js/ocr.js` | OCR 1 trang PDF ảnh/scan ra chữ để dịch & TTS được | `[x]` |
-| 6 | Sao lưu/Khôi phục JSON (không kèm API key mặc định, nút `#004`) + `verify-evidence` + `ui-audit` + `step-review` | `js/backup.js`, `index.html` | Xuất/Nhập khôi phục đúng tiến độ & cài đặt, `fast_check` sạch | `[ ]` |
+| 6 | Sao lưu/Khôi phục JSON (không kèm API key mặc định, nút `#004`) + `verify-evidence` + `ui-audit` + `step-review` | `js/backup.js`, `index.html` | Xuất/Nhập khôi phục đúng tiến độ & cài đặt, `fast_check` sạch | `[x]` |
 
 ## Đối chiếu lệch (Converge khi hoàn tất)
-- [ ] Mọi mục tiêu & ràng buộc đã khớp code thực tế.
-- [ ] Các điểm lệch phát sinh (nếu có) đã cập nhật lại vào bảng trên.
+- [x] Mọi mục tiêu & ràng buộc đã khớp code thực tế (6/6 bước Đợt 1 MVP, `Warm Folio`, đủ 12 linh kiện Lucian, Zero-PII Luật 91/2025/QH15).
+- [x] Các điểm lệch phát sinh đã cập nhật/ghi chú (OCR dùng sẵn `tesseract.js` v5 cho tiếng Việt tốt nhất + API `RapidOCR` chờ cài thêm; `edge-tts` retry + `no-cache`/`ttv-shell-v19`).

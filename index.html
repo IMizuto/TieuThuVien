@@ -46,7 +46,7 @@
 
               <!-- Empty-library intro state -->
               <div id="hero-intro">
-                <p class="eyebrow">Đợt 1 MVP · Bước 3</p>
+                <p class="eyebrow">Đợt 1 MVP</p>
                 <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
                 <div class="hairline"></div>
                 <div class="spec-row">
@@ -620,6 +620,47 @@
               <small id="tr-cache-count">Đang kiểm tra IndexedDB…</small>
             </div>
             <button type="button" class="btn-mini" id="btn-clear-tr-cache">Xóa cache</button>
+          </li>
+
+          <li class="settings-row">
+            <div>
+              <strong>Bộ nhớ đệm OCR (PDF scan)</strong>
+              <small id="ocr-cache-count">Đang kiểm tra IndexedDB…</small>
+            </div>
+            <button type="button" class="btn-mini" id="btn-clear-ocr-cache">Xóa OCR</button>
+          </li>
+
+          <li class="settings-row settings-row--stack">
+            <div>
+              <strong>Sao lưu &amp; khôi phục JSON</strong>
+              <small>Lưu tiến độ đọc, dấu trang, tô sáng, cache dịch/OCR &amp; cài đặt. Mặc định <strong>không</strong> kèm API key BYOK.</small>
+            </div>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="backup-include-keys" />
+              <span>Kèm API key BYOK (chỉ bật nếu tự lưu trên máy riêng)</span>
+            </label>
+            <div class="backup-actions-row">
+              <!-- Lucian #004 Progress Download Button -->
+              <div class="ux u004" id="btn-export-backup-wrap" data-state="idle">
+                <button type="button" class="u004-btn" id="btn-export-backup" aria-label="Xuất bản sao lưu JSON">
+                  <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
+                  <span class="u004-idle">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
+                    <span>Xuất bản sao lưu</span>
+                  </span>
+                  <span class="u004-run" aria-hidden="true">
+                    <span>Đang đóng gói…</span>
+                    <b class="u004-pct">0%</b>
+                  </span>
+                  <span class="u004-ok" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                    <span>Đã xuất JSON</span>
+                  </span>
+                </button>
+              </div>
+              <button type="button" class="btn-mini" id="btn-import-backup">Nhập JSON khôi phục</button>
+              <input type="file" id="backup-file-input" accept=".json,application/json" hidden />
+            </div>
           </li>
 
           <li class="settings-row">

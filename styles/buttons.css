@@ -591,13 +591,135 @@
   color: var(--bg-page);
 }
 
+/* ---- Lucian #004 Progress Download Button (MIT License (c) 2026 Seokwoooo) ---- */
+.u004 {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.u004-btn {
+  --p: 0;
+  position: relative;
+  width: 214px;
+  height: 44px;
+  border: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--ux-accent);
+  color: var(--ux-accent-ink);
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow: 0 8px 18px -10px var(--ux-shadow-strong);
+  transition: transform 0.35s var(--ux-spring), background-color 0.3s var(--ux-ease);
+  cursor: pointer;
+}
+
+.u004-btn:hover { transform: translateY(-1px); }
+.u004-btn:active { transform: scale(0.97); }
+.u004-btn:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 3px; }
+
+.u004-idle,
+.u004-run,
+.u004-ok {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 14px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  transition: opacity 0.25s var(--ux-ease), transform 0.35s var(--ux-ease);
+}
+
+.u004-idle svg,
+.u004-ok svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u004-track {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--ux-ink) 80%, var(--ux-page));
+  opacity: 0;
+  transition: opacity 0.25s var(--ux-ease);
+}
+
+.u004-bar {
+  position: absolute;
+  inset: 0;
+  background: var(--ux-accent);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p));
+  transition: transform 160ms linear;
+}
+
+.u004-run {
+  opacity: 0;
+  transform: translateY(10px);
+  color: var(--ux-accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.u004-ok {
+  opacity: 0;
+  transform: scale(0.75);
+  color: var(--ux-accent-ink);
+}
+
+.u004[data-state="run"] .u004-idle { opacity: 0; transform: translateY(-10px); }
+.u004[data-state="run"] .u004-track { opacity: 1; }
+.u004[data-state="run"] .u004-run { opacity: 1; transform: translateY(0); }
+
+.u004[data-state="ok"] .u004-idle { opacity: 0; }
+.u004[data-state="ok"] .u004-track { opacity: 0; }
+.u004[data-state="ok"] .u004-run { opacity: 0; }
+.u004[data-state="ok"] .u004-ok { opacity: 1; transform: scale(1); }
+
+.backup-opt-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.backup-opt-label input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.backup-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .theme-seg .u416-th,
   .u010-menu,
   .u010-labs span,
   .u012-in,
   .u450-top,
-  .u450-top .rg .pr {
+  .u450-top .rg .pr,
+  .u004-btn,
+  .u004-idle,
+  .u004-run,
+  .u004-ok,
+  .u004-bar {
     transition: none !important;
     animation: none !important;
   }

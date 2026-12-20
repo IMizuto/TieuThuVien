@@ -22,6 +22,13 @@ import {
   getTranslationCacheCount,
   clearTranslationCache
 } from './js/translate.js';
+import { getOcrCacheCount, clearOcrCache } from './js/ocr.js';
+import {
+  buildBackupPayload,
+  triggerJsonDownload,
+  restoreFromBackupJson,
+  initBackupDownloadButton
+} from './js/backup.js';
 
 const THEME_KEY = 'ttv.theme';
 const PREF_KEY = 'ttv.prefs';
@@ -151,11 +158,19 @@ function updateBackToTopVisibility() {
 
 async function refreshTranslateCacheUI() {
   const el = document.getElementById('tr-cache-count');
-  if (!el) return;
-  const count = await getTranslationCacheCount();
-  el.textContent = count > 0
-    ? `Đã lưu cục bộ ${count} đoạn bản dịch (reload không gọi lại API)`
-    : 'Chưa có đoạn bản dịch nào trong bộ nhớ đệm';
+  if (el) {
+    const count = await getTranslationCacheCount();
+    el.textContent = count > 0
+      ? `Đã lưu cục bộ ${count} đoạn bản dịch (reload không gọi lại API)`
+      : 'Chưa có đoạn bản dịch nào trong bộ nhớ đệm';
+  }
+  const ocrEl = document.getElementById('ocr-cache-count');
+  if (ocrEl) {
+    const ocrCount = await getOcrCacheCount();
+    ocrEl.textContent = ocrCount > 0
+      ? `Đã lưu cục bộ ${ocrCount} trang PDF scan đã OCR`
+      : 'Chưa có trang PDF OCR nào trong bộ nhớ đệm';
+  }
 }
 
 function initPrefs() {
@@ -299,6 +314,51 @@ function initPrefs() {
     await clearTranslationCache();
     await refreshTranslateCacheUI();
     showToast(`Đã xóa ${count} đoạn bản dịch khỏi cache`);
+  });
+
+  // OCR cache clear (Step 6)
+  document.getElementById('btn-clear-ocr-cache')?.addEventListener('click', async () => {
+    const count = await getOcrCacheCount();
+    if (!count) {
+      showToast('Bộ nhớ đệm OCR đang trống');
+      return;
+    }
+    await clearOcrCache();
+    await refreshTranslateCacheUI();
+    showToast(`Đã xóa ${count} trang OCR khỏi cache`);
+  });
+
+  // Backup Export (#004) & Restore JSON (Step 6)
+  const includeKeysEl = document.getElementById('backup-include-keys');
+  initBackupDownloadButton(document.getElementById('btn-export-backup-wrap'), async (setProgress) => {
+    const includeApiKeys = Boolean(includeKeysEl?.checked);
+    const payload = await buildBackupPayload({ includeApiKeys, onProgress: setProgress });
+    const { fileName, bytes } = triggerJsonDownload(payload);
+    const kb = Math.max(1, Math.round(bytes / 1024));
+    showToast(`Đã xuất ${fileName} (${kb} KB)${includeApiKeys ? ' — CÓ kèm API key' : ''}`);
+  });
+
+  const btnImportBackup = document.getElementById('btn-import-backup');
+  const backupInput = document.getElementById('backup-file-input');
+  btnImportBackup?.addEventListener('click', () => backupInput?.click());
+  backupInput?.addEventListener('change', async () => {
+    const file = backupInput.files?.[0];
+    backupInput.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const res = await restoreFromBackupJson(raw);
+      await library.refresh().catch(() => {});
+      await refreshTranslateCacheUI();
+      let nextTheme = 'light';
+      try { nextTheme = localStorage.getItem(THEME_KEY) || 'light'; } catch (_) {}
+      applyTheme(nextTheme);
+      jellyTheme?.sync(nextTheme, true);
+      syncByokUI();
+      showToast(`Đã khôi phục: ${res.counts.books} sách, ${res.counts.bookmarks} dấu trang/tô sáng, ${res.counts.translations} bản dịch, ${res.counts.ocrCache} trang OCR${res.restoredKeys ? ' (+ API key)' : ''}`, 4200);
+    } catch (err) {
+      showToast(`Lỗi nhập sao lưu: ${err?.message || err}`, 3600);
+    }
   });
 
   syncByokUI();

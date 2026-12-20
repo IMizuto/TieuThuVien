@@ -296,3 +296,46 @@ export async function clearAllOcr() {
   tx.objectStore('ocrCache').clear();
   await txDone(tx);
 }
+
+/* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache — no binary Blobs) ---- */
+
+export async function dumpBackupData() {
+  const db = await openDB();
+  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache'], 'readonly');
+  const [books, bookmarks, translations, ocrCache] = await Promise.all([
+    reqToPromise(tx.objectStore('books').getAll()),
+    reqToPromise(tx.objectStore('bookmarks').getAll()),
+    reqToPromise(tx.objectStore('translations').getAll()),
+    reqToPromise(tx.objectStore('ocrCache').getAll())
+  ]);
+  await txDone(tx);
+  return { books, bookmarks, translations, ocrCache };
+}
+
+export async function mergeBackupData({ books = [], bookmarks = [], translations = [], ocrCache = [] } = {}) {
+  const db = await openDB();
+  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache'], 'readwrite');
+  const bStore = tx.objectStore('books');
+  const bmStore = tx.objectStore('bookmarks');
+  const trStore = tx.objectStore('translations');
+  const oStore = tx.objectStore('ocrCache');
+
+  let bCount = 0;
+  for (const b of books) {
+    if (b && b.id) { bStore.put(b); bCount++; }
+  }
+  let bmCount = 0;
+  for (const bm of bookmarks) {
+    if (bm && bm.id) { bmStore.put(bm); bmCount++; }
+  }
+  let trCount = 0;
+  for (const tr of translations) {
+    if (tr && tr.key) { trStore.put(tr); trCount++; }
+  }
+  let oCount = 0;
+  for (const o of ocrCache) {
+    if (o && o.key) { oStore.put(o); oCount++; }
+  }
+  await txDone(tx);
+  return { books: bCount, bookmarks: bmCount, translations: trCount, ocrCache: oCount };
+}
