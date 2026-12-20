@@ -109,36 +109,42 @@ export async function updateBook(id, patch) {
   return updated;
 }
 
-/** Delete book metadata, raw Blob, and its bookmarks (returns backup snapshot for Undo). */
+/** Delete book metadata, raw Blob, bookmarks, and cached translations (returns backup snapshot for Undo). */
 export async function deleteBook(id) {
   const db = await openDB();
-  const snapTx = db.transaction(['books', 'files', 'bookmarks'], 'readonly');
+  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readonly');
   const meta = await reqToPromise(snapTx.objectStore('books').get(id));
   const fileRec = await reqToPromise(snapTx.objectStore('files').get(id));
   const bmIndex = snapTx.objectStore('bookmarks').index('bookId');
   const bookmarks = await reqToPromise(bmIndex.getAll(id));
+  const trIndex = snapTx.objectStore('translations').index('bookId');
+  const translations = await reqToPromise(trIndex.getAll(id));
   await txDone(snapTx);
 
   if (!meta) return null;
 
-  const delTx = db.transaction(['books', 'files', 'bookmarks'], 'readwrite');
+  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readwrite');
   delTx.objectStore('books').delete(id);
   delTx.objectStore('files').delete(id);
   const bmStore = delTx.objectStore('bookmarks');
   bookmarks.forEach((b) => bmStore.delete(b.id));
+  const trStore = delTx.objectStore('translations');
+  translations.forEach((t) => trStore.delete(t.key));
   await txDone(delTx);
 
-  return { meta, fileRec, bookmarks };
+  return { meta, fileRec, bookmarks, translations };
 }
 
 export async function restoreBook(snapshot) {
   if (!snapshot || !snapshot.meta) return null;
   const db = await openDB();
-  const tx = db.transaction(['books', 'files', 'bookmarks'], 'readwrite');
+  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations'], 'readwrite');
   tx.objectStore('books').put(snapshot.meta);
   if (snapshot.fileRec) tx.objectStore('files').put(snapshot.fileRec);
   const bmStore = tx.objectStore('bookmarks');
   (snapshot.bookmarks || []).forEach((b) => bmStore.put(b));
+  const trStore = tx.objectStore('translations');
+  (snapshot.translations || []).forEach((t) => trStore.put(t));
   await txDone(tx);
   return snapshot.meta;
 }
@@ -163,5 +169,79 @@ export async function deleteBookmark(id) {
   const db = await openDB();
   const tx = db.transaction('bookmarks', 'readwrite');
   tx.objectStore('bookmarks').delete(id);
+  await txDone(tx);
+}
+
+/* ---- Translations cache CRUD (ttv-db v1 `translations` store) ---- */
+
+export async function getTranslation(key) {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readonly');
+  return reqToPromise(tx.objectStore('translations').get(key));
+}
+
+export async function getTranslationsByKeys(keys = []) {
+  const map = new Map();
+  if (!keys.length) return map;
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readonly');
+  const store = tx.objectStore('translations');
+  await Promise.all(
+    keys.map((k) =>
+      reqToPromise(store.get(k)).then((rec) => {
+        if (rec && typeof rec.dst === 'string') map.set(k, rec);
+      })
+    )
+  );
+  await txDone(tx);
+  return map;
+}
+
+export async function putTranslation(record) {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readwrite');
+  tx.objectStore('translations').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function putTranslationsBatch(records = []) {
+  if (!records.length) return;
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readwrite');
+  const store = tx.objectStore('translations');
+  records.forEach((rec) => store.put(rec));
+  await txDone(tx);
+}
+
+export async function getTranslationsByBook(bookId) {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readonly');
+  return reqToPromise(tx.objectStore('translations').index('bookId').getAll(bookId));
+}
+
+export async function countTranslations() {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readonly');
+  return reqToPromise(tx.objectStore('translations').count());
+}
+
+export async function deleteTranslationsByBook(bookId) {
+  const db = await openDB();
+  const readTx = db.transaction('translations', 'readonly');
+  const items = await reqToPromise(readTx.objectStore('translations').index('bookId').getAll(bookId));
+  await txDone(readTx);
+  if (!items.length) return 0;
+  const delTx = db.transaction('translations', 'readwrite');
+  const store = delTx.objectStore('translations');
+  items.forEach((it) => store.delete(it.key));
+  await txDone(delTx);
+  return items.length;
+}
+
+export async function clearAllTranslations() {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readwrite');
+  tx.objectStore('translations').clear();
   await txDone(tx);
 }

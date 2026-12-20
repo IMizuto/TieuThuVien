@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./styles/app.css" />
   <link rel="stylesheet" href="./styles/buttons.css" />
   <link rel="stylesheet" href="./styles/reader.css" />
+  <link rel="stylesheet" href="./styles/bilingual.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -44,7 +45,7 @@
 
               <!-- Empty-library intro state -->
               <div id="hero-intro">
-                <p class="eyebrow">Đợt 1 MVP · Bước 2</p>
+                <p class="eyebrow">Đợt 1 MVP · Bước 3</p>
                 <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
                 <div class="hairline"></div>
                 <div class="spec-row">
@@ -318,6 +319,92 @@
             </div>
           </aside>
 
+          <!-- #336 Bottom Sheet (Translate & Bilingual Controls) -->
+          <aside class="ux u336-sheet" id="reader-tr-sheet" role="dialog" aria-label="Dịch AI song ngữ">
+            <div class="u336-handle" aria-hidden="true"></div>
+            <div class="u336-head">
+              <strong>Dịch AI song ngữ</strong>
+              <button type="button" class="btn-mini" id="btn-tr-close">Xong</button>
+            </div>
+            <div class="u336-group">
+              <span class="u336-group-label">Chế độ dịch</span>
+              <div class="u336-pills">
+                <button type="button" class="u336-pill" data-bi-mode="off">Tắt</button>
+                <button type="button" class="u336-pill is-on" data-bi-mode="tap">Bôi đen (#220)</button>
+                <button type="button" class="u336-pill" data-bi-mode="interleave">Xen kẽ</button>
+              </div>
+            </div>
+            <div class="u336-group">
+              <span class="u336-group-label" id="tr-sheet-provider">Nguồn: Miễn phí (Google GTX / MyMemory)</span>
+              <div class="lang-pair">
+                <select class="field-input field-input--compact" id="tr-sheet-src" aria-label="Ngôn ngữ nguồn trong trình đọc">
+                  <option value="auto">Tự nhận diện</option>
+                  <option value="en">Tiếng Anh</option>
+                  <option value="zh">Tiếng Trung</option>
+                  <option value="ja">Tiếng Nhật</option>
+                  <option value="ko">Tiếng Hàn</option>
+                  <option value="fr">Tiếng Pháp</option>
+                  <option value="de">Tiếng Đức</option>
+                  <option value="ru">Tiếng Nga</option>
+                  <option value="es">Tiếng Tây Ban Nha</option>
+                  <option value="vi">Tiếng Việt</option>
+                </select>
+                <span class="lang-arrow" aria-hidden="true">→</span>
+                <select class="field-input field-input--compact" id="tr-sheet-dst" aria-label="Ngôn ngữ đích trong trình đọc">
+                  <option value="vi">Tiếng Việt</option>
+                  <option value="en">Tiếng Anh</option>
+                </select>
+              </div>
+            </div>
+            <div class="tr-sheet-actions">
+              <button type="button" class="btn-mini btn-mini--active" id="btn-tr-run-chapter">Dịch xen kẽ chương</button>
+              <button type="button" class="btn-mini" id="btn-tr-cancel" hidden>Hủy</button>
+              <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
+            </div>
+            <div class="tr-sheet-progress" id="tr-sheet-progress" hidden aria-live="polite">
+              <div class="tr-progress-track"><div class="tr-progress-fill" id="tr-progress-fill"></div></div>
+              <div class="tr-progress-meta">
+                <span id="tr-progress-label">0 / 0 đoạn</span>
+                <span id="tr-progress-cache"></span>
+              </div>
+            </div>
+            <div class="tr-pdf-result" id="tr-pdf-result" hidden></div>
+            <p class="tr-privacy-note">Chỉ gửi đoạn văn khi bạn bấm Dịch. Bản dịch được lưu cache cục bộ trong IndexedDB máy bạn.</p>
+          </aside>
+
+          <!-- Lucian #220 Selection Popup Toolbar -->
+          <div class="ux u220-tip" id="u220-tip" role="toolbar" aria-label="Công cụ dịch và tô sáng câu">
+            <button type="button" id="u220-btn-tr" aria-label="Dịch đoạn đang chọn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
+              <span>Dịch</span>
+            </button>
+            <button type="button" id="u220-btn-hl" aria-label="Tô sáng và lưu">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5l4 4-6 6H3.5v-4z"/><path d="M2 14.5h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <span>Tô sáng</span>
+            </button>
+            <button type="button" class="u220-cp" id="u220-btn-cp" aria-label="Sao chép đoạn gốc">
+              <svg class="u220-cpi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M10.5 3.2V3a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5"/></svg>
+              <svg class="u220-ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+              <span>Chép</span>
+            </button>
+          </div>
+
+          <!-- Floating Translation Result Card (companion to #220) -->
+          <div class="ux u220-card" id="u220-card" role="dialog" aria-label="Kết quả dịch nhanh">
+            <div class="u220-card-head">
+              <span class="u220-badge" id="u220-badge">Dịch nhanh</span>
+              <button type="button" class="u220-close" id="u220-card-close" aria-label="Đóng bản dịch">×</button>
+            </div>
+            <div class="u220-card-body">
+              <p class="u220-src" id="u220-src"></p>
+              <p class="u220-dst" id="u220-dst"></p>
+            </div>
+            <div class="u220-card-actions">
+              <button type="button" class="btn-mini" id="u220-card-hl">Tô sáng &amp; lưu</button>
+              <button type="button" class="btn-mini btn-mini--active" id="u220-card-cp">Chép bản dịch</button>
+            </div>
+          </div>
+
           <!-- #275 Scroll-following TOC & Bookmarks Drawer -->
           <aside class="ux u275-drawer" id="reader-drawer" role="dialog" aria-label="Mục lục và dấu trang">
             <div class="reader-drawer-head">
@@ -360,10 +447,10 @@
           <li class="settings-row">
             <div>
               <strong>Nguồn dịch AI mặc định</strong>
-              <small>Dùng API miễn phí trước hoặc điền khóa cá nhân (BYOK) ở Bước 3.</small>
+              <small>Dùng nguồn miễn phí (Google GTX / MyMemory) hoặc điền khóa cá nhân (BYOK).</small>
             </div>
             <select class="field-input" id="pref-provider" aria-label="Chọn nguồn dịch">
-              <option value="free">Miễn phí (Google / MyMemory)</option>
+              <option value="free">Miễn phí (Google GTX / MyMemory)</option>
               <option value="openrouter">OpenRouter (BYOK)</option>
               <option value="gemini">Google Gemini (BYOK)</option>
               <option value="deepseek">DeepSeek (BYOK)</option>
@@ -371,6 +458,73 @@
               <option value="ollama">Ollama cục bộ</option>
             </select>
           </li>
+
+          <li class="settings-row settings-row--stack" id="byok-panel" hidden>
+            <div class="byok-field" id="byok-key-row">
+              <label for="pref-api-key"><strong>API Key (BYOK)</strong></label>
+              <div class="key-input-wrap">
+                <input type="password" class="field-input" id="pref-api-key" autocomplete="off" spellcheck="false" placeholder="Dán khóa API của bạn…" />
+                <button type="button" class="btn-mini" id="btn-toggle-key" aria-pressed="false">Hiện</button>
+              </div>
+              <small>Lưu riêng tại <code>localStorage['ttv.apiKeys']</code> trên máy bạn, không xuất kèm bản sao lưu mặc định.</small>
+            </div>
+            <div class="byok-field" id="byok-ollama-row" hidden>
+              <label for="pref-ollama-url"><strong>Địa chỉ Ollama cục bộ</strong></label>
+              <input type="url" class="field-input" id="pref-ollama-url" placeholder="http://127.0.0.1:11434" />
+              <small>Nếu bị chặn CORS, chạy Ollama kèm <code>OLLAMA_ORIGINS="http://127.0.0.1:8787"</code>.</small>
+            </div>
+            <div class="byok-field" id="byok-model-row">
+              <label for="pref-model"><strong>Model sử dụng</strong></label>
+              <input type="text" class="field-input" id="pref-model" autocomplete="off" spellcheck="false" placeholder="Mặc định theo nguồn" />
+              <small id="pref-model-hint">Để trống sẽ dùng model mặc định nhẹ &amp; tiết kiệm.</small>
+            </div>
+          </li>
+
+          <li class="settings-row">
+            <div>
+              <strong>Ngôn ngữ dịch</strong>
+              <small>Áp dụng cho dịch xen kẽ cả chương và dịch nhanh từng câu.</small>
+            </div>
+            <div class="lang-pair">
+              <select class="field-input field-input--compact" id="pref-src-lang" aria-label="Ngôn ngữ nguồn">
+                <option value="auto">Tự nhận diện</option>
+                <option value="en">Tiếng Anh</option>
+                <option value="zh">Tiếng Trung</option>
+                <option value="ja">Tiếng Nhật</option>
+                <option value="ko">Tiếng Hàn</option>
+                <option value="fr">Tiếng Pháp</option>
+                <option value="de">Tiếng Đức</option>
+                <option value="ru">Tiếng Nga</option>
+                <option value="es">Tiếng Tây Ban Nha</option>
+                <option value="vi">Tiếng Việt</option>
+              </select>
+              <span class="lang-arrow" aria-hidden="true">→</span>
+              <select class="field-input field-input--compact" id="pref-dst-lang" aria-label="Ngôn ngữ đích">
+                <option value="vi" selected>Tiếng Việt</option>
+                <option value="en">Tiếng Anh</option>
+              </select>
+            </div>
+          </li>
+
+          <li class="settings-row settings-row--stack">
+            <div class="settings-inline-bar">
+              <div>
+                <strong>Kiểm tra kết nối dịch</strong>
+                <small>Gửi 1 câu mẫu ngắn để kiểm tra nguồn dịch đang chọn (không lưu cache).</small>
+              </div>
+              <button type="button" class="btn-mini btn-mini--active" id="btn-test-translate">Kiểm tra nguồn dịch</button>
+            </div>
+            <p class="tr-test-result" id="tr-test-result" hidden aria-live="polite"></p>
+          </li>
+
+          <li class="settings-row">
+            <div>
+              <strong>Bộ nhớ đệm bản dịch</strong>
+              <small id="tr-cache-count">Đang kiểm tra IndexedDB…</small>
+            </div>
+            <button type="button" class="btn-mini" id="btn-clear-tr-cache">Xóa cache</button>
+          </li>
+
           <li class="settings-row">
             <div>
               <strong>Cỡ chữ đọc truyện</strong>
@@ -386,7 +540,7 @@
           <li class="settings-row">
             <div>
               <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>
-              <small>Toàn bộ sách và tiến độ nằm trong IndexedDB máy bạn, không gửi ra ngoài.</small>
+              <small>Toàn bộ sách &amp; tiến độ nằm trong IndexedDB. Chỉ đoạn văn bạn chủ động chọn dịch mới được gửi tới nhà cung cấp đã chọn (stateless, có cache tại máy).</small>
             </div>
             <span class="chip chip--ok">Local-First</span>
           </li>

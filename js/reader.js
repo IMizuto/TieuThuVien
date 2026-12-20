@@ -10,6 +10,7 @@
 
 import { updateBook, listBookmarks, addBookmark, deleteBookmark } from './db.js';
 import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
+import { createBilingualController } from './bilingual.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -105,6 +106,23 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled' }) {
     a { color: ${pal.accent} !important; }
     h1, h2, h3, h4 { color: ${pal.ink} !important; font-family: "Lora", Georgia, serif !important; }
     img, svg { max-width: 100% !important; height: auto !important; }
+    .ttv-bi-dst {
+      margin: -0.35em 0 1.15em !important;
+      padding: 6px 0 6px 14px !important;
+      border-left: 2.5px solid ${pal.accent} !important;
+      font-size: 0.92em !important;
+      line-height: ${Math.max(1.5, lh - 0.1).toFixed(2)} !important;
+      color: ${pal.muted} !important;
+      white-space: pre-wrap !important;
+    }
+    .ttv-bi-dst.is-loading { opacity: 0.65 !important; font-style: italic !important; }
+    .ttv-bi-dst.is-err { color: #E5484D !important; border-left-color: #E5484D !important; font-family: -apple-system, sans-serif !important; font-size: 0.8em !important; cursor: pointer !important; }
+    mark.ttv-hl {
+      background-color: ${theme === 'dark' ? 'rgba(143, 191, 159, 0.28)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.24)' : '#D7E3D2'} !important;
+      color: ${pal.ink} !important;
+      border-radius: 4px !important;
+      padding: 1px 2px !important;
+    }
   `;
 }
 
@@ -158,6 +176,8 @@ export function createReader({
 
   const backdropEl = document.getElementById('reader-backdrop');
   const aaSheetEl = document.getElementById('reader-aa-sheet');
+  const trSheetEl = document.getElementById('reader-tr-sheet');
+  const btnTrClose = document.getElementById('btn-tr-close');
   const drawerEl = document.getElementById('reader-drawer');
   const btnDrawerClose = document.getElementById('btn-drawer-close');
   const drawerTabs = Array.from(document.querySelectorAll('[data-drawer-tab]'));
@@ -179,6 +199,7 @@ export function createReader({
   let wheelAccum = 0;
   let sectionSwitchCooldownUntil = 0;
   let wheelArmedDir = null; // ONLY armed by an idle timer after user stops scrolling at edge
+  let bilingual = null;
 
   function setHudOpen(open) {
     hudOpen = Boolean(open);
@@ -188,19 +209,31 @@ export function createReader({
 
   function closeOverlays() {
     aaSheetEl?.classList.remove('is-open');
+    trSheetEl?.classList.remove('is-open');
     drawerEl?.classList.remove('is-open');
     backdropEl?.classList.remove('is-open');
   }
 
   function openAaSheet() {
     syncAaSheetUI();
+    trSheetEl?.classList.remove('is-open');
     drawerEl?.classList.remove('is-open');
     aaSheetEl?.classList.add('is-open');
     backdropEl?.classList.add('is-open');
   }
 
+  function openTrSheet() {
+    bilingual?.hideAllPopups();
+    bilingual?.syncSheetUI();
+    aaSheetEl?.classList.remove('is-open');
+    drawerEl?.classList.remove('is-open');
+    trSheetEl?.classList.add('is-open');
+    backdropEl?.classList.add('is-open');
+  }
+
   function openDrawer(tab = 'toc') {
     aaSheetEl?.classList.remove('is-open');
+    trSheetEl?.classList.remove('is-open');
     switchDrawerTab(tab);
     drawerEl?.classList.add('is-open');
     backdropEl?.classList.add('is-open');
@@ -362,7 +395,7 @@ export function createReader({
     targetDoc.addEventListener('pointerup', (e) => {
       if (Date.now() - downTime > 320) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
-      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .reader-hud-top, .reader-hud-bottom');
+      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .reader-hud-top, .reader-hud-bottom');
       if (interactive) return;
       const sel = targetDoc.getSelection?.() || window.getSelection?.();
       if (sel && sel.toString().trim().length > 0) return;
@@ -548,6 +581,9 @@ export function createReader({
     } else if (e.key === 'f' || e.key === 'F') {
       e.preventDefault();
       btnFs?.click();
+    } else if (e.key === 'd' || e.key === 'D') {
+      e.preventDefault();
+      openTrSheet();
     } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
       if (active?.mode === 'foliate') {
         e.preventDefault();
@@ -588,6 +624,7 @@ export function createReader({
   function exitFullscreenChrome() {
     document.body.classList.remove('is-reading', 'reader-hud-open');
     if (edgeNavEl) edgeNavEl.hidden = true;
+    bilingual?.hideAllPopups();
     closeOverlays();
     resetGate();
     if (document.fullscreenElement) {
@@ -596,6 +633,7 @@ export function createReader({
   }
 
   function clearStage() {
+    bilingual?.clear();
     if (!active) return;
     clearTimeout(active.saveTimer);
     clearTimeout(gateReleaseTimer);
@@ -646,7 +684,7 @@ export function createReader({
   function isCurrentBookmarked() {
     if (!active) return false;
     const locKey = String(active.currentLocation ?? '');
-    return active.bookmarks.some((b) => String(b.location ?? '') === locKey);
+    return active.bookmarks.some((b) => b.kind !== 'highlight' && String(b.location ?? '') === locKey);
   }
 
   function emitBookmarkUI() {
@@ -708,9 +746,18 @@ export function createReader({
       jump.type = 'button';
       jump.className = 'drawer-jump';
       const t = document.createElement('span');
-      t.textContent = bm.label || 'Vị trí đã lưu';
+      if (bm.kind === 'highlight') {
+        const tag = document.createElement('em');
+        tag.className = 'drawer-hl-tag';
+        tag.textContent = 'Tô sáng';
+        t.append(tag, document.createTextNode(bm.label || 'Đoạn đã tô sáng'));
+      } else {
+        t.textContent = bm.label || 'Vị trí đã lưu';
+      }
       const s = document.createElement('small');
-      s.textContent = bm.snippet || `${Math.round((bm.fraction || 0) * 100)}%`;
+      s.textContent = bm.note
+        ? `${bm.snippet ? bm.snippet.slice(0, 72) + ' → ' : ''}${bm.note}`
+        : (bm.snippet || `${Math.round((bm.fraction || 0) * 100)}%`);
       jump.append(t, s);
       jump.addEventListener('click', () => {
         jumpToLocation(bm.location);
@@ -736,7 +783,7 @@ export function createReader({
   async function toggleBookmark() {
     if (!active) return null;
     const locKey = String(active.currentLocation ?? '');
-    const existing = active.bookmarks.find((b) => String(b.location ?? '') === locKey);
+    const existing = active.bookmarks.find((b) => b.kind !== 'highlight' && String(b.location ?? '') === locKey);
     if (existing) {
       await deleteBookmark(existing.id);
       active.bookmarks = active.bookmarks.filter((b) => b.id !== existing.id);
@@ -828,6 +875,7 @@ export function createReader({
     active.currentChapter = meta.title;
     active.currentSnippet = (blocks[0]?.text || '').slice(0, 90);
     updateFlowButtonUI('scrolled');
+    bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
 
     const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
     requestAnimationFrame(() => {
@@ -866,6 +914,9 @@ export function createReader({
       if (detail?.doc) {
         attachTapToggle(detail.doc);
         attachFoliateGate(detail.doc);
+        let iframeEl = null;
+        try { iframeEl = detail.doc.defaultView?.frameElement || null; } catch (_) {}
+        bilingual?.attachDocument(detail.doc, { bookId: meta.id, isIframe: true, iframe: iframeEl });
       }
       if (typeof detail?.index === 'number') active.sectionIndex = detail.index;
     });
@@ -1097,6 +1148,19 @@ export function createReader({
     }
 
     active.renderPdfPage = renderPdfPage;
+    active.getPdfCurrentText = async () => {
+      const target = active?.pageNum || 1;
+      if (pageCacheText.has(target)) return pageCacheText.get(target);
+      try {
+        const pg = await pdfDoc.getPage(target);
+        const tc = await pg.getTextContent();
+        const txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+        pageCacheText.set(target, txt);
+        return txt;
+      } catch (_) {
+        return '';
+      }
+    };
     active.toggleFlow = () => {
       const next = flow === 'scrolled' ? 'paginated' : 'scrolled';
       mountPdfMode(next);
@@ -1197,8 +1261,40 @@ export function createReader({
     if (active?.toggleFlow) active.toggleFlow();
     else if (onToast) onToast('Chế độ cuộn dọc đang bật cho tệp văn bản');
   });
+  // Bilingual controller (#220 selection popup + interleaved chapter translation)
+  bilingual = createBilingualController({
+    getActiveBook: () => active,
+    getPdfPageText: () => (active?.getPdfCurrentText ? active.getPdfCurrentText() : Promise.resolve('')),
+    getHighlights: () => (active?.bookmarks || []).filter((b) => b.kind === 'highlight'),
+    onSaveHighlight: async ({ text, note }) => {
+      if (!active) return;
+      const pct = Math.round((active.currentFraction || 0) * 100);
+      const label = active.mode === 'pdf'
+        ? `Trang ${active.pageNum}/${active.numPages}`
+        : `${active.currentChapter || active.meta.title} (${pct}%)`;
+      const record = await addBookmark({
+        bookId: active.meta.id,
+        kind: 'highlight',
+        location: active.currentLocation,
+        fraction: active.currentFraction || 0,
+        label,
+        snippet: String(text || '').slice(0, 180),
+        note: String(note || '').slice(0, 420)
+      });
+      active.bookmarks = [record, ...active.bookmarks];
+      await updateBook(active.meta.id, { bookmarkCount: active.bookmarks.length }).catch(() => {});
+      emitBookmarkUI();
+      if (onToast) onToast('Đã tô sáng & lưu vào Dấu trang');
+    },
+    onToast,
+    onTranslateActiveChange: (isActive) => {
+      btnTranslate?.classList.toggle('is-active', Boolean(isActive));
+    }
+  });
+
   btnAa?.addEventListener('click', openAaSheet);
   btnAaClose?.addEventListener('click', closeOverlays);
+  btnTrClose?.addEventListener('click', closeOverlays);
   btnToc?.addEventListener('click', () => openDrawer('toc'));
   btnDrawerClose?.addEventListener('click', closeOverlays);
   backdropEl?.addEventListener('click', closeOverlays);
@@ -1211,7 +1307,7 @@ export function createReader({
     });
   });
   btnTranslate?.addEventListener('click', () => {
-    if (onToast) onToast('Dịch AI song ngữ (#220) sẽ nối ở Bước 3');
+    openTrSheet();
   });
   btnTts?.addEventListener('click', () => {
     if (onToast) onToast('Đọc to Hybrid TTS (#476 / #218 / #007) sẽ nối ở Bước 4');
@@ -1270,7 +1366,8 @@ export function createReader({
   document.addEventListener('keydown', (e) => {
     if (!document.body.classList.contains('is-reading')) return;
     if (e.key === 'Escape') {
-      if (aaSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open')) closeOverlays();
+      if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open')) closeOverlays();
+      else if (document.getElementById('u220-card')?.classList.contains('is-on')) bilingual?.hideAllPopups();
       else if (hudOpen) setHudOpen(false);
       return;
     }

@@ -534,7 +534,99 @@ button {
   border-radius: 10px;
   border: 1px solid var(--line-strong);
   background: var(--bg-page);
+  color: var(--ink);
   font-size: 14px;
+}
+
+.field-input--compact {
+  width: auto;
+  min-width: 132px;
+  max-width: 170px;
+}
+
+.settings-row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.settings-row--stack[hidden] {
+  display: none;
+}
+
+.settings-inline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.byok-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.byok-field[hidden] {
+  display: none;
+}
+
+.byok-field .field-input {
+  max-width: 100%;
+}
+
+.byok-field code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-well);
+  color: var(--ink);
+}
+
+.key-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.key-input-wrap .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lang-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lang-arrow {
+  color: var(--ink-tertiary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tr-test-result {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: 10px;
+  background: var(--bg-well);
+  border-left: 3px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.tr-test-result.is-error {
+  border-left-color: var(--flag);
+  color: var(--flag);
+}
+
+.tr-test-result[hidden] {
+  display: none;
 }
 
 .status-note {

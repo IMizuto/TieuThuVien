@@ -12,6 +12,16 @@ import {
 import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
+import {
+  PROVIDERS,
+  getTranslatePrefs,
+  saveTranslatePrefs,
+  getApiKey,
+  setApiKey,
+  testProvider,
+  getTranslationCacheCount,
+  clearTranslationCache
+} from './js/translate.js';
 
 const THEME_KEY = 'ttv.theme';
 const PREF_KEY = 'ttv.prefs';
@@ -120,6 +130,7 @@ function switchTab(tabId) {
     b.setAttribute('aria-selected', String(b.dataset.tab === tabId));
   });
   if (tabId === 'library' && library) library.refresh().catch(() => {});
+  if (tabId === 'settings') refreshTranslateCacheUI();
   updateBackToTopVisibility();
   window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
 }
@@ -138,24 +149,160 @@ function updateBackToTopVisibility() {
   }
 }
 
+async function refreshTranslateCacheUI() {
+  const el = document.getElementById('tr-cache-count');
+  if (!el) return;
+  const count = await getTranslationCacheCount();
+  el.textContent = count > 0
+    ? `Đã lưu cục bộ ${count} đoạn bản dịch (reload không gọi lại API)`
+    : 'Chưa có đoạn bản dịch nào trong bộ nhớ đệm';
+}
+
 function initPrefs() {
   const saved = getPrefs();
+  const trPrefs = getTranslatePrefs();
   const provider = document.getElementById('pref-provider');
   const fontSize = document.getElementById('pref-fontsize');
-  if (provider) provider.value = saved.provider;
+  const srcLang = document.getElementById('pref-src-lang');
+  const dstLang = document.getElementById('pref-dst-lang');
+  const byokPanel = document.getElementById('byok-panel');
+  const byokKeyRow = document.getElementById('byok-key-row');
+  const byokOllamaRow = document.getElementById('byok-ollama-row');
+  const apiKeyInput = document.getElementById('pref-api-key');
+  const btnToggleKey = document.getElementById('btn-toggle-key');
+  const modelInput = document.getElementById('pref-model');
+  const modelHint = document.getElementById('pref-model-hint');
+  const ollamaUrlInput = document.getElementById('pref-ollama-url');
+  const btnTest = document.getElementById('btn-test-translate');
+  const testResult = document.getElementById('tr-test-result');
+  const btnClearCache = document.getElementById('btn-clear-tr-cache');
+
+  if (provider) provider.value = trPrefs.provider || saved.provider;
   if (fontSize) fontSize.value = saved.fontSize;
+  if (srcLang) srcLang.value = trPrefs.sourceLang;
+  if (dstLang) dstLang.value = trPrefs.targetLang;
+  if (ollamaUrlInput) ollamaUrlInput.value = trPrefs.ollamaUrl;
+
+  const syncByokUI = () => {
+    const p = provider?.value || 'free';
+    const info = PROVIDERS[p] || PROVIDERS.free;
+    const curTr = getTranslatePrefs();
+    if (byokPanel) byokPanel.hidden = p === 'free';
+    if (byokKeyRow) byokKeyRow.hidden = !info.needsKey;
+    if (byokOllamaRow) byokOllamaRow.hidden = p !== 'ollama';
+    if (apiKeyInput) {
+      apiKeyInput.type = 'password';
+      apiKeyInput.value = info.needsKey ? getApiKey(p) : '';
+      if (btnToggleKey) {
+        btnToggleKey.textContent = 'Hiện';
+        btnToggleKey.setAttribute('aria-pressed', 'false');
+      }
+    }
+    if (modelInput) {
+      modelInput.placeholder = info.defaultModel || 'Mặc định theo nguồn';
+      modelInput.value = curTr.models?.[p] || '';
+    }
+    if (modelHint && info.defaultModel) {
+      modelHint.textContent = `Mặc định: ${info.defaultModel}`;
+    }
+  };
 
   const persist = () => {
+    const p = provider ? provider.value : 'free';
     const next = {
-      provider: provider ? provider.value : 'free',
+      provider: p,
       fontSize: fontSize ? fontSize.value : '18'
     };
     try { localStorage.setItem(PREF_KEY, JSON.stringify(next)); } catch (_) {}
+    saveTranslatePrefs({
+      provider: p,
+      sourceLang: srcLang?.value || 'auto',
+      targetLang: dstLang?.value || 'vi'
+    });
     if (reader) reader.applyAppearance({ fontSize: next.fontSize });
-    showToast('Đã lưu cài đặt cục bộ');
   };
-  if (provider) provider.addEventListener('change', persist);
-  if (fontSize) fontSize.addEventListener('change', persist);
+
+  provider?.addEventListener('change', () => {
+    persist();
+    syncByokUI();
+    if (testResult) testResult.hidden = true;
+    showToast(`Đã chọn nguồn: ${(PROVIDERS[provider.value] || PROVIDERS.free).label}`);
+  });
+  fontSize?.addEventListener('change', () => { persist(); showToast('Đã lưu cỡ chữ'); });
+  srcLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ nguồn'); });
+  dstLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ đích'); });
+
+  apiKeyInput?.addEventListener('change', () => {
+    const p = provider?.value || 'free';
+    setApiKey(p, apiKeyInput.value);
+    showToast(apiKeyInput.value.trim() ? 'Đã lưu API key trên máy này' : 'Đã xóa API key');
+  });
+  btnToggleKey?.addEventListener('click', () => {
+    if (!apiKeyInput) return;
+    const show = apiKeyInput.type === 'password';
+    apiKeyInput.type = show ? 'text' : 'password';
+    btnToggleKey.textContent = show ? 'Ẩn' : 'Hiện';
+    btnToggleKey.setAttribute('aria-pressed', String(show));
+  });
+
+  modelInput?.addEventListener('change', () => {
+    const p = provider?.value || 'free';
+    if (!PROVIDERS[p]?.isLLM) return;
+    const val = modelInput.value.trim() || PROVIDERS[p].defaultModel;
+    saveTranslatePrefs({ models: { [p]: val } });
+    showToast('Đã lưu model dịch');
+  });
+
+  ollamaUrlInput?.addEventListener('change', () => {
+    saveTranslatePrefs({ ollamaUrl: ollamaUrlInput.value });
+    showToast('Đã lưu địa chỉ Ollama');
+  });
+
+  btnTest?.addEventListener('click', async () => {
+    const p = provider?.value || 'free';
+    if (PROVIDERS[p]?.needsKey && apiKeyInput) setApiKey(p, apiKeyInput.value);
+    if (PROVIDERS[p]?.isLLM && modelInput && modelInput.value.trim()) {
+      saveTranslatePrefs({ models: { [p]: modelInput.value.trim() } });
+    }
+    if (p === 'ollama' && ollamaUrlInput) saveTranslatePrefs({ ollamaUrl: ollamaUrlInput.value });
+
+    btnTest.disabled = true;
+    btnTest.textContent = 'Đang kiểm tra…';
+    if (testResult) {
+      testResult.hidden = false;
+      testResult.classList.remove('is-error');
+      testResult.textContent = 'Đang gửi câu mẫu ngắn tới nguồn dịch…';
+    }
+    const res = await testProvider({
+      provider: p,
+      targetLang: dstLang?.value || 'vi'
+    });
+    btnTest.disabled = false;
+    btnTest.textContent = 'Kiểm tra nguồn dịch';
+    if (!testResult) return;
+    if (res.ok) {
+      const fb = res.fallbackUsed ? ' · fallback MyMemory' : '';
+      testResult.classList.remove('is-error');
+      testResult.textContent = `OK (${res.latencyMs} ms${fb}): "${res.sample}"`;
+    } else {
+      testResult.classList.add('is-error');
+      testResult.textContent = `Lỗi (${res.latencyMs} ms): ${res.error}`;
+    }
+  });
+
+  btnClearCache?.addEventListener('click', async () => {
+    const count = await getTranslationCacheCount();
+    if (!count) {
+      showToast('Bộ nhớ đệm bản dịch đang trống');
+      return;
+    }
+    await clearTranslationCache();
+    await refreshTranslateCacheUI();
+    showToast(`Đã xóa ${count} đoạn bản dịch khỏi cache`);
+  });
+
+  syncByokUI();
+  refreshTranslateCacheUI();
 }
 
 // Initialize Reader & Library
