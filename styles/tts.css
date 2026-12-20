@@ -1,0 +1,468 @@
+/* Tiểu Thư Viện — Hybrid TTS Player & Read-Aloud Karaoke (Step 4B)
+ * Warm Folio tokens only (styles/tokens.css) — zero stray theme hexes.
+ * Adapted from Lucian UX/UI Prompt · MIT License (c) 2026 Seokwoooo:
+ *   - #476 Read aloud (word-by-word karaoke fill + progress underline)
+ *   - #218 Dockable mini player bar
+ *   - #007 Play–pause morph button + outer progress ring
+ */
+
+/* ---- Active paragraph highlight inside main document (TXT / MD / HTML) ---- */
+.ttv-tts-active {
+  background: var(--accent-soft);
+  border-radius: 8px;
+  box-shadow: -8px 0 0 var(--accent-soft), 8px 0 0 var(--accent-soft), -11px 0 0 var(--accent);
+  transition: background-color var(--dur-base) var(--ease-standard);
+}
+
+:root[data-theme="sepia"] .ttv-tts-active {
+  background: color-mix(in srgb, var(--backdrop-ochre) 16%, transparent);
+  box-shadow: -8px 0 0 color-mix(in srgb, var(--backdrop-ochre) 16%, transparent), 8px 0 0 color-mix(in srgb, var(--backdrop-ochre) 16%, transparent), -11px 0 0 var(--accent);
+}
+
+:root[data-theme="dark"] .ttv-tts-active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: -8px 0 0 color-mix(in srgb, var(--accent) 18%, transparent), 8px 0 0 color-mix(in srgb, var(--accent) 18%, transparent), -11px 0 0 var(--accent);
+}
+
+/* ---- #218 Dockable TTS Player Shell ---- */
+.tts-player {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 42;
+  width: min(500px, calc(100vw - 20px));
+  border-radius: var(--radius-card);
+  background: var(--bg-glass);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-tab);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--ink);
+  overflow: hidden;
+  transform: translateX(-50%) translateY(0);
+  transition: transform 0.34s var(--ease-spring), opacity 0.2s var(--ease-standard), width 0.28s var(--ease-standard);
+}
+
+.tts-player[hidden] {
+  display: none !important;
+}
+
+body.reader-hud-open .tts-player {
+  bottom: calc(122px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Hairline progress along bottom of player (#218 signature) */
+.tts-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--bg-well);
+  pointer-events: none;
+}
+
+.tts-line > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+/* ---- Expanded Player Body ---- */
+.tts-full {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tts-player.is-mini .tts-full {
+  display: none;
+}
+
+.tts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tts-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tts-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-chip);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tts-badge.is-fallback {
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+}
+
+.tts-counter {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tts-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tts-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color var(--dur-fast), background-color var(--dur-fast);
+}
+
+.tts-icon-btn:hover {
+  color: var(--ink);
+  background: var(--bg-chip);
+}
+
+.tts-icon-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- #476 Live Read-Aloud Karaoke Box ---- */
+.u476-box {
+  max-height: 108px;
+  overflow-y: auto;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+}
+
+.u476-tx {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--ink-tertiary);
+}
+
+.u476-w {
+  --u476-p: 0;
+  --u476-lit: var(--ink);
+  --u476-dim: color-mix(in srgb, var(--ink) 38%, transparent);
+  position: relative;
+  display: inline;
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--u476-lit) calc(var(--u476-p) * 125% - 25%),
+    var(--u476-dim) calc(var(--u476-p) * 125%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  border-radius: 4px;
+}
+
+.u476-w.is-done {
+  --u476-p: 1;
+}
+
+.u476-w.is-now {
+  background-image: none;
+  color: var(--ink);
+  background-color: var(--accent-soft);
+  padding: 0 2px;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.u476-status {
+  margin: 0;
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--ink-secondary);
+}
+
+/* ---- Main Transport Row (#007 Play-Pause Morph) ---- */
+.tts-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.u007-wrap {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.u007-ring {
+  position: absolute;
+  inset: 0;
+  width: 52px;
+  height: 52px;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.u007-ring circle {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.u007-ring .tr {
+  stroke: var(--line-strong);
+}
+
+.u007-ring .pr {
+  stroke: var(--accent);
+  stroke-dasharray: 144.5;
+  stroke-dashoffset: calc(144.5 * (1 - var(--tts-p, 0)));
+  transition: stroke-dashoffset 120ms linear;
+}
+
+.u007-btn {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.35s var(--ease-spring), opacity var(--dur-fast);
+}
+
+.u007-btn:hover {
+  transform: scale(1.06);
+}
+
+.u007-btn:active {
+  transform: scale(0.92);
+}
+
+.u007-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* Play <-> Pause clip-path morph (#007/#476) */
+.u007-ic {
+  position: relative;
+  width: 13px;
+  height: 14px;
+  transform: translateX(1.5px);
+  transition: transform 0.32s var(--ease-standard);
+}
+
+.u007-ic i {
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  transition: clip-path 0.32s cubic-bezier(0.5, 0, 0.2, 1.2);
+}
+
+.u007-ic i:first-child {
+  clip-path: polygon(0% 0%, 50% 25%, 50% 75%, 0% 100%);
+}
+
+.u007-ic i:last-child {
+  clip-path: polygon(50% 25%, 100% 50%, 100% 50%, 50% 75%);
+}
+
+.tts-player.is-playing .u007-ic {
+  transform: none;
+}
+
+.tts-player.is-playing .u007-ic i:first-child {
+  clip-path: polygon(6% 0%, 38% 0%, 38% 100%, 6% 100%);
+}
+
+.tts-player.is-playing .u007-ic i:last-child {
+  clip-path: polygon(62% 0%, 94% 0%, 94% 100%, 62% 100%);
+}
+
+.tts-step-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-page);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.tts-step-btn:hover {
+  background: var(--bg-well);
+}
+
+.tts-step-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- Voice / Speed / Read-Mode Row ---- */
+.tts-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tts-select {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+}
+
+.tts-pill-btn {
+  flex: none;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tts-pill-btn:hover {
+  background: var(--bg-well);
+}
+
+/* ---- #218 Collapsed Mini Bar ---- */
+.tts-mini {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 10px;
+}
+
+.tts-player.is-mini .tts-mini {
+  display: flex;
+}
+
+.tts-mini .u007-wrap {
+  width: 38px;
+  height: 38px;
+}
+
+.tts-mini .u007-ring {
+  width: 38px;
+  height: 38px;
+}
+
+.tts-mini .u007-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.tts-mini .u007-ic {
+  width: 10px;
+  height: 11px;
+}
+
+.tts-mini-meta {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tts-mini-meta strong {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tts-mini-meta small {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 420px) {
+  .tts-full {
+    padding: 10px 12px 13px;
+  }
+  .u476-box {
+    max-height: 88px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tts-player,
+  .tts-line > i,
+  .u007-btn,
+  .u007-ic,
+  .u007-ic i,
+  .u007-ring .pr,
+  .ttv-tts-active {
+    transition: none !important;
+  }
+}

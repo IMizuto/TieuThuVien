@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./styles/buttons.css" />
   <link rel="stylesheet" href="./styles/reader.css" />
   <link rel="stylesheet" href="./styles/bilingual.css" />
+  <link rel="stylesheet" href="./styles/tts.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -404,6 +405,81 @@
               <button type="button" class="btn-mini btn-mini--active" id="u220-card-cp">Chép bản dịch</button>
             </div>
           </div>
+
+          <!-- #218 / #007 / #476 Hybrid TTS Dockable Player -->
+          <section class="ux tts-player" id="tts-player" role="region" aria-label="Trình đọc to TTS" hidden>
+            <div class="tts-full">
+              <div class="tts-head">
+                <div class="tts-head-left">
+                  <span class="tts-badge" id="tts-badge">edge-tts Neural</span>
+                  <span class="tts-counter" id="tts-counter">Sẵn sàng</span>
+                </div>
+                <div class="tts-head-btns">
+                  <button type="button" class="tts-icon-btn" id="tts-collapse" aria-label="Thu gọn thành thanh nhỏ">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
+                  <button type="button" class="tts-icon-btn" id="tts-close" aria-label="Đóng trình đọc to">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- #476 Word-by-word karaoke box -->
+              <div class="u476-box" id="tts-karaoke" aria-live="off">
+                <p class="u476-status">Bấm phát để bắt đầu nghe — chạm vào từ bất kỳ để tua nhanh.</p>
+              </div>
+
+              <div class="tts-controls">
+                <button type="button" class="tts-step-btn" data-tts-prev aria-label="Đoạn trước">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 20L9 12l10-8v16zM5 19V5"/></svg>
+                </button>
+                <!-- #007 Play-pause morph + circular progress ring -->
+                <div class="u007-wrap" data-tts-ring>
+                  <svg class="u007-ring" viewBox="0 0 52 52" aria-hidden="true">
+                    <circle class="tr" cx="26" cy="26" r="23" />
+                    <circle class="pr" cx="26" cy="26" r="23" />
+                  </svg>
+                  <button type="button" class="u007-btn" data-tts-play aria-label="Bắt đầu đọc">
+                    <span class="u007-ic" aria-hidden="true"><i></i><i></i></span>
+                  </button>
+                </div>
+                <button type="button" class="tts-step-btn" data-tts-next aria-label="Đoạn tiếp theo">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4l10 8-10 8V4zM19 5v14"/></svg>
+                </button>
+              </div>
+
+              <div class="tts-opts">
+                <select class="tts-select" id="tts-voice" aria-label="Chọn giọng đọc"></select>
+                <button type="button" class="tts-pill-btn" id="tts-speed" title="Đổi tốc độ đọc">1×</button>
+                <button type="button" class="tts-pill-btn" id="tts-mode" title="Chế độ đọc Gốc / Dịch / Song ngữ">Gốc</button>
+              </div>
+            </div>
+
+            <!-- #218 Collapsed Mini Bar -->
+            <div class="tts-mini">
+              <div class="u007-wrap" data-tts-ring>
+                <svg class="u007-ring" viewBox="0 0 52 52" aria-hidden="true">
+                  <circle class="tr" cx="26" cy="26" r="23" />
+                  <circle class="pr" cx="26" cy="26" r="23" />
+                </svg>
+                <button type="button" class="u007-btn" data-tts-play aria-label="Bắt đầu đọc">
+                  <span class="u007-ic" aria-hidden="true"><i></i><i></i></span>
+                </button>
+              </div>
+              <button type="button" class="tts-mini-meta" id="tts-expand" aria-label="Mở rộng trình đọc to">
+                <strong id="tts-mini-title">Đọc to sách</strong>
+                <small id="tts-mini-sub">Sẵn sàng</small>
+              </button>
+              <button type="button" class="tts-icon-btn" data-tts-next aria-label="Đoạn tiếp theo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4l10 8-10 8V4zM19 5v14"/></svg>
+              </button>
+              <button type="button" class="tts-icon-btn" id="tts-mini-close" aria-label="Đóng trình đọc to">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+
+            <div class="tts-line" aria-hidden="true"><i id="tts-line-fill"></i></div>
+          </section>
 
           <!-- #275 Scroll-following TOC & Bookmarks Drawer -->
           <aside class="ux u275-drawer" id="reader-drawer" role="dialog" aria-label="Mục lục và dấu trang">

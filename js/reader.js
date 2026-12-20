@@ -11,6 +11,7 @@
 import { updateBook, listBookmarks, addBookmark, deleteBookmark } from './db.js';
 import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
+import { createTtsController } from './tts.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -123,6 +124,11 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled' }) {
       border-radius: 4px !important;
       padding: 1px 2px !important;
     }
+    .ttv-tts-active {
+      background-color: ${theme === 'dark' ? 'rgba(143, 191, 159, 0.16)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.14)' : '#D7E3D2'} !important;
+      border-radius: 8px !important;
+      box-shadow: -8px 0 0 ${theme === 'dark' ? 'rgba(143, 191, 159, 0.16)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.14)' : '#D7E3D2'}, 8px 0 0 ${theme === 'dark' ? 'rgba(143, 191, 159, 0.16)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.14)' : '#D7E3D2'}, -11px 0 0 ${pal.accent} !important;
+    }
   `;
 }
 
@@ -200,6 +206,7 @@ export function createReader({
   let sectionSwitchCooldownUntil = 0;
   let wheelArmedDir = null; // ONLY armed by an idle timer after user stops scrolling at edge
   let bilingual = null;
+  let tts = null;
 
   function setHudOpen(open) {
     hudOpen = Boolean(open);
@@ -395,7 +402,7 @@ export function createReader({
     targetDoc.addEventListener('pointerup', (e) => {
       if (Date.now() - downTime > 320) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
-      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .reader-hud-top, .reader-hud-bottom');
+      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .tts-player, .reader-hud-top, .reader-hud-bottom');
       if (interactive) return;
       const sel = targetDoc.getSelection?.() || window.getSelection?.();
       if (sel && sel.toString().trim().length > 0) return;
@@ -584,6 +591,10 @@ export function createReader({
     } else if (e.key === 'd' || e.key === 'D') {
       e.preventDefault();
       openTrSheet();
+    } else if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (tts?.isOpen()) tts.togglePlayPause();
+      else tts?.openAndStart({ autoPlay: true });
     } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
       if (active?.mode === 'foliate') {
         e.preventDefault();
@@ -625,6 +636,7 @@ export function createReader({
     document.body.classList.remove('is-reading', 'reader-hud-open');
     if (edgeNavEl) edgeNavEl.hidden = true;
     bilingual?.hideAllPopups();
+    tts?.close();
     closeOverlays();
     resetGate();
     if (document.fullscreenElement) {
@@ -634,6 +646,7 @@ export function createReader({
 
   function clearStage() {
     bilingual?.clear();
+    tts?.clear();
     if (!active) return;
     clearTimeout(active.saveTimer);
     clearTimeout(gateReleaseTimer);
@@ -875,6 +888,7 @@ export function createReader({
     active.currentChapter = meta.title;
     active.currentSnippet = (blocks[0]?.text || '').slice(0, 90);
     updateFlowButtonUI('scrolled');
+    active.currentDocCtx = { root: stageEl, isIframe: false };
     bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
 
     const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
@@ -916,7 +930,9 @@ export function createReader({
         attachFoliateGate(detail.doc);
         let iframeEl = null;
         try { iframeEl = detail.doc.defaultView?.frameElement || null; } catch (_) {}
+        active.currentDocCtx = { root: detail.doc, isIframe: true, iframe: iframeEl };
         bilingual?.attachDocument(detail.doc, { bookId: meta.id, isIframe: true, iframe: iframeEl });
+        tts?.onChapterChanged();
       }
       if (typeof detail?.index === 'number') active.sectionIndex = detail.index;
     });
@@ -1292,6 +1308,17 @@ export function createReader({
     }
   });
 
+  // Hybrid TTS controller (#218 mini player + #007 morph + #476 karaoke)
+  tts = createTtsController({
+    getActiveBook: () => active,
+    getCurrentDocContext: () => active?.currentDocCtx || null,
+    getPdfPageText: () => (active?.getPdfCurrentText ? active.getPdfCurrentText() : Promise.resolve('')),
+    onActiveChange: (isActive) => {
+      btnTts?.classList.toggle('is-active', Boolean(isActive));
+    },
+    onToast
+  });
+
   btnAa?.addEventListener('click', openAaSheet);
   btnAaClose?.addEventListener('click', closeOverlays);
   btnTrClose?.addEventListener('click', closeOverlays);
@@ -1310,7 +1337,8 @@ export function createReader({
     openTrSheet();
   });
   btnTts?.addEventListener('click', () => {
-    if (onToast) onToast('Đọc to Hybrid TTS (#476 / #218 / #007) sẽ nối ở Bước 4');
+    setHudOpen(false);
+    tts?.openAndStart({ autoPlay: true });
   });
 
   // #017 Tilting bubble progress scrubber

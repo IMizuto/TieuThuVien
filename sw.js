@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v13';
+const CACHE_NAME = 'ttv-shell-v16';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 
 const SHELL_ASSETS = [
@@ -9,6 +9,7 @@ const SHELL_ASSETS = [
   './js/covers.js',
   './js/translate.js',
   './js/bilingual.js',
+  './js/tts.js',
   './js/ui-buttons.js',
   './js/library.js',
   './js/reader.js',
@@ -17,6 +18,7 @@ const SHELL_ASSETS = [
   './styles/buttons.css',
   './styles/reader.css',
   './styles/bilingual.css',
+  './styles/tts.css',
   './manifest.webmanifest'
 ];
 
@@ -57,10 +59,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML/JS/CSS shell so updates appear immediately; fallback to cache offline
+  // Network-first (bypassing stale HTTP disk cache) so updates appear immediately; fallback to cache offline
   if (url.origin === self.location.origin) {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();
