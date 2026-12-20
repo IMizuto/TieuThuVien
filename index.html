@@ -881,6 +881,25 @@
               <option value="22">Rất lớn (22px)</option>
             </select>
           </li>
+          <li class="settings-row settings-row--stack" id="android-update-card" hidden>
+            <div class="settings-inline-bar">
+              <div>
+                <strong>Ứng dụng Android &amp; Cập nhật</strong>
+                <small>Kiểm tra, xác thực mã SHA-256 và cài đặt bản mới trực tiếp qua GitHub Releases (giữ nguyên 100% sách &amp; tiến độ).</small>
+              </div>
+              <span class="chip chip--ok" id="android-ver-chip">v1.0.0</span>
+            </div>
+            <p class="android-update-status" id="android-update-status" aria-live="polite">Sẵn sàng kiểm tra bản cập nhật.</p>
+            <p class="android-update-notes" id="android-update-notes" hidden></p>
+            <div class="android-update-bar" id="android-update-bar" hidden>
+              <span id="android-update-fill"></span>
+            </div>
+            <div class="android-update-actions">
+              <button type="button" class="btn-mini" id="btn-android-check-update">Kiểm tra cập nhật</button>
+              <button type="button" class="btn-primary btn-primary--sm" id="btn-android-install-update" hidden>Tải &amp; cài đặt ngay</button>
+            </div>
+          </li>
+
           <li class="settings-row">
             <div>
               <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>

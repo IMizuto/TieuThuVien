@@ -7,6 +7,13 @@
  */
 
 import { detectSourceLang } from './translate.js';
+import {
+  isAndroidApp,
+  getAndroidTtsVoices,
+  androidTtsSpeak,
+  androidTtsStop,
+  onAndroidTtsEvent
+} from './android-bridge.js';
 
 const TTS_PREFS_KEY = 'ttv.ttsPrefs';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
@@ -156,8 +163,10 @@ export function createTtsController({
   let playing = false;
   let paused = false;
   let loading = false;
-  let engineUsed = 'edge'; // 'edge' | 'webspeech'
+  let engineUsed = 'edge'; // 'edge' | 'android' | 'webspeech'
   let activeEl = null;
+  let activeAndroidUtteranceId = '';
+  let androidUttSeq = 0;
 
   const audio = new Audio();
   audio.preload = 'auto';
@@ -195,6 +204,13 @@ export function createTtsController({
   }
 
   async function probeVoices() {
+    if (isAndroidApp()) {
+      serverHasEdge = false;
+      const nativeVoices = getAndroidTtsVoices();
+      availableVoices = nativeVoices.length ? nativeVoices : FALLBACK_VOICES;
+      populateVoiceSelect();
+      return false;
+    }
     if (serverHasEdge !== null) return serverHasEdge;
     try {
       const res = await fetch('./api/tts/voices', { cache: 'no-store' });
@@ -236,7 +252,9 @@ export function createTtsController({
     if (badgeEl) {
       const isFb = engineUsed === 'webspeech';
       badgeEl.classList.toggle('is-fallback', isFb);
-      badgeEl.textContent = isFb ? 'Web Speech' : 'edge-tts Neural';
+      badgeEl.textContent = engineUsed === 'android'
+        ? 'Android TTS'
+        : (isFb ? 'Web Speech' : 'edge-tts Neural');
     }
     const total = queue.length;
     const humanIdx = total ? idx + 1 : 0;
@@ -251,7 +269,12 @@ export function createTtsController({
     if (miniTitle) miniTitle.textContent = curText || 'Đọc to sách';
     if (miniSub) {
       if (loading) miniSub.textContent = 'Đang tạo giọng đọc…';
-      else if (total) miniSub.textContent = `${humanIdx}/${total} · ${prefs.speed}× · ${engineUsed === 'webspeech' ? 'Web Speech' : 'Neural'}`;
+      else if (total) {
+        const engLabel = engineUsed === 'android'
+          ? 'Android TTS'
+          : (engineUsed === 'webspeech' ? 'Web Speech' : 'Neural');
+        miniSub.textContent = `${humanIdx}/${total} · ${prefs.speed}× · ${engLabel}`;
+      }
       else miniSub.textContent = 'Sẵn sàng';
     }
     const overallFrac = total ? (idx + (currentDurationMs > 0 ? Math.min(1, (audio.currentTime * 1000) / currentDurationMs) : 0)) / total : 0;
@@ -459,6 +482,84 @@ export function createTtsController({
     }, 600);
   }
 
+  /* ---- Android Native TTS ---- */
+
+  const unsubscribeAndroidTts = onAndroidTtsEvent((ev) => {
+    if (!ev || ev.utteranceId !== activeAndroidUtteranceId) return;
+    if (!playing || paused || engineUsed !== 'android') return;
+
+    if (ev.type === 'start') {
+      loading = false;
+      syncUI();
+      return;
+    }
+    if (ev.type === 'range') {
+      const ci = Number(ev.start) || 0;
+      let activeIdx = 0;
+      for (let i = 0; i < currentWords.length; i++) {
+        if (currentWords[i].charStart <= ci) activeIdx = i;
+        else break;
+      }
+      currentWords.forEach((w, i) => {
+        w.span.classList.toggle('is-done', i < activeIdx);
+        w.span.classList.toggle('is-now', i === activeIdx);
+      });
+      const frac = currentWords.length ? (activeIdx + 1) / currentWords.length : 0;
+      ringWraps.forEach((r) => r.style.setProperty('--tts-p', frac.toFixed(3)));
+      return;
+    }
+    if (ev.type === 'done') {
+      activeAndroidUtteranceId = '';
+      if (idx + 1 < queue.length) {
+        idx++;
+        playCurrent();
+      } else {
+        playing = false;
+        paused = false;
+        ringWraps.forEach((r) => r.style.setProperty('--tts-p', '1'));
+        setActiveParagraphEl(null);
+        syncUI();
+        onToast?.('Đã đọc hết đoạn văn bản');
+      }
+      return;
+    }
+    if (ev.type === 'error') {
+      activeAndroidUtteranceId = '';
+      playing = false;
+      paused = false;
+      loading = false;
+      syncUI();
+      onToast?.('Không phát được giọng đọc Android TTS (hãy kiểm tra gói giọng tiếng Việt trên máy)');
+    }
+  });
+
+  function playAndroidTts(item) {
+    engineUsed = 'android';
+    androidTtsStop();
+    androidUttSeq += 1;
+    const utteranceId = `ttv_utt_${Date.now()}_${androidUttSeq}`;
+    activeAndroidUtteranceId = utteranceId;
+    renderKaraokeWords(item.text, []);
+    const targetVoice = resolveVoiceForText(item.text, prefs.voice);
+    const langTag = langCodeFromVoice(targetVoice);
+    const voiceName = (prefs.voice && prefs.voice !== 'auto') ? prefs.voice : 'auto';
+    loading = false;
+    playing = true;
+    paused = false;
+    syncUI();
+    const ok = androidTtsSpeak({
+      utteranceId,
+      text: item.text,
+      langTag,
+      voiceName,
+      rate: prefs.speed
+    });
+    if (!ok) {
+      activeAndroidUtteranceId = '';
+      playWebSpeech(item);
+    }
+  }
+
   /* ---- Web Speech Fallback ---- */
 
   function playWebSpeech(item) {
@@ -523,6 +624,10 @@ export function createTtsController({
     activeAbort?.abort();
     activeAbort = null;
     try { window.speechSynthesis?.cancel(); } catch (_) {}
+    if (isAndroidApp()) {
+      activeAndroidUtteranceId = '';
+      androidTtsStop();
+    }
     audio.pause();
 
     const item = queue[idx];
@@ -592,6 +697,10 @@ export function createTtsController({
         onToast?.('Đoạn này edge-tts bận — tạm đọc bằng Web Speech');
       }
     }
+    if (isAndroidApp()) {
+      playAndroidTts(item);
+      return;
+    }
     playWebSpeech(item);
   }
 
@@ -600,7 +709,10 @@ export function createTtsController({
     paused = true;
     stopRafLoop();
     if (engineUsed === 'edge') audio.pause();
-    else try { window.speechSynthesis?.pause(); } catch (_) {}
+    else if (engineUsed === 'android') {
+      activeAndroidUtteranceId = '';
+      androidTtsStop();
+    } else try { window.speechSynthesis?.pause(); } catch (_) {}
     syncUI();
   }
 
@@ -610,6 +722,9 @@ export function createTtsController({
     if (engineUsed === 'edge') {
       audio.play().catch(() => {});
       startRafLoop();
+    } else if (engineUsed === 'android') {
+      playCurrent();
+      return;
     } else {
       try { window.speechSynthesis?.resume(); } catch (_) {}
     }
@@ -626,6 +741,10 @@ export function createTtsController({
     stopRafLoop();
     audio.pause();
     audio.removeAttribute('src');
+    if (isAndroidApp()) {
+      activeAndroidUtteranceId = '';
+      androidTtsStop();
+    }
     try { window.speechSynthesis?.cancel(); } catch (_) {}
     playing = false;
     paused = false;
@@ -755,9 +874,7 @@ export function createTtsController({
     const nextSpeed = SPEEDS[(i + 1) % SPEEDS.length];
     prefs = saveTtsPrefs({ speed: nextSpeed });
     syncUI();
-    if (engineUsed === 'edge' && playing) {
-      playCurrent();
-    } else if (engineUsed === 'webspeech' && playing) {
+    if (playing) {
       playCurrent();
     }
     onToast?.(`Tốc độ đọc: ${nextSpeed}×`);
@@ -790,6 +907,10 @@ export function createTtsController({
     collapse,
     onChapterChanged,
     isOpen: () => Boolean(playerEl && !playerEl.hidden),
-    isPlaying: () => playing && !paused
+    isPlaying: () => playing && !paused,
+    destroy: () => {
+      stopPlayback();
+      unsubscribeAndroidTts();
+    }
   };
 }

@@ -8,6 +8,7 @@
 
 import { dumpBackupData, ensureBookFingerprints, smartMergeSyncData } from './db.js';
 import { TR_PREFS_KEY, LEGACY_PREF_KEY, API_KEYS_STORAGE } from './translate.js';
+import { saveTextFile } from './android-bridge.js';
 
 const BACKUP_FORMAT = 'tieu-thu-vien-backup';
 const BACKUP_VERSION = 2;
@@ -65,21 +66,11 @@ export async function buildBackupPayload({
   return payload;
 }
 
-export function triggerJsonDownload(payload) {
+export async function triggerJsonDownload(payload) {
   const json = JSON.stringify(payload, null, 2);
-  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
   const dateTag = new Date().toISOString().slice(0, 10);
   const fileName = `tieu-thu-vien-backup-${dateTag}.json`;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.style.display = 'none';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  return { fileName, bytes: blob.size };
+  return saveTextFile(json, fileName, 'application/json;charset=utf-8');
 }
 
 export async function restoreFromBackupObject(parsed, { allowApiKeys = true } = {}) {

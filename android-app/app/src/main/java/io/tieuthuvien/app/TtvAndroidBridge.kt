@@ -1,0 +1,75 @@
+package io.tieuthuvien.app
+
+import android.webkit.JavascriptInterface
+import org.json.JSONObject
+
+/**
+ * WebView JavaScript bridge exposed as `window.TtvAndroid`.
+ * All heavy I/O and network operations are dispatched asynchronously by Host.
+ */
+class TtvAndroidBridge(private val host: Host) {
+
+    interface Host {
+        fun onSaveFileText(requestId: String, fileName: String, mimeType: String, textContent: String)
+        fun onSaveFileBase64(requestId: String, fileName: String, mimeType: String, base64Data: String)
+        fun onGetTtsVoicesJson(): String
+        fun onTtsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float)
+        fun onTtsStop()
+        fun onWebDavRequest(requestId: String, payloadJson: String)
+        fun onGetUpdateStateJson(): String
+        fun onCheckUpdate()
+        fun onDownloadAndInstallUpdate()
+    }
+
+    @JavascriptInterface
+    fun isAndroidApp(): Boolean = true
+
+    @JavascriptInterface
+    fun getVersionJson(): String {
+        return JSONObject()
+            .put("versionCode", BuildConfig.VERSION_CODE)
+            .put("versionName", BuildConfig.VERSION_NAME)
+            .toString()
+    }
+
+    @JavascriptInterface
+    fun saveFileText(requestId: String, fileName: String, mimeType: String, textContent: String) {
+        host.onSaveFileText(requestId, fileName, mimeType, textContent)
+    }
+
+    @JavascriptInterface
+    fun saveFileBase64(requestId: String, fileName: String, mimeType: String, base64Data: String) {
+        host.onSaveFileBase64(requestId, fileName, mimeType, base64Data)
+    }
+
+    @JavascriptInterface
+    fun getTtsVoicesJson(): String = host.onGetTtsVoicesJson()
+
+    @JavascriptInterface
+    fun ttsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float) {
+        host.onTtsSpeak(utteranceId, text, langTag, voiceName, rate)
+    }
+
+    @JavascriptInterface
+    fun ttsStop() {
+        host.onTtsStop()
+    }
+
+    @JavascriptInterface
+    fun webdavRequest(requestId: String, payloadJson: String) {
+        host.onWebDavRequest(requestId, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun getUpdateStateJson(): String = host.onGetUpdateStateJson()
+
+    @JavascriptInterface
+    fun checkUpdate() {
+        host.onCheckUpdate()
+    }
+
+    @JavascriptInterface
+    fun downloadAndInstallUpdate() {
+        host.onDownloadAndInstallUpdate()
+    }
+}

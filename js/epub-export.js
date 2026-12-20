@@ -9,6 +9,7 @@
  */
 
 import { hashText } from './translate.js';
+import { saveBinaryFile } from './android-bridge.js';
 
 const ENC = new TextEncoder();
 
@@ -539,17 +540,7 @@ export function makeSafeEpubFileName(title = 'tieu-thu-vien', layout = 'interlea
   return `${base}${suffix}`;
 }
 
-export function triggerEpubDownload(bytes, title, layout = 'interleave') {
+export async function triggerEpubDownload(bytes, title, layout = 'interleave') {
   const fileName = makeSafeEpubFileName(title, layout);
-  const blob = new Blob([bytes], { type: 'application/epub+zip' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.style.display = 'none';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  return { fileName, bytes: blob.size };
+  return saveBinaryFile(bytes, fileName, 'application/epub+zip');
 }

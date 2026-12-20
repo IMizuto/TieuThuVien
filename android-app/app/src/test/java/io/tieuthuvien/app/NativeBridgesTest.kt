@@ -1,0 +1,136 @@
+package io.tieuthuvien.app
+
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.nio.charset.StandardCharsets
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeBridgesTest {
+
+    @Test
+    fun sanitizesExportFileNamesSafely() {
+        assertEquals("Sach Hay.epub", FileNameSanitizer.sanitize("../dir\\Sach:Hay*.epub"))
+        assertEquals("Truyện Kiếm Hiệp - song ngữ.epub", FileNameSanitizer.sanitize("Truyện Kiếm Hiệp - song ngữ.epub"))
+        assertEquals("tieu-thu-vien.bin", FileNameSanitizer.sanitize("..."))
+        assertEquals("fallback.json", FileNameSanitizer.sanitize("   ", "fallback.json"))
+        val longName = "a".repeat(160) + ".epub"
+        val sanitized = FileNameSanitizer.sanitize(longName)
+        assertTrue(sanitized.length <= 120)
+        assertTrue(sanitized.endsWith(".epub"))
+    }
+
+    @Test
+    fun validatesWebDavMethods() {
+        assertEquals("PROPFIND", WebDavSecurity.validateMethod("propfind"))
+        assertEquals("MKCOL", WebDavSecurity.validateMethod(" mkcol "))
+        assertEquals("GET", WebDavSecurity.validateMethod("GET"))
+        assertEquals("PUT", WebDavSecurity.validateMethod("PUT"))
+        assertEquals("HEAD", WebDavSecurity.validateMethod("HEAD"))
+        assertEquals("OPTIONS", WebDavSecurity.validateMethod("OPTIONS"))
+
+        listOf("POST", "DELETE", "CONNECT", "").forEach { bad ->
+            val failed = runCatching { WebDavSecurity.validateMethod(bad) }.isFailure
+            assertTrue("Expected method $bad to be rejected", failed)
+        }
+    }
+
+    @Test
+    fun validatesWebDavUrlSyntaxHttpsOnly() {
+        val ok = WebDavSecurity.validateUrlSyntax("https://cloud.example.com:8443/dav/backup.json?v=1")
+        assertEquals("cloud.example.com", ok.host)
+        assertEquals(8443, ok.port)
+        assertEquals("/dav/backup.json?v=1", ok.rawPathAndQuery)
+
+        val defaultPort = WebDavSecurity.validateUrlSyntax("https://dav.nextcloud.org")
+        assertEquals(443, defaultPort.port)
+        assertEquals("/", defaultPort.rawPathAndQuery)
+
+        listOf(
+            "http://cloud.example.com/dav",
+            "file:///etc/passwd",
+            "https://user:pass@cloud.example.com/dav",
+            "https://localhost/dav",
+            "https://sub.localhost/dav",
+            "https://cloud.example.com:99999/dav",
+            ""
+        ).forEach { bad ->
+            val failed = runCatching { WebDavSecurity.validateUrlSyntax(bad) }.isFailure
+            assertTrue("Expected URL $bad to be rejected", failed)
+        }
+    }
+
+    @Test
+    fun blocksForbiddenSsrfAddresses() {
+        assertTrue(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("127.0.0.1")))
+        assertTrue(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("::1")))
+        assertTrue(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("0.0.0.0")))
+        assertTrue(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("169.254.169.254")))
+        assertTrue(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("fe80::1")))
+        assertFalse(WebDavSecurity.isForbiddenAddress(InetAddress.getByName("93.184.216.34")))
+    }
+
+    @Test
+    fun parsesContentLengthAndEtagResponse() {
+        val body = "{\"ok\":true}"
+        val raw = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n" +
+            "ETag: \"abc-123\"\r\n" +
+            "Content-Length: ${body.length}\r\n\r\n$body"
+        val resp = NativeWebDavClient.parseHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.ISO_8859_1)),
+            headOnly = false
+        )
+        assertEquals(200, resp.status)
+        assertEquals("\"abc-123\"", resp.etag)
+        assertEquals(body, resp.body)
+    }
+
+    @Test
+    fun parsesChunkedResponse() {
+        val raw = "HTTP/1.1 200 OK\r\n" +
+            "Transfer-Encoding: chunked\r\n\r\n" +
+            "5\r\nhello\r\n" +
+            "6\r\n world\r\n" +
+            "0\r\n\r\n"
+        val resp = NativeWebDavClient.parseHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.UTF_8)),
+            headOnly = false
+        )
+        assertEquals(200, resp.status)
+        assertEquals("hello world", resp.body)
+    }
+
+    @Test
+    fun parsesHeadResponseWithoutReadingBody() {
+        val raw = "HTTP/1.1 200 OK\r\nContent-Length: 99999\r\nETag: \"h1\"\r\n\r\n"
+        val resp = NativeWebDavClient.parseHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.ISO_8859_1)),
+            headOnly = true
+        )
+        assertEquals(200, resp.status)
+        assertEquals("\"h1\"", resp.etag)
+        assertEquals("", resp.body)
+    }
+
+    @Test(expected = IOException::class)
+    fun rejectsOversizedResponse() {
+        val raw = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + "x".repeat(100)
+        NativeWebDavClient.parseHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.ISO_8859_1)),
+            headOnly = false,
+            maxBytes = 16
+        )
+    }
+
+    @Test
+    fun clampsTtsPlaybackRate() {
+        assertEquals(0.5f, NativeTtsManager.clampRate(0.1f), 0.001f)
+        assertEquals(1.25f, NativeTtsManager.clampRate(1.25f), 0.001f)
+        assertEquals(2.5f, NativeTtsManager.clampRate(4.0f), 0.001f)
+        assertEquals(1.0f, NativeTtsManager.clampRate(Float.NaN), 0.001f)
+    }
+}

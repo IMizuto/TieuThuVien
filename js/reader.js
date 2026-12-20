@@ -1983,8 +1983,12 @@ export function createReader({
       translationIndex,
       onProgress: (p) => setProgress(0.7 + p * 0.25)
     });
-    const info = triggerEpubDownload(bytes, active.meta.title, epubExportLayout);
-    onToast?.(`Đã xuất ${info.fileName} (${stats.translatedBlocks}/${stats.totalBlocks} đoạn đã dịch · ${stats.chapters} chương)`, 4200);
+    const info = await triggerEpubDownload(bytes, active.meta.title, epubExportLayout);
+    if (info.cancelled) {
+      onToast?.('Đã hủy lưu tệp EPUB');
+    } else {
+      onToast?.(`Đã xuất ${info.fileName} (${stats.translatedBlocks}/${stats.totalBlocks} đoạn đã dịch · ${stats.chapters} chương)`, 4200);
+    }
   });
   btnTts?.addEventListener('click', () => {
     setHudOpen(false);
@@ -2092,6 +2096,26 @@ export function createReader({
     toggleBookmark,
     applyAppearance,
     getActive: () => active,
+    handleBack: () => {
+      if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open') || glossary?.isOpen?.()) {
+        closeOverlays();
+        return true;
+      }
+      if (document.getElementById('u220-card')?.classList.contains('is-on')) {
+        bilingual?.hideAllPopups();
+        return true;
+      }
+      if (hudOpen) {
+        setHudOpen(false);
+        return true;
+      }
+      if (active) {
+        exitFullscreenChrome();
+        if (onBack) onBack();
+        return true;
+      }
+      return false;
+    },
     goBack: () => {
       exitFullscreenChrome();
       if (onBack) onBack();

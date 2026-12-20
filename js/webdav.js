@@ -9,6 +9,7 @@
  */
 
 import { buildBackupPayload, restoreFromBackupObject } from './backup.js';
+import { isAndroidApp, androidWebDavRequest } from './android-bridge.js';
 
 export const WEBDAV_CFG_KEY = 'ttv.webdavCfg';
 const E2EE_FORMAT = 'tieu-thu-vien-e2ee';
@@ -256,6 +257,11 @@ async function hasLocalWebDavProxy() {
 
 async function webdavRequest(cfg, { method, url, depth, contentType, body }) {
   const auth = makeAuthHeader(cfg);
+
+  if (isAndroidApp()) {
+    return androidWebDavRequest({ method, url, auth, depth, contentType, body });
+  }
+
   const useProxy = await hasLocalWebDavProxy();
 
   if (useProxy) {

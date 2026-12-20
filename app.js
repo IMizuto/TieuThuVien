@@ -38,6 +38,14 @@ import {
   syncWebDav,
   scheduleAutoWebDavSync
 } from './js/webdav.js';
+import {
+  isAndroidApp,
+  getAndroidVersion,
+  getAndroidUpdateState,
+  checkAndroidUpdate,
+  downloadAndInstallAndroidUpdate,
+  onAndroidUpdateStatus
+} from './js/android-bridge.js';
 
 const THEME_KEY = 'ttv.theme';
 const PREF_KEY = 'ttv.prefs';
@@ -366,7 +374,11 @@ function initPrefs() {
     const includeApiKeys = Boolean(includeKeysEl?.checked);
     const includeDictCache = Boolean(includeDictEl?.checked);
     const payload = await buildBackupPayload({ includeApiKeys, includeDictCache, onProgress: setProgress });
-    const { fileName, bytes } = triggerJsonDownload(payload);
+    const { fileName, bytes, cancelled } = await triggerJsonDownload(payload);
+    if (cancelled) {
+      showToast('Đã hủy lưu bản sao lưu');
+      return;
+    }
     const kb = Math.max(1, Math.round(bytes / 1024));
     showToast(`Đã xuất ${fileName} (${kb} KB)${includeApiKeys ? ' — CÓ kèm API key' : ''}`);
   });
@@ -782,6 +794,17 @@ async function checkHealth() {
   const hServer = document.getElementById('health-server');
   const hTts = document.getElementById('health-tts');
   const hOcr = document.getElementById('health-ocr');
+  if (isAndroidApp()) {
+    const ver = getAndroidVersion();
+    if (mode) mode.textContent = `Android v${ver?.versionName || '1.0.0'}`;
+    if (hServer) hServer.textContent = 'Ứng dụng Android (Offline-First · Lưu file SAF & WebDAV gốc)';
+    setChip('chip-server', 'Android', true);
+    if (hTts) hTts.textContent = 'Android TextToSpeech (giọng đọc offline trên máy)';
+    setChip('chip-tts', 'Android TTS', true);
+    if (hOcr) hOcr.textContent = 'Tesseract.js chạy cục bộ trên máy';
+    setChip('chip-ocr', 'Tesseract', true);
+    return;
+  }
   try {
     const res = await fetch('./api/health', { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -822,6 +845,7 @@ document.querySelectorAll('[data-tab-jump]').forEach((btn) => {
 window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
 
 initPrefs();
+initAndroidUpdaterUI();
 library.refresh().catch(() => {});
 checkHealth();
 setTimeout(() => {
@@ -833,7 +857,94 @@ setTimeout(() => {
   });
 }, 3000);
 
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+function initAndroidUpdaterUI() {
+  if (!isAndroidApp()) return;
+  const card = document.getElementById('android-update-card');
+  const verChip = document.getElementById('android-ver-chip');
+  const statusEl = document.getElementById('android-update-status');
+  const notesEl = document.getElementById('android-update-notes');
+  const barEl = document.getElementById('android-update-bar');
+  const fillEl = document.getElementById('android-update-fill');
+  const btnCheck = document.getElementById('btn-android-check-update');
+  const btnInstall = document.getElementById('btn-android-install-update');
+  if (!card) return;
+
+  card.hidden = false;
+  const ver = getAndroidVersion();
+  if (verChip && ver) verChip.textContent = `v${ver.versionName}`;
+
+  const renderState = (state) => {
+    if (!state) return;
+    if (verChip && state.currentVersionName) {
+      verChip.textContent = `v${state.currentVersionName}`;
+    }
+    const status = String(state.status || 'idle');
+    if (statusEl) {
+      statusEl.classList.toggle('is-error', status === 'error');
+      statusEl.textContent = state.message || (
+        status === 'available' ? `Có bản mới v${state.remoteVersionName}.` :
+        status === 'ready' ? `Bản v${state.remoteVersionName} đã sẵn sàng cài đặt.` :
+        'Sẵn sàng kiểm tra bản cập nhật.'
+      );
+    }
+    if (notesEl) {
+      const notes = String(state.notes || '').trim();
+      notesEl.hidden = !notes;
+      notesEl.textContent = notes;
+    }
+    const busy = status === 'checking' || status === 'downloading';
+    if (btnCheck) {
+      btnCheck.disabled = busy;
+      btnCheck.textContent = status === 'checking' ? 'Đang kiểm tra…' : 'Kiểm tra cập nhật';
+    }
+    if (barEl && fillEl) {
+      const showBar = status === 'downloading';
+      barEl.hidden = !showBar;
+      if (showBar) {
+        const pct = Number(state.progress);
+        fillEl.style.width = `${pct >= 0 ? Math.min(100, pct) : 35}%`;
+      }
+    }
+    if (btnInstall) {
+      const canInstall = status === 'available' || status === 'ready' || status === 'need_permission';
+      btnInstall.hidden = !canInstall;
+      btnInstall.disabled = busy;
+      btnInstall.textContent = (status === 'ready' || status === 'need_permission')
+        ? 'Cài đặt bản cập nhật'
+        : 'Tải & cài đặt ngay';
+    }
+  };
+
+  btnCheck?.addEventListener('click', () => {
+    checkAndroidUpdate();
+  });
+  btnInstall?.addEventListener('click', () => {
+    downloadAndInstallAndroidUpdate();
+  });
+
+  onAndroidUpdateStatus(renderState);
+  renderState(getAndroidUpdateState());
+}
+
+window.__ttvHandleBack = () => {
+  if (pasteModal && !pasteModal.hidden) {
+    pasteModal.hidden = true;
+    return true;
+  }
+  if (currentTab === 'reader') {
+    if (reader?.handleBack?.()) return true;
+    switchTab('library');
+    return true;
+  }
+  if (currentTab !== 'library') {
+    switchTab('library');
+    return true;
+  }
+  return false;
+};
+
+const isNativeAndroidWebView = isAndroidApp() || location.hostname === 'appassets.androidplatform.net';
+if (!isNativeAndroidWebView && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
   const hadController = Boolean(navigator.serviceWorker.controller);
   let swReloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {

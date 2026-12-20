@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v32';
+const CACHE_NAME = 'ttv-shell-v34';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
@@ -7,6 +7,7 @@ const SHELL_ASSETS = [
   './index.html',
   './app.js',
   './js/db.js',
+  './js/android-bridge.js',
   './js/covers.js',
   './js/glossary.js',
   './js/dict.js',

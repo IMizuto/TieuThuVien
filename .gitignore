@@ -10,3 +10,16 @@ tmp/
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Android APK & Signing (Zero-PII / Keystore Safety)
+*.jks
+*.keystore
+*.apk
+signing.properties
+local.properties
+dist/
+android-app/.gradle/
+android-app/.kotlin/
+android-app/build/
+android-app/app/build/
+android-app/app/src/main/assets/www/

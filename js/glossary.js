@@ -15,6 +15,7 @@ import {
   putGlossaryBatch,
   deleteGlossaryItem
 } from './db.js';
+import { saveTextFile } from './android-bridge.js';
 
 export const GLOBAL_BOOK_ID = '*';
 const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
@@ -281,16 +282,7 @@ export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID) {
 }
 
 function downloadText(content, fileName, mime) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.style.display = 'none';
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  saveTextFile(content, fileName, mime).catch(() => {});
 }
 
 /* ---- Sheet UI Controller (`#reader-glossary-sheet`) ---- */
