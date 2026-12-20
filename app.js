@@ -30,6 +30,14 @@ import {
   restoreFromBackupJson,
   initBackupDownloadButton
 } from './js/backup.js';
+import {
+  getWebDavConfig,
+  saveWebDavConfig,
+  clearWebDavConfig,
+  testWebDavConnection,
+  syncWebDav,
+  scheduleAutoWebDavSync
+} from './js/webdav.js';
 
 const THEME_KEY = 'ttv.theme';
 const PREF_KEY = 'ttv.prefs';
@@ -386,6 +394,147 @@ function initPrefs() {
     }
   });
 
+  // WebDAV Hybrid Sync + E2EE controls (Phase 3 · Step 4)
+  const wdUrl = document.getElementById('wd-url');
+  const wdUser = document.getElementById('wd-user');
+  const wdPass = document.getElementById('wd-pass');
+  const wdPath = document.getElementById('wd-path');
+  const wdE2ee = document.getElementById('wd-e2ee');
+  const wdE2eePassWrap = document.getElementById('wd-e2ee-pass-wrap');
+  const wdE2eePass = document.getElementById('wd-e2ee-pass');
+  const wdIncTr = document.getElementById('wd-inc-tr');
+  const wdIncOcr = document.getElementById('wd-inc-ocr');
+  const wdAuto = document.getElementById('wd-auto');
+  const wdStatus = document.getElementById('wd-status');
+  const btnWdTest = document.getElementById('btn-wd-test');
+  const btnWdPush = document.getElementById('btn-wd-push');
+  const btnWdPull = document.getElementById('btn-wd-pull');
+  const btnWdClear = document.getElementById('btn-wd-clear');
+
+  const renderWdStatus = (text) => {
+    if (wdStatus) wdStatus.textContent = text;
+  };
+  const syncWdFormFromCfg = () => {
+    const cfg = getWebDavConfig();
+    if (wdUrl) wdUrl.value = cfg.url || '';
+    if (wdUser) wdUser.value = cfg.username || '';
+    if (wdPass) wdPass.value = cfg.password || '';
+    if (wdPath) wdPath.value = cfg.remotePath || '/TieuThuVien/sync-v1.json';
+    if (wdE2ee) wdE2ee.checked = Boolean(cfg.e2eeEnabled);
+    if (wdE2eePassWrap) wdE2eePassWrap.hidden = !cfg.e2eeEnabled;
+    if (wdE2eePass) wdE2eePass.value = cfg.e2eePassphrase || '';
+    if (wdIncTr) wdIncTr.checked = cfg.includeTranslations !== false;
+    if (wdIncOcr) wdIncOcr.checked = cfg.includeOcr !== false;
+    if (wdAuto) wdAuto.checked = Boolean(cfg.autoSync);
+    if (cfg.lastSyncAt) {
+      const t = new Date(cfg.lastSyncAt).toLocaleString('vi-VN');
+      renderWdStatus(`Lần gần nhất: ${t}${cfg.lastSyncMsg ? ` — ${cfg.lastSyncMsg}` : ''}`);
+    } else {
+      renderWdStatus('Chưa đồng bộ lần nào.');
+    }
+  };
+  const persistWdForm = () => {
+    const cfg = saveWebDavConfig({
+      url: wdUrl?.value.trim() || '',
+      username: wdUser?.value.trim() || '',
+      password: wdPass?.value || '',
+      remotePath: wdPath?.value.trim() || '/TieuThuVien/sync-v1.json',
+      e2eeEnabled: Boolean(wdE2ee?.checked),
+      e2eePassphrase: wdE2eePass?.value || '',
+      includeTranslations: Boolean(wdIncTr?.checked),
+      includeOcr: Boolean(wdIncOcr?.checked),
+      autoSync: Boolean(wdAuto?.checked)
+    });
+    if (wdE2eePassWrap) wdE2eePassWrap.hidden = !cfg.e2eeEnabled;
+    return cfg;
+  };
+  const afterWdMergeRefresh = async (res) => {
+    await library.refresh().catch(() => {});
+    await refreshTranslateCacheUI();
+    let nextTheme = 'light';
+    try { nextTheme = localStorage.getItem(THEME_KEY) || 'light'; } catch (_) {}
+    applyTheme(nextTheme);
+    jellyTheme?.sync(nextTheme, true);
+    const kb = res.bytes ? ` · ${Math.max(1, Math.round(res.bytes / 1024))} KB` : '';
+    const extra = res.counts
+      ? ` (${res.counts.books || 0} sách, ${res.counts.glossary || 0} glossary, ${res.counts.translations || 0} dịch)`
+      : '';
+    renderWdStatus(`Đã ${res.direction === 'push' ? 'đẩy lên' : res.direction === 'pull' ? 'kéo xuống' : 'đồng bộ 2 chiều'}${res.encrypted ? ' [E2EE]' : ''}${kb}${extra}.`);
+  };
+
+  [wdUrl, wdUser, wdPass, wdPath, wdE2eePass].forEach((el) => {
+    el?.addEventListener('change', persistWdForm);
+    el?.addEventListener('blur', persistWdForm);
+  });
+  [wdE2ee, wdIncTr, wdIncOcr, wdAuto].forEach((el) => {
+    el?.addEventListener('change', persistWdForm);
+  });
+
+  btnWdTest?.addEventListener('click', async () => {
+    const cfg = persistWdForm();
+    renderWdStatus('Đang kiểm tra kết nối WebDAV…');
+    try {
+      const r = await testWebDavConnection(cfg);
+      const msg = `Kết nối thành công (HTTP ${r.status} · ${r.via === 'proxy' ? 'proxy cục bộ' : 'trực tiếp'})`;
+      renderWdStatus(msg);
+      showToast(msg);
+    } catch (err) {
+      const msg = `Lỗi kết nối: ${err?.message || err}`;
+      renderWdStatus(msg);
+      showToast(msg, 4200);
+    }
+  });
+
+  initBackupDownloadButton(document.getElementById('btn-wd-sync-wrap'), async (setProgress) => {
+    const cfg = persistWdForm();
+    renderWdStatus('Đang đồng bộ 2 chiều…');
+    try {
+      const res = await syncWebDav(cfg, { direction: 'merge', onProgress: setProgress });
+      await afterWdMergeRefresh(res);
+      showToast(`Đồng bộ WebDAV xong${res.encrypted ? ' (E2EE)' : ''}`);
+    } catch (err) {
+      const msg = `Lỗi đồng bộ: ${err?.message || err}`;
+      renderWdStatus(msg);
+      showToast(msg, 4500);
+      throw err;
+    }
+  });
+
+  btnWdPush?.addEventListener('click', async () => {
+    const cfg = persistWdForm();
+    renderWdStatus('Đang đẩy dữ liệu lên WebDAV…');
+    try {
+      const res = await syncWebDav(cfg, { direction: 'push' });
+      await afterWdMergeRefresh(res);
+      showToast('Đã đẩy bản đồng bộ lên WebDAV');
+    } catch (err) {
+      const msg = `Lỗi đẩy lên: ${err?.message || err}`;
+      renderWdStatus(msg);
+      showToast(msg, 4500);
+    }
+  });
+
+  btnWdPull?.addEventListener('click', async () => {
+    const cfg = persistWdForm();
+    renderWdStatus('Đang kéo dữ liệu từ WebDAV…');
+    try {
+      const res = await syncWebDav(cfg, { direction: 'pull' });
+      await afterWdMergeRefresh(res);
+      showToast('Đã kéo và gộp dữ liệu từ WebDAV');
+    } catch (err) {
+      const msg = `Lỗi kéo xuống: ${err?.message || err}`;
+      renderWdStatus(msg);
+      showToast(msg, 4500);
+    }
+  });
+
+  btnWdClear?.addEventListener('click', () => {
+    clearWebDavConfig();
+    syncWdFormFromCfg();
+    showToast('Đã xóa cấu hình WebDAV khỏi máy này');
+  });
+
+  syncWdFormFromCfg();
   syncByokUI();
   refreshTranslateCacheUI();
 }
@@ -426,7 +575,15 @@ reader = createReader({
       localStorage.setItem(PREF_KEY, JSON.stringify({ ...saved, fontSize: String(fs) }));
     } catch (_) {}
   },
-  onBack: () => switchTab('library'),
+  onBack: () => {
+    switchTab('library');
+    scheduleAutoWebDavSync({
+      onSynced: () => {
+        library.refresh().catch(() => {});
+        refreshTranslateCacheUI();
+      }
+    });
+  },
   onToast: showToast
 });
 
@@ -667,6 +824,14 @@ window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
 initPrefs();
 library.refresh().catch(() => {});
 checkHealth();
+setTimeout(() => {
+  scheduleAutoWebDavSync({
+    onSynced: () => {
+      library.refresh().catch(() => {});
+      refreshTranslateCacheUI();
+    }
+  });
+}, 3000);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   const hadController = Boolean(navigator.serviceWorker.controller);

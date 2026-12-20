@@ -775,9 +775,91 @@ body.is-reading .reader-ocr-banner {
   left: 50%;
   transform: translateX(-50%);
   width: min(520px, calc(100% - 28px));
+  max-height: calc(100dvh - 110px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 22;
   margin: 0;
   box-shadow: var(--shadow-card);
+}
+
+.ocr-batch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-hairline);
+}
+
+.ocr-batch-panel[hidden],
+.ocr-queue-status[hidden] {
+  display: none !important;
+}
+
+.ocr-batch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocr-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.ocr-range-input {
+  width: 56px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-well);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.ocr-queue-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+}
+
+.ocr-queue-msg {
+  font-size: 12px;
+  color: var(--ink);
+  flex: 1 1 160px;
+}
+
+.ocr-queue-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocr-lookahead-row {
+  display: flex;
+  align-items: center;
+}
+
+.ocr-lookahead-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
 }
 
 /* ---- CBZ / CBR Manga & Comic Mode (Phase 2 · Step 4) ---- */

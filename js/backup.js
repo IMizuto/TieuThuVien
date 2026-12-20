@@ -6,7 +6,7 @@
  *  - Includes Lucian UX/UI Prompt #004 progress download button controller (MIT License (c) 2026 Seokwoooo).
  */
 
-import { dumpBackupData, mergeBackupData } from './db.js';
+import { dumpBackupData, ensureBookFingerprints, smartMergeSyncData } from './db.js';
 import { TR_PREFS_KEY, LEGACY_PREF_KEY, API_KEYS_STORAGE } from './translate.js';
 
 const BACKUP_FORMAT = 'tieu-thu-vien-backup';
@@ -21,9 +21,19 @@ const SAFE_LS_KEYS = [
   'ttv.comicPrefs'
 ];
 
-export async function buildBackupPayload({ includeApiKeys = false, includeDictCache = false, onProgress } = {}) {
-  onProgress?.(0.2);
+export async function buildBackupPayload({
+  includeApiKeys = false,
+  includeDictCache = false,
+  includeTranslations = true,
+  includeOcr = true,
+  onProgress
+} = {}) {
+  onProgress?.(0.15);
+  await ensureBookFingerprints().catch(() => {});
+  onProgress?.(0.3);
   const dbData = await dumpBackupData({ includeDictCache });
+  if (!includeTranslations) dbData.translations = [];
+  if (!includeOcr) dbData.ocrCache = [];
   onProgress?.(0.6);
 
   const prefs = {};
@@ -72,13 +82,7 @@ export function triggerJsonDownload(payload) {
   return { fileName, bytes: blob.size };
 }
 
-export async function restoreFromBackupJson(rawText) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (_) {
-    throw new Error('Tệp JSON không hợp lệ hoặc bị hỏng');
-  }
+export async function restoreFromBackupObject(parsed, { allowApiKeys = true } = {}) {
   if (!parsed || parsed.format !== BACKUP_FORMAT || typeof parsed.data !== 'object') {
     throw new Error('Không đúng định dạng sao lưu của Tiểu Thư Viện');
   }
@@ -92,21 +96,31 @@ export async function restoreFromBackupJson(rawText) {
     }
   }
 
-  // Only restore API keys if explicitly bundled in the backup file
+  // Only restore API keys if explicitly allowed & bundled in the backup file
   let restoredKeys = false;
-  if (parsed.includesApiKeys && parsed.apiKeys && typeof parsed.apiKeys === 'object') {
+  if (allowApiKeys && parsed.includesApiKeys && parsed.apiKeys && typeof parsed.apiKeys === 'object') {
     try {
       localStorage.setItem(API_KEYS_STORAGE, JSON.stringify(parsed.apiKeys));
       restoredKeys = true;
     } catch (_) {}
   }
 
-  const counts = await mergeBackupData(parsed.data);
+  const counts = await smartMergeSyncData(parsed.data);
   return {
     counts,
     restoredKeys,
     exportedAt: parsed.exportedAt || ''
   };
+}
+
+export async function restoreFromBackupJson(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (_) {
+    throw new Error('Tệp JSON không hợp lệ hoặc bị hỏng');
+  }
+  return restoreFromBackupObject(parsed, { allowApiKeys: true });
 }
 
 /** Lucian #004 progress download button controller */

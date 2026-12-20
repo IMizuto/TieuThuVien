@@ -8,12 +8,27 @@
  *    #275 Scroll-following TOC & Bookmarks drawer, #058 Ambient hairline progress footer.
  */
 
-import { updateBook, listBookmarks, addBookmark, deleteBookmark } from './db.js';
+import { updateBook, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook } from './db.js';
+import { getTranslatePrefs } from './translate.js';
+import { initBackupDownloadButton } from './backup.js';
+import {
+  buildTranslationIndex,
+  buildBilingualEpub,
+  extractBlocksFromDocument,
+  splitPdfExportParagraphs,
+  triggerEpubDownload
+} from './epub-export.js';
 import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
 import { createGlossaryController } from './glossary.js';
 import { createTtsController } from './tts.js';
-import { getCachedOcr, runPageOcr } from './ocr.js';
+import {
+  getCachedOcr,
+  runPageOcr,
+  createOcrQueue,
+  getOcrLookaheadEnabled,
+  setOcrLookaheadEnabled
+} from './ocr.js';
 import { mountComicReader } from './comic.js';
 import { openDocxBlob } from './docx.js';
 
@@ -239,14 +254,27 @@ export function createReader({
   const drawerEl = document.getElementById('reader-drawer');
   const ocrMsgEl = document.getElementById('ocr-banner-msg');
   const ocrLangEl = document.getElementById('ocr-lang');
+  const btnOcrBatchToggle = document.getElementById('btn-ocr-batch-toggle');
   const btnOcrRun = document.getElementById('btn-ocr-run');
   const ocrProgBar = document.getElementById('ocr-progress-bar');
   const ocrProgFill = document.getElementById('ocr-progress-fill');
+  const ocrBatchPanel = document.getElementById('ocr-batch-panel');
+  const btnOcrPlus10 = document.getElementById('btn-ocr-plus10');
+  const btnOcrPlus20 = document.getElementById('btn-ocr-plus20');
+  const ocrRangeFrom = document.getElementById('ocr-range-from');
+  const ocrRangeTo = document.getElementById('ocr-range-to');
+  const btnOcrRangeRun = document.getElementById('btn-ocr-range-run');
+  const ocrQueueStatus = document.getElementById('ocr-queue-status');
+  const ocrQueueMsg = document.getElementById('ocr-queue-msg');
+  const btnOcrPause = document.getElementById('btn-ocr-pause');
+  const btnOcrCancel = document.getElementById('btn-ocr-cancel');
+  const ocrLookaheadChk = document.getElementById('ocr-lookahead-chk');
   const ocrResWrap = document.getElementById('ocr-result-wrap');
   const ocrResText = document.getElementById('ocr-result-text');
   const btnOcrToggle = document.getElementById('btn-ocr-toggle-text');
   const btnOcrTranslate = document.getElementById('btn-ocr-translate');
   const btnOcrTts = document.getElementById('btn-ocr-tts');
+  if (ocrLookaheadChk) ocrLookaheadChk.checked = getOcrLookaheadEnabled();
   const btnDrawerClose = document.getElementById('btn-drawer-close');
   const drawerTabs = Array.from(document.querySelectorAll('[data-drawer-tab]'));
 
@@ -754,6 +782,14 @@ export function createReader({
     if (active.docxData) {
       try { active.docxData.destroy(); } catch (_) {}
     }
+    if (active.ocrLookaheadTimer) {
+      clearTimeout(active.ocrLookaheadTimer);
+      active.ocrLookaheadTimer = null;
+    }
+    if (active.ocrQueue) {
+      try { active.ocrQueue.destroy(); } catch (_) {}
+      active.ocrQueue = null;
+    }
     if (active.ocrAbort) {
       try { active.ocrAbort.abort(); } catch (_) {}
     }
@@ -763,6 +799,9 @@ export function createReader({
     }
     if (ocrBannerEl) ocrBannerEl.hidden = true;
     if (ocrProgBar) ocrProgBar.hidden = true;
+    if (ocrBatchPanel) ocrBatchPanel.hidden = true;
+    if (ocrQueueStatus) ocrQueueStatus.hidden = true;
+    btnOcrBatchToggle?.setAttribute('aria-expanded', 'false');
     if (ocrResWrap) ocrResWrap.hidden = true;
     active = null;
   }
@@ -997,6 +1036,29 @@ export function createReader({
     stageEl.append(article);
     active.currentChapter = meta.title;
     active.currentSnippet = (blocks[0]?.text || '').slice(0, 90);
+    active.extractChaptersForExport = async (onProgress) => {
+      const hasHeadings = blocks.some((b) => b.tag === 'h1' || b.tag === 'h2');
+      if (!hasHeadings) {
+        onProgress?.(1);
+        return [{ title: meta.title, blocks }];
+      }
+      const chapters = [];
+      let current = null;
+      for (const blk of blocks) {
+        if ((blk.tag === 'h1' || blk.tag === 'h2') && (!current || current.blocks.length > 0)) {
+          current = { title: blk.text.slice(0, 120), blocks: [blk] };
+          chapters.push(current);
+        } else {
+          if (!current) {
+            current = { title: meta.title, blocks: [] };
+            chapters.push(current);
+          }
+          current.blocks.push(blk);
+        }
+      }
+      onProgress?.(1);
+      return chapters;
+    };
     updateFlowButtonUI('scrolled');
     active.currentDocCtx = { root: stageEl, isIframe: false };
     bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
@@ -1118,6 +1180,42 @@ export function createReader({
       lastLocation: meta.location || null,
       showTextStart: !meta.location
     });
+    active.extractChaptersForExport = async (onProgress) => {
+      const book = view.book;
+      const sections = Array.isArray(book?.sections) ? book.sections : [];
+      if (!sections.length) return [];
+      const titleBySec = new Map();
+      const walkToc = (items) => {
+        for (const it of Array.isArray(items) ? items : []) {
+          try {
+            const resolved = it?.href && book.resolveHref ? book.resolveHref(it.href) : null;
+            if (resolved && typeof resolved.index === 'number' && !titleBySec.has(resolved.index) && it.label) {
+              titleBySec.set(resolved.index, String(it.label).trim());
+            }
+          } catch (_) {}
+          if (it?.subitems?.length) walkToc(it.subitems);
+        }
+      };
+      walkToc(book?.toc);
+      const chapters = [];
+      for (let i = 0; i < sections.length; i++) {
+        const sec = sections[i];
+        if (!sec || typeof sec.createDocument !== 'function') continue;
+        try {
+          const doc = await sec.createDocument();
+          const blocks = extractBlocksFromDocument(doc);
+          if (blocks.length) {
+            const headingTitle = blocks.find((b) => b.tag.startsWith('h'))?.text || '';
+            chapters.push({
+              title: titleBySec.get(i) || headingTitle.slice(0, 100) || `Phần ${chapters.length + 1}`,
+              blocks
+            });
+          }
+        } catch (_) {}
+        onProgress?.((i + 1) / sections.length);
+      }
+      return chapters;
+    };
     emitBookmarkUI();
   }
 
@@ -1143,6 +1241,20 @@ export function createReader({
     }
 
     const total = docxData.chapters.length;
+    active.extractChaptersForExport = async (onProgress) => {
+      const parser = new DOMParser();
+      const chapters = [];
+      for (let i = 0; i < docxData.chapters.length; i++) {
+        const ch = docxData.chapters[i];
+        const doc = parser.parseFromString(`<!DOCTYPE html><html><body>${ch.html || ''}</body></html>`, 'text/html');
+        const blocks = extractBlocksFromDocument(doc);
+        if (blocks.length) {
+          chapters.push({ title: ch.title || `Phần ${i + 1}`, blocks });
+        }
+        onProgress?.((i + 1) / Math.max(1, docxData.chapters.length));
+      }
+      return chapters;
+    };
     const renderDocxChapter = (idx) => {
       if (!active || active.mode !== 'docx') return;
       const clamped = Math.max(0, Math.min(total - 1, Number(idx) || 0));
@@ -1263,16 +1375,134 @@ export function createReader({
 
     const ocrTexts = new Map();
     let ocrAbort = null;
+    if (ocrRangeFrom) ocrRangeFrom.max = String(pdfDoc.numPages);
+    if (ocrRangeTo) ocrRangeTo.max = String(pdfDoc.numPages);
+
+    async function getNativePageText(pageNum) {
+      let txt = pageCacheText.get(pageNum);
+      if (txt !== undefined) return txt;
+      txt = '';
+      try {
+        const pg = await pdfDoc.getPage(pageNum);
+        const tc = await pg.getTextContent();
+        txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
+        pageCacheText.set(pageNum, txt);
+      } catch (_) {}
+      return txt;
+    }
+
+    const ocrQueue = createOcrQueue({
+      bookId: meta.id,
+      pdfDoc,
+      numPages: pdfDoc.numPages,
+      hasNativeText: async (p) => (await getNativePageText(p)).length >= 25,
+      onPageDone: (pageNum, rec) => {
+        if (!active || active.mode !== 'pdf' || !rec?.text) return;
+        ocrTexts.set(pageNum, rec);
+        if (pageNum === active.pageNum) {
+          active.currentSnippet = rec.text.slice(0, 90);
+          syncOcrBannerUI(pageCacheText.get(pageNum) || '', rec);
+          tts?.onChapterChanged();
+        }
+      },
+      onStateChange: (st) => {
+        if (!active || active.mode !== 'pdf') return;
+        const qActive = st.status === 'running' || st.status === 'paused';
+        if (qActive) {
+          if (ocrBannerEl) ocrBannerEl.hidden = false;
+          if (ocrQueueStatus) ocrQueueStatus.hidden = false;
+          if (ocrProgBar) ocrProgBar.hidden = false;
+          const doneCount = st.completed + st.skipped + st.failed;
+          const overallPct = st.total > 0 ? Math.max(4, Math.min(100, Math.round(((doneCount + (st.status === 'running' ? st.pagePct / 100 : 0)) / st.total) * 100))) : 0;
+          if (ocrProgFill) ocrProgFill.style.width = `${overallPct}%`;
+          if (btnOcrPause) btnOcrPause.textContent = st.status === 'paused' ? 'Tiếp tục' : 'Tạm dừng';
+          if (ocrQueueMsg) {
+            ocrQueueMsg.textContent = st.status === 'paused'
+              ? `Đã tạm dừng (${doneCount}/${st.total} · xong ${st.completed}, bỏ qua ${st.skipped})`
+              : `${st.mode === 'lookahead' ? 'Đón đầu · ' : ''}Trang ${st.currentPage} (${doneCount}/${st.total} · bỏ qua ${st.skipped})`;
+          }
+          return;
+        }
+        if (ocrQueueStatus) ocrQueueStatus.hidden = true;
+        if (st.status === 'done' && st.mode === 'batch') {
+          onToast?.(`OCR xong: ${st.completed} trang mới, bỏ qua ${st.skipped} trang đã có${st.failed ? `, lỗi ${st.failed}` : ''}`);
+        }
+        syncOcrBannerUI(pageCacheText.get(active.pageNum) || '', ocrTexts.get(active.pageNum) || null);
+      }
+    });
+    active.ocrQueue = ocrQueue;
+
+    active.ocrQueueActions = {
+      syncDefaultRange() {
+        const cur = active?.pageNum || 1;
+        if (ocrRangeFrom) {
+          ocrRangeFrom.max = String(pdfDoc.numPages);
+          ocrRangeFrom.value = String(cur);
+        }
+        if (ocrRangeTo) {
+          ocrRangeTo.max = String(pdfDoc.numPages);
+          ocrRangeTo.value = String(Math.min(pdfDoc.numPages, cur + 9));
+        }
+      },
+      runPlus(count) {
+        if (!active || active.mode !== 'pdf') return;
+        const cur = active.pageNum || 1;
+        const end = Math.min(pdfDoc.numPages, cur + count - 1);
+        if (ocrRangeFrom) ocrRangeFrom.value = String(cur);
+        if (ocrRangeTo) ocrRangeTo.value = String(end);
+        ocrQueue.startRange({
+          start: cur,
+          end,
+          lang: ocrLangEl?.value || 'vie+eng',
+          force: false,
+          mode: 'batch'
+        });
+      },
+      runRange() {
+        if (!active || active.mode !== 'pdf') return;
+        const start = Number(ocrRangeFrom?.value) || active.pageNum || 1;
+        const end = Number(ocrRangeTo?.value) || start;
+        ocrQueue.startRange({
+          start,
+          end,
+          lang: ocrLangEl?.value || 'vie+eng',
+          force: false,
+          mode: 'batch'
+        });
+      },
+      togglePause() {
+        const st = ocrQueue.getState();
+        if (st.status === 'running') ocrQueue.pause();
+        else if (st.status === 'paused') ocrQueue.resume();
+      },
+      cancel() {
+        ocrQueue.cancel();
+        onToast?.('Đã hủy hàng đợi OCR');
+      },
+      onLookaheadToggle(enabled) {
+        setOcrLookaheadEnabled(enabled);
+        if (enabled && active?.mode === 'pdf') {
+          const curTxt = pageCacheText.get(active.pageNum) || '';
+          if (curTxt.length < 25) {
+            ocrQueue.enqueueLookahead(active.pageNum, { count: 2, lang: ocrLangEl?.value || 'vie+eng' });
+          }
+        }
+      }
+    };
 
     function syncOcrBannerUI(extracted, ocrRec = null) {
       if (!ocrBannerEl) return;
       const isScan = extracted.length < 25;
-      if (!isScan && !ocrRec) {
+      const qState = ocrQueue.getState();
+      const qActive = qState.status === 'running' || qState.status === 'paused';
+      if (!isScan && !ocrRec && !qActive) {
         ocrBannerEl.hidden = true;
         return;
       }
       ocrBannerEl.hidden = false;
-      if (ocrProgBar) ocrProgBar.hidden = true;
+      if (!qActive && ocrProgBar) ocrProgBar.hidden = true;
+      if (ocrRangeFrom) ocrRangeFrom.max = String(pdfDoc.numPages);
+      if (ocrRangeTo) ocrRangeTo.max = String(pdfDoc.numPages);
       if (ocrRec && ocrRec.text) {
         if (ocrMsgEl) ocrMsgEl.textContent = `Đã OCR trang ${active.pageNum} (${ocrRec.engine || 'cache'} · ${ocrRec.lang || 'auto'})`;
         if (btnOcrRun) { btnOcrRun.disabled = false; btnOcrRun.textContent = 'OCR lại'; }
@@ -1289,16 +1519,7 @@ export function createReader({
     async function updateCurrentPageMeta(target) {
       active.pageNum = target;
       active.currentChapter = `Trang ${target} / ${pdfDoc.numPages}`;
-      let extracted = pageCacheText.get(target);
-      if (extracted === undefined) {
-        extracted = '';
-        try {
-          const pg = await pdfDoc.getPage(target);
-          const tc = await pg.getTextContent();
-          extracted = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
-          pageCacheText.set(target, extracted);
-        } catch (_) {}
-      }
+      const extracted = await getNativePageText(target);
       let ocrRec = ocrTexts.get(target) || null;
       if (extracted.length < 25 && !ocrRec) {
         ocrRec = await getCachedOcr(meta.id, target, ocrLangEl?.value || 'vie+eng').catch(() => null);
@@ -1307,6 +1528,13 @@ export function createReader({
       const effectiveText = (extracted.length >= 25 ? extracted : (ocrRec?.text || extracted));
       active.currentSnippet = effectiveText.slice(0, 90) || active.currentChapter;
       syncOcrBannerUI(extracted, ocrRec);
+      if (getOcrLookaheadEnabled() && extracted.length < 25) {
+        clearTimeout(active.ocrLookaheadTimer);
+        active.ocrLookaheadTimer = setTimeout(() => {
+          if (!active || active.mode !== 'pdf' || !getOcrLookaheadEnabled()) return;
+          ocrQueue.enqueueLookahead(target, { count: 2, lang: ocrLangEl?.value || 'vie+eng' });
+        }, 600);
+      }
       const frac = pdfDoc.numPages > 1 ? (target - 1) / (pdfDoc.numPages - 1) : 1;
       scheduleSave(target, frac);
       emitBookmarkUI();
@@ -1314,6 +1542,14 @@ export function createReader({
 
     active.runCurrentPageOcr = async () => {
       if (!active || active.mode !== 'pdf') return;
+      const qst = ocrQueue.getState();
+      if (qst.status === 'running' && qst.mode === 'batch') {
+        onToast?.('Hàng đợi OCR nhiều trang đang chạy — hãy tạm dừng trước khi quét lẻ');
+        return;
+      }
+      if (qst.status === 'running' && qst.mode === 'lookahead') {
+        ocrQueue.cancel();
+      }
       const target = active.pageNum || 1;
       const lang = ocrLangEl?.value || 'vie+eng';
       ocrAbort?.abort();
@@ -1444,16 +1680,7 @@ export function createReader({
     active.renderPdfPage = renderPdfPage;
     active.getPdfCurrentText = async () => {
       const target = active?.pageNum || 1;
-      let txt = pageCacheText.get(target);
-      if (txt === undefined) {
-        txt = '';
-        try {
-          const pg = await pdfDoc.getPage(target);
-          const tc = await pg.getTextContent();
-          txt = tc.items.map((it) => it.str || '').join(' ').replace(/\s+/g, ' ').trim();
-          pageCacheText.set(target, txt);
-        } catch (_) {}
-      }
+      const txt = await getNativePageText(target);
       if (txt.length >= 25) return txt;
       const ocrHit = ocrTexts.get(target) || await getCachedOcr(meta.id, target, ocrLangEl?.value || 'vie+eng').catch(() => null);
       if (ocrHit?.text) {
@@ -1461,6 +1688,41 @@ export function createReader({
         return ocrHit.text;
       }
       return txt;
+    };
+    active.extractChaptersForExport = async (onProgress) => {
+      const groupSize = pdfDoc.numPages <= 40 ? 1 : 10;
+      const chapters = [];
+      let current = null;
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        let txt = await getNativePageText(p);
+        if (txt.length < 25) {
+          const ocrHit = ocrTexts.get(p) || await getCachedOcr(meta.id, p, ocrLangEl?.value || 'vie+eng').catch(() => null);
+          if (ocrHit?.text) {
+            ocrTexts.set(p, ocrHit);
+            txt = ocrHit.text;
+          }
+        }
+        const paras = splitPdfExportParagraphs(txt);
+        if (paras.length) {
+          if (groupSize === 1) {
+            chapters.push({
+              title: `Trang ${p}`,
+              blocks: paras.map((t) => ({ tag: 'p', text: t }))
+            });
+          } else {
+            const groupStart = Math.floor((p - 1) / groupSize) * groupSize + 1;
+            const groupEnd = Math.min(pdfDoc.numPages, groupStart + groupSize - 1);
+            if (!current || current.groupStart !== groupStart) {
+              current = { groupStart, title: `Trang ${groupStart}–${groupEnd}`, blocks: [] };
+              chapters.push(current);
+            }
+            current.blocks.push({ tag: 'h2', text: `Trang ${p}` });
+            for (const t of paras) current.blocks.push({ tag: 'p', text: t });
+          }
+        }
+        onProgress?.(p / Math.max(1, pdfDoc.numPages));
+      }
+      return chapters;
     };
     active.toggleFlow = () => {
       const next = flow === 'scrolled' ? 'paginated' : 'scrolled';
@@ -1679,13 +1941,73 @@ export function createReader({
   btnTranslate?.addEventListener('click', () => {
     openTrSheet();
   });
+
+  // Bilingual EPUB 3 export controls (Phase 3 · Step 3)
+  let epubExportLayout = 'interleave';
+  const epubLayoutBtns = Array.from(document.querySelectorAll('[data-epub-layout]'));
+  epubLayoutBtns.forEach((btn) => btn.addEventListener('click', () => {
+    epubExportLayout = btn.dataset.epubLayout === 'translated-only' ? 'translated-only' : 'interleave';
+    epubLayoutBtns.forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+  }));
+  initBackupDownloadButton(document.getElementById('btn-export-epub-wrap'), async (setProgress) => {
+    if (!active) {
+      onToast?.('Hãy mở một cuốn sách trước khi xuất EPUB');
+      throw new Error('no-active-book');
+    }
+    if (active.mode === 'comic' || typeof active.extractChaptersForExport !== 'function') {
+      onToast?.('Truyện tranh ảnh (CBZ/CBR) không hỗ trợ xuất EPUB văn bản song ngữ');
+      throw new Error('unsupported-format');
+    }
+    setProgress(0.08);
+    const prefs = getTranslatePrefs();
+    const records = await getTranslationsByBook(active.meta.id).catch(() => []);
+    const translationIndex = buildTranslationIndex(records, { preferredTargetLang: prefs.targetLang });
+    setProgress(0.15);
+    const chapters = await active.extractChaptersForExport((p) => setProgress(0.15 + p * 0.55));
+    if (!chapters.length) {
+      onToast?.('Không trích xuất được văn bản từ sách này (nếu là PDF scan hãy chạy OCR trước)');
+      throw new Error('empty-content');
+    }
+    const { bytes, stats } = await buildBilingualEpub({
+      title: active.meta.title,
+      author: active.meta.author || '',
+      language: 'vi',
+      targetLang: prefs.targetLang || 'vi',
+      layout: epubExportLayout,
+      coverDataUrl: active.meta.coverDataUrl || '',
+      chapters,
+      translationIndex,
+      onProgress: (p) => setProgress(0.7 + p * 0.25)
+    });
+    const info = triggerEpubDownload(bytes, active.meta.title, epubExportLayout);
+    onToast?.(`Đã xuất ${info.fileName} (${stats.translatedBlocks}/${stats.totalBlocks} đoạn đã dịch · ${stats.chapters} chương)`, 4200);
+  });
   btnTts?.addEventListener('click', () => {
     setHudOpen(false);
     tts?.openAndStart({ autoPlay: true });
   });
 
-  // OCR Banner controls (Step 5)
+  // OCR Banner controls (Step 5 & Phase 3 Step 2 multi-page queue)
   btnOcrRun?.addEventListener('click', () => active?.runCurrentPageOcr?.());
+  btnOcrBatchToggle?.addEventListener('click', () => {
+    if (!ocrBatchPanel) return;
+    const willOpen = ocrBatchPanel.hidden;
+    ocrBatchPanel.hidden = !willOpen;
+    btnOcrBatchToggle.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) active?.ocrQueueActions?.syncDefaultRange();
+  });
+  btnOcrPlus10?.addEventListener('click', () => active?.ocrQueueActions?.runPlus(10));
+  btnOcrPlus20?.addEventListener('click', () => active?.ocrQueueActions?.runPlus(20));
+  btnOcrRangeRun?.addEventListener('click', () => active?.ocrQueueActions?.runRange());
+  btnOcrPause?.addEventListener('click', () => active?.ocrQueueActions?.togglePause());
+  btnOcrCancel?.addEventListener('click', () => active?.ocrQueueActions?.cancel());
+  ocrLookaheadChk?.addEventListener('change', () => {
+    active?.ocrQueueActions?.onLookaheadToggle(Boolean(ocrLookaheadChk.checked));
+  });
   btnOcrToggle?.addEventListener('click', () => {
     if (!ocrResText || !btnOcrToggle) return;
     const hide = !ocrResText.hidden;

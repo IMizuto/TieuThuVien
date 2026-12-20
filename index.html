@@ -228,11 +228,36 @@
                   <option value="eng">English</option>
                   <option value="vie">Tiếng Việt</option>
                 </select>
+                <button type="button" class="btn-mini" id="btn-ocr-batch-toggle" aria-expanded="false" aria-controls="ocr-batch-panel">Nhiều trang</button>
                 <button type="button" class="btn-mini btn-mini--active" id="btn-ocr-run">Nhận diện chữ</button>
               </div>
             </div>
             <div class="ocr-progress-bar" id="ocr-progress-bar" hidden>
               <i id="ocr-progress-fill" style="width:0%"></i>
+            </div>
+            <div class="ocr-batch-panel" id="ocr-batch-panel" hidden>
+              <div class="ocr-batch-row">
+                <button type="button" class="btn-mini" id="btn-ocr-plus10">+10 trang</button>
+                <button type="button" class="btn-mini" id="btn-ocr-plus20">+20 trang</button>
+                <div class="ocr-range-group" role="group" aria-label="Dải trang OCR">
+                  Từ <input type="number" id="ocr-range-from" class="ocr-range-input" min="1" value="1" inputmode="numeric" aria-label="Trang bắt đầu OCR" />
+                  đến <input type="number" id="ocr-range-to" class="ocr-range-input" min="1" value="10" inputmode="numeric" aria-label="Trang kết thúc OCR" />
+                </div>
+                <button type="button" class="btn-mini btn-mini--active" id="btn-ocr-range-run">Quét dải</button>
+              </div>
+              <div class="ocr-queue-status" id="ocr-queue-status" hidden>
+                <span class="ocr-queue-msg" id="ocr-queue-msg" aria-live="polite"></span>
+                <div class="ocr-queue-btns">
+                  <button type="button" class="btn-mini" id="btn-ocr-pause">Tạm dừng</button>
+                  <button type="button" class="btn-mini" id="btn-ocr-cancel">Hủy</button>
+                </div>
+              </div>
+              <div class="ocr-lookahead-row">
+                <label class="ocr-lookahead-toggle">
+                  <input type="checkbox" id="ocr-lookahead-chk" />
+                  Tự quét đón đầu 2 trang kế tiếp (tắt mặc định)
+                </label>
+              </div>
             </div>
             <div class="ocr-result-wrap" id="ocr-result-wrap" hidden>
               <p class="ocr-result-text" id="ocr-result-text"></p>
@@ -394,6 +419,33 @@
               </div>
             </div>
             <div class="tr-pdf-result" id="tr-pdf-result" hidden></div>
+            <div class="u336-group tr-export-box">
+              <span class="u336-group-label">Xuất EPUB song ngữ (từ cache đã dịch)</span>
+              <div class="u336-pills" role="group" aria-label="Bố cục EPUB xuất ra">
+                <button type="button" class="u336-pill is-on" data-epub-layout="interleave" aria-pressed="true">Xen kẽ</button>
+                <button type="button" class="u336-pill" data-epub-layout="translated-only" aria-pressed="false">Chỉ bản dịch</button>
+              </div>
+              <div class="tr-export-actions">
+                <div class="ux u004" id="btn-export-epub-wrap" data-state="idle">
+                  <button type="button" class="u004-btn" id="btn-export-epub" aria-label="Xuất EPUB song ngữ">
+                    <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
+                    <span class="u004-idle">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
+                      <span>Xuất EPUB song ngữ</span>
+                    </span>
+                    <span class="u004-run" aria-hidden="true">
+                      <span>Đang đóng gói…</span>
+                      <b class="u004-pct">0%</b>
+                    </span>
+                    <span class="u004-ok" aria-hidden="true">
+                      <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                      <span>Đã xuất EPUB</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+              <small class="tr-export-hint" id="epub-export-hint">Đoạn chưa dịch giữ nguyên bản gốc; tương thích mọi máy đọc sách.</small>
+            </div>
             <p class="tr-privacy-note">Chỉ gửi đoạn văn khi bạn bấm Dịch. Bản dịch được lưu cache cục bộ trong IndexedDB máy bạn.</p>
           </aside>
 
@@ -743,6 +795,78 @@
               <button type="button" class="btn-mini" id="btn-import-backup">Nhập JSON khôi phục</button>
               <input type="file" id="backup-file-input" accept=".json,application/json" hidden />
             </div>
+          </li>
+
+          <li class="settings-row settings-row--stack" id="webdav-settings-card">
+            <div>
+              <strong>Đồng bộ WebDAV (BYO-Server · Zero-PII)</strong>
+              <small>Chỉ đồng bộ dữ liệu nhẹ (tiến độ đọc, dấu trang, tô sáng, glossary, cài đặt &amp; tùy chọn cache dịch/OCR). <strong>Không</strong> đẩy tệp sách nặng, API key BYOK hay mật khẩu WebDAV.</small>
+            </div>
+            <div class="webdav-grid">
+              <label class="field-group">
+                <span class="field-label">URL gốc WebDAV</span>
+                <input type="url" class="field-input field-input--compact" id="wd-url" placeholder="https://cloud.example.com/remote.php/dav/files/ban/" autocomplete="off" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">Tài khoản</span>
+                <input type="text" class="field-input field-input--compact" id="wd-user" placeholder="Tên đăng nhập / email WebDAV" autocomplete="username" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">Mật khẩu ứng dụng (App Password)</span>
+                <input type="password" class="field-input field-input--compact" id="wd-pass" placeholder="Chỉ lưu cục bộ trong trình duyệt" autocomplete="current-password" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">Đường dẫn tệp đồng bộ</span>
+                <input type="text" class="field-input field-input--compact" id="wd-path" value="/TieuThuVien/sync-v1.json" placeholder="/TieuThuVien/sync-v1.json" autocomplete="off" />
+              </label>
+            </div>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="wd-e2ee" />
+              <span>Mã hóa đầu-cuối E2EE (PBKDF2 + AES-256-GCM trước khi tải lên)</span>
+            </label>
+            <div class="wd-e2ee-pass-wrap" id="wd-e2ee-pass-wrap" hidden>
+              <label class="field-group">
+                <span class="field-label">Mật khẩu mã hóa E2EE</span>
+                <input type="password" class="field-input field-input--compact" id="wd-e2ee-pass" placeholder="Tối thiểu 4 ký tự (nhớ kỹ để giải mã ở máy khác)" autocomplete="new-password" />
+              </label>
+            </div>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="wd-inc-tr" checked />
+              <span>Kèm cache bản dịch</span>
+            </label>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="wd-inc-ocr" checked />
+              <span>Kèm cache OCR (PDF scan)</span>
+            </label>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="wd-auto" />
+              <span>Tự đồng bộ nhẹ khi mở ứng dụng hoặc rời trang đọc (tắt mặc định)</span>
+            </label>
+            <div class="webdav-actions">
+              <div class="ux u004" id="btn-wd-sync-wrap" data-state="idle">
+                <button type="button" class="u004-btn" id="btn-wd-sync" aria-label="Đồng bộ WebDAV ngay">
+                  <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
+                  <span class="u004-idle">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 9m0-5v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15m0 5v-5h5"/></svg>
+                    <span>Đồng bộ ngay</span>
+                  </span>
+                  <span class="u004-run" aria-hidden="true">
+                    <span>Đang đồng bộ…</span>
+                    <b class="u004-pct">0%</b>
+                  </span>
+                  <span class="u004-ok" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                    <span>Đã đồng bộ</span>
+                  </span>
+                </button>
+              </div>
+              <button type="button" class="btn-mini" id="btn-wd-test">Kiểm tra</button>
+              <button type="button" class="btn-mini" id="btn-wd-push">Đẩy lên</button>
+              <button type="button" class="btn-mini" id="btn-wd-pull">Kéo xuống</button>
+              <button type="button" class="btn-mini" id="btn-wd-clear">Xóa cấu hình</button>
+            </div>
+            <p class="webdav-status" id="wd-status" aria-live="polite">Chưa đồng bộ lần nào.</p>
+            <p class="webdav-privacy">Minh bạch dữ liệu (Luật 91/2025/QH15 — Điều 20 khoản 6 điểm c): Bạn tự chọn máy chủ WebDAV riêng. Proxy cục bộ trên <code>server.py</code> chỉ chuyển tiếp để vượt CORS, hoàn toàn stateless và không ghi log URL/mật khẩu/nội dung.</p>
           </li>
 
           <li class="settings-row">

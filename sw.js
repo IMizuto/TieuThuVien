@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v27';
+const CACHE_NAME = 'ttv-shell-v32';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
@@ -16,7 +16,9 @@ const SHELL_ASSETS = [
   './js/bilingual.js',
   './js/tts.js',
   './js/ocr.js',
+  './js/epub-export.js',
   './js/backup.js',
+  './js/webdav.js',
   './js/ui-buttons.js',
   './js/library.js',
   './js/reader.js',

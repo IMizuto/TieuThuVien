@@ -5,6 +5,117 @@
 
 const DB_NAME = 'ttv-db';
 const DB_VERSION = 2;
+const FP_CHUNK_BYTES = 65536;
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]);
+
+function sha256Bytes(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes, 0);
+  padded[len] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, h0, false); odv.setUint32(4, h1, false);
+  odv.setUint32(8, h2, false); odv.setUint32(12, h3, false);
+  odv.setUint32(16, h4, false); odv.setUint32(20, h5, false);
+  odv.setUint32(24, h6, false); odv.setUint32(28, h7, false);
+  return out;
+}
+
+function bytesToHex(bytes) {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export function sha256HexPure(bytes) {
+  return bytesToHex(sha256Bytes(bytes));
+}
+
+export async function sha256Hex(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle && typeof subtle.digest === 'function') {
+    try {
+      const digest = await subtle.digest('SHA-256', arr);
+      return bytesToHex(new Uint8Array(digest));
+    } catch (_) {}
+  }
+  return sha256HexPure(arr);
+}
+
+/**
+ * Compute lightweight deterministic book fingerprint (`fp1:<size>:<32hex>`).
+ * Reads at most 64 KB from head + 64 KB from tail to stay RAM 8 GB safe.
+ */
+export async function computeBookFingerprint(blob) {
+  if (!blob || typeof blob.size !== 'number') return '';
+  const size = Number(blob.size) || 0;
+  const headLen = Math.min(size, FP_CHUNK_BYTES);
+  const headBuf = headLen > 0 ? new Uint8Array(await blob.slice(0, headLen).arrayBuffer()) : new Uint8Array(0);
+  const tailStart = Math.max(FP_CHUNK_BYTES, size - FP_CHUNK_BYTES);
+  const tailBuf = size > FP_CHUNK_BYTES
+    ? new Uint8Array(await blob.slice(tailStart, size).arrayBuffer())
+    : new Uint8Array(0);
+  const prefix = new TextEncoder().encode(`fp1|${size}|`);
+  const combined = new Uint8Array(prefix.length + headBuf.length + tailBuf.length);
+  combined.set(prefix, 0);
+  combined.set(headBuf, prefix.length);
+  combined.set(tailBuf, prefix.length + headBuf.length);
+  const hex = await sha256Hex(combined);
+  return `fp1:${size}:${hex.slice(0, 32)}`;
+}
 
 let dbPromise = null;
 
@@ -87,13 +198,17 @@ export function uid(prefix = 'b') {
 /** Save a new book metadata record + binary Blob atomically. */
 export async function saveBook(meta, blob) {
   const db = await openDB();
+  const record = {
+    updatedAt: meta.updatedAt || meta.lastOpenedAt || meta.addedAt || Date.now(),
+    ...meta
+  };
   const tx = db.transaction(['books', 'files'], 'readwrite');
-  tx.objectStore('books').put(meta);
+  tx.objectStore('books').put(record);
   if (blob) {
-    tx.objectStore('files').put({ id: meta.id, blob, type: blob.type || meta.mime || '' });
+    tx.objectStore('files').put({ id: record.id, blob, type: blob.type || record.mime || '' });
   }
   await txDone(tx);
-  return meta;
+  return record;
 }
 
 /** Return metadata list sorted by lastOpenedAt (desc), then addedAt (desc). No Blobs loaded. */
@@ -123,10 +238,31 @@ export async function updateBook(id, patch) {
   const store = tx.objectStore('books');
   const existing = await reqToPromise(store.get(id));
   if (!existing) return null;
-  const updated = { ...existing, ...patch };
+  const updated = { ...existing, ...patch, updatedAt: patch.updatedAt ?? Date.now() };
   store.put(updated);
   await txDone(tx);
   return updated;
+}
+
+/** Backfill missing `fingerprint` sequentially (1 Blob slice at a time) without bumping `updatedAt`. */
+export async function ensureBookFingerprints() {
+  const books = await listBooks();
+  const missing = books.filter((b) => b && b.id && !b.fingerprint);
+  let filled = 0;
+  for (const book of missing) {
+    try {
+      const blob = await getBookFile(book.id);
+      if (!blob) continue;
+      const fp = await computeBookFingerprint(blob);
+      if (!fp) continue;
+      await updateBook(book.id, {
+        fingerprint: fp,
+        updatedAt: book.updatedAt || book.lastOpenedAt || book.addedAt || Date.now()
+      });
+      filled++;
+    } catch (_) {}
+  }
+  return filled;
 }
 
 /** Delete book metadata, raw Blob, bookmarks, cached translations, OCR cache, and book-scoped glossary (returns backup snapshot for Undo). */
@@ -476,14 +612,288 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
   return out;
 }
 
-export async function mergeBackupData({
-  books = [],
-  bookmarks = [],
-  translations = [],
-  ocrCache = [],
-  glossary = [],
-  dictCache = []
-} = {}) {
+function looseBookKey(b) {
+  if (!b || !(Number(b.size) > 0) || !b.format || !b.fileName) return '';
+  return `${String(b.format).toLowerCase()}|${Number(b.size)}|${String(b.fileName).trim().toLowerCase()}`;
+}
+
+function remapPrefixedKey(key, prefix, oldBookId, newBookId) {
+  const k = String(key || '');
+  if (!oldBookId || !newBookId || oldBookId === newBookId) return k;
+  const needle = `${prefix}|${oldBookId}|`;
+  if (k.startsWith(needle)) {
+    return `${prefix}|${newBookId}|${k.slice(needle.length)}`;
+  }
+  return k;
+}
+
+function bmSig(bm) {
+  const body = String(bm?.text || bm?.snippet || '').trim().slice(0, 120);
+  return `${bm?.bookId || ''}|${bm?.kind || 'bm'}|${String(bm?.location ?? '')}|${body}`;
+}
+
+function glSig(g) {
+  const src = String(g?.src || '').trim();
+  const norm = g?.caseSensitive ? src : src.toLowerCase();
+  return `${g?.bookId || '*'}|${norm}`;
+}
+
+/**
+ * Pure smart-merge planner for cross-device sync & backup restore.
+ * Matches books across devices by `id`, `fingerprint`, or fallback `looseBookKey`
+ * (only when either side lacks a fingerprint). Prefers newer timestamps.
+ */
+export function planSmartMerge(localState = {}, incomingState = {}) {
+  const localBooks = Array.isArray(localState.books) ? localState.books : [];
+  const localBookmarks = Array.isArray(localState.bookmarks) ? localState.bookmarks : [];
+  const localTranslations = Array.isArray(localState.translations) ? localState.translations : [];
+  const localOcr = Array.isArray(localState.ocrCache) ? localState.ocrCache : [];
+  const localGlossary = Array.isArray(localState.glossary) ? localState.glossary : [];
+  const localDict = Array.isArray(localState.dictCache) ? localState.dictCache : [];
+
+  const byId = new Map();
+  const byFp = new Map();
+  const byLoose = new Map();
+  const indexBook = (b) => {
+    if (!b || !b.id) return;
+    byId.set(b.id, b);
+    if (b.fingerprint) byFp.set(b.fingerprint, b);
+    const lk = looseBookKey(b);
+    if (lk) byLoose.set(lk, b);
+  };
+  localBooks.forEach(indexBook);
+
+  const idMap = new Map();
+  const booksToPutMap = new Map();
+  let booksAdded = 0;
+  let booksMerged = 0;
+  let booksMatchedByFingerprint = 0;
+
+  for (const inc of Array.isArray(incomingState.books) ? incomingState.books : []) {
+    if (!inc || !inc.id) continue;
+    let loc = byId.get(inc.id) || null;
+    let matchedViaFp = false;
+    if (!loc && inc.fingerprint && byFp.has(inc.fingerprint)) {
+      loc = byFp.get(inc.fingerprint);
+      matchedViaFp = loc.id !== inc.id;
+    }
+    if (!loc) {
+      const lk = looseBookKey(inc);
+      const looseHit = lk ? byLoose.get(lk) : null;
+      if (looseHit && (!inc.fingerprint || !looseHit.fingerprint)) {
+        loc = looseHit;
+      }
+    }
+
+    if (loc) {
+      idMap.set(inc.id, loc.id);
+      if (matchedViaFp) booksMatchedByFingerprint++;
+      const locTs = Number(loc.updatedAt || loc.lastOpenedAt || loc.addedAt || 0);
+      const incTs = Number(inc.updatedAt || inc.lastOpenedAt || inc.addedAt || 0);
+      const incWins = incTs > locTs || (incTs === locTs && (Number(inc.progress) || 0) > (Number(loc.progress) || 0));
+      const now = Date.now();
+      const merged = {
+        ...loc,
+        ...(incWins ? inc : {}),
+        id: loc.id,
+        addedAt: Math.min(loc.addedAt || inc.addedAt || now, inc.addedAt || loc.addedAt || now),
+        fingerprint: loc.fingerprint || inc.fingerprint || '',
+        coverDataUrl: loc.coverDataUrl || inc.coverDataUrl || '',
+        author: loc.author || inc.author || '',
+        title: incWins ? (inc.title || loc.title) : (loc.title || inc.title),
+        progress: incWins ? (inc.progress ?? loc.progress) : (loc.progress ?? inc.progress),
+        location: incWins ? (inc.location ?? loc.location) : (loc.location ?? inc.location),
+        lastOpenedAt: incWins ? (inc.lastOpenedAt ?? loc.lastOpenedAt) : (loc.lastOpenedAt ?? inc.lastOpenedAt),
+        updatedAt: incWins ? (inc.updatedAt || inc.lastOpenedAt || inc.addedAt || locTs) : (loc.updatedAt || loc.lastOpenedAt || loc.addedAt || incTs)
+      };
+      indexBook(merged);
+      booksToPutMap.set(merged.id, merged);
+      booksMerged++;
+    } else {
+      idMap.set(inc.id, inc.id);
+      const added = {
+        ...inc,
+        updatedAt: inc.updatedAt || inc.lastOpenedAt || inc.addedAt || Date.now()
+      };
+      indexBook(added);
+      booksToPutMap.set(added.id, added);
+      booksAdded++;
+    }
+  }
+
+  const remapBookId = (bid) => (bid && idMap.has(bid) ? idMap.get(bid) : bid);
+
+  // Bookmarks & highlights
+  const bmById = new Map();
+  const bmBySig = new Map();
+  const finalBookmarksById = new Map();
+  const indexBookmark = (bm) => {
+    if (!bm || !bm.id) return;
+    bmById.set(bm.id, bm);
+    bmBySig.set(bmSig(bm), bm);
+    finalBookmarksById.set(bm.id, bm);
+  };
+  localBookmarks.forEach(indexBookmark);
+
+  const bookmarksToPutMap = new Map();
+  const touchedBookmarkBooks = new Set();
+  for (const inc of Array.isArray(incomingState.bookmarks) ? incomingState.bookmarks : []) {
+    if (!inc || !inc.id || !inc.bookId) continue;
+    const targetBookId = remapBookId(inc.bookId);
+    const candidate = { ...inc, bookId: targetBookId };
+    const loc = bmById.get(candidate.id) || bmBySig.get(bmSig(candidate)) || null;
+    if (loc) {
+      if ((Number(candidate.createdAt) || 0) > (Number(loc.createdAt) || 0)) {
+        const updated = { ...loc, ...candidate, id: loc.id, bookId: targetBookId };
+        indexBookmark(updated);
+        bookmarksToPutMap.set(updated.id, updated);
+        touchedBookmarkBooks.add(targetBookId);
+      }
+    } else {
+      indexBookmark(candidate);
+      bookmarksToPutMap.set(candidate.id, candidate);
+      touchedBookmarkBooks.add(targetBookId);
+    }
+  }
+
+  // Recalculate bookmarkCount for affected books without bumping updatedAt
+  if (touchedBookmarkBooks.size > 0) {
+    const counts = new Map();
+    for (const bm of finalBookmarksById.values()) {
+      if (bm.kind === 'highlight') continue;
+      if (!touchedBookmarkBooks.has(bm.bookId)) continue;
+      counts.set(bm.bookId, (counts.get(bm.bookId) || 0) + 1);
+    }
+    for (const bookId of touchedBookmarkBooks) {
+      const book = byId.get(bookId);
+      if (!book) continue;
+      const nextCount = counts.get(bookId) || 0;
+      if ((book.bookmarkCount || 0) !== nextCount) {
+        const updatedBook = { ...book, bookmarkCount: nextCount };
+        byId.set(bookId, updatedBook);
+        booksToPutMap.set(bookId, updatedBook);
+      }
+    }
+  }
+
+  // Translations cache
+  const trByKey = new Map();
+  localTranslations.forEach((tr) => { if (tr && tr.key) trByKey.set(tr.key, tr); });
+  const translationsToPutMap = new Map();
+  for (const inc of Array.isArray(incomingState.translations) ? incomingState.translations : []) {
+    if (!inc || !inc.key) continue;
+    const newBookId = inc.bookId ? remapBookId(inc.bookId) : inc.bookId;
+    const newKey = remapPrefixedKey(inc.key, 'tr1', inc.bookId, newBookId);
+    const loc = trByKey.get(newKey);
+    if (!loc || (Number(inc.createdAt) || 0) > (Number(loc.createdAt) || 0)) {
+      const rec = { ...inc, key: newKey, bookId: newBookId };
+      trByKey.set(newKey, rec);
+      translationsToPutMap.set(newKey, rec);
+    }
+  }
+
+  // OCR cache
+  const ocrByKey = new Map();
+  localOcr.forEach((o) => { if (o && o.key) ocrByKey.set(o.key, o); });
+  const ocrToPutMap = new Map();
+  for (const inc of Array.isArray(incomingState.ocrCache) ? incomingState.ocrCache : []) {
+    if (!inc || !inc.key) continue;
+    const newBookId = inc.bookId ? remapBookId(inc.bookId) : inc.bookId;
+    const newKey = remapPrefixedKey(inc.key, 'ocr1', inc.bookId, newBookId);
+    const loc = ocrByKey.get(newKey);
+    if (!loc || (Number(inc.createdAt) || 0) > (Number(loc.createdAt) || 0)) {
+      const rec = { ...inc, key: newKey, bookId: newBookId };
+      ocrByKey.set(newKey, rec);
+      ocrToPutMap.set(newKey, rec);
+    }
+  }
+
+  // Glossary (two-tier)
+  const glById = new Map();
+  const glBySig = new Map();
+  const indexGl = (g) => {
+    if (!g || !g.id || !g.src || !g.dst) return;
+    glById.set(g.id, g);
+    glBySig.set(glSig(g), g);
+  };
+  localGlossary.forEach(indexGl);
+  const glossaryToPutMap = new Map();
+  for (const inc of Array.isArray(incomingState.glossary) ? incomingState.glossary : []) {
+    const src = String(inc?.src || '').trim();
+    const dst = String(inc?.dst || '').trim();
+    if (!src || !dst) continue;
+    const newBookId = (inc.bookId && inc.bookId !== '*') ? remapBookId(inc.bookId) : '*';
+    const candidate = {
+      ...inc,
+      id: inc.id || uid('gl'),
+      bookId: newBookId,
+      src,
+      dst,
+      note: String(inc.note || '').trim(),
+      caseSensitive: Boolean(inc.caseSensitive)
+    };
+    const loc = glBySig.get(glSig(candidate)) || glById.get(candidate.id) || null;
+    if (loc) {
+      const locTs = Number(loc.updatedAt || loc.createdAt || 0);
+      const incTs = Number(candidate.updatedAt || candidate.createdAt || 0);
+      if (incTs > locTs) {
+        const updated = { ...loc, ...candidate, id: loc.id, bookId: newBookId };
+        indexGl(updated);
+        glossaryToPutMap.set(updated.id, updated);
+      }
+    } else {
+      indexGl(candidate);
+      glossaryToPutMap.set(candidate.id, candidate);
+    }
+  }
+
+  // Dictionary cache
+  const dcByKey = new Map();
+  localDict.forEach((d) => { if (d && d.key) dcByKey.set(d.key, d); });
+  const dictToPutMap = new Map();
+  for (const inc of Array.isArray(incomingState.dictCache) ? incomingState.dictCache : []) {
+    if (!inc || !inc.key) continue;
+    const loc = dcByKey.get(inc.key);
+    if (!loc || (Number(inc.updatedAt) || 0) > (Number(loc.updatedAt) || 0)) {
+      dcByKey.set(inc.key, inc);
+      dictToPutMap.set(inc.key, inc);
+    }
+  }
+
+  const booksToPut = Array.from(booksToPutMap.values());
+  const bookmarksToPut = Array.from(bookmarksToPutMap.values());
+  const translationsToPut = Array.from(translationsToPutMap.values());
+  const ocrToPut = Array.from(ocrToPutMap.values());
+  const glossaryToPut = Array.from(glossaryToPutMap.values());
+  const dictToPut = Array.from(dictToPutMap.values());
+
+  return {
+    booksToPut,
+    bookmarksToPut,
+    translationsToPut,
+    ocrToPut,
+    glossaryToPut,
+    dictToPut,
+    idMap,
+    stats: {
+      books: booksToPut.length,
+      booksAdded,
+      booksMerged,
+      booksMatchedByFingerprint,
+      bookmarks: bookmarksToPut.length,
+      translations: translationsToPut.length,
+      ocrCache: ocrToPut.length,
+      glossary: glossaryToPut.length,
+      dictCache: dictToPut.length
+    }
+  };
+}
+
+export async function smartMergeSyncData(incomingData = {}) {
+  await ensureBookFingerprints().catch(() => {});
+  const localState = await dumpBackupData({ includeDictCache: true });
+  const plan = planSmartMerge(localState, incomingData);
+
   const db = await openDB();
   const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache'], 'readwrite');
   const bStore = tx.objectStore('books');
@@ -493,37 +903,17 @@ export async function mergeBackupData({
   const glStore = tx.objectStore('glossary');
   const dcStore = tx.objectStore('dictCache');
 
-  let bCount = 0;
-  for (const b of books) {
-    if (b && b.id) { bStore.put(b); bCount++; }
-  }
-  let bmCount = 0;
-  for (const bm of bookmarks) {
-    if (bm && bm.id) { bmStore.put(bm); bmCount++; }
-  }
-  let trCount = 0;
-  for (const tr of translations) {
-    if (tr && tr.key) { trStore.put(tr); trCount++; }
-  }
-  let oCount = 0;
-  for (const o of ocrCache) {
-    if (o && o.key) { oStore.put(o); oCount++; }
-  }
-  let glCount = 0;
-  for (const g of glossary) {
-    if (g && g.id && g.src && g.dst) { glStore.put(g); glCount++; }
-  }
-  let dcCount = 0;
-  for (const d of dictCache) {
-    if (d && d.key) { dcStore.put(d); dcCount++; }
-  }
+  plan.booksToPut.forEach((b) => bStore.put(b));
+  plan.bookmarksToPut.forEach((bm) => bmStore.put(bm));
+  plan.translationsToPut.forEach((tr) => trStore.put(tr));
+  plan.ocrToPut.forEach((o) => oStore.put(o));
+  plan.glossaryToPut.forEach((g) => glStore.put(g));
+  plan.dictToPut.forEach((d) => dcStore.put(d));
   await txDone(tx);
-  return {
-    books: bCount,
-    bookmarks: bmCount,
-    translations: trCount,
-    ocrCache: oCount,
-    glossary: glCount,
-    dictCache: dcCount
-  };
+
+  return plan.stats;
+}
+
+export async function mergeBackupData(data = {}) {
+  return smartMergeSyncData(data);
 }

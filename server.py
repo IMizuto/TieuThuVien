@@ -11,14 +11,18 @@ import asyncio
 import atexit
 import base64
 import hashlib
+import http.client
 import importlib.util
 import io
+import ipaddress
 import json
 import mimetypes
 import os
 import platform
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -49,6 +53,10 @@ CBR_TTL_SECONDS = 15 * 60
 CBR_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".avif", ".jxl"}
 CBR_SESSION_RE = re.compile(r"^[a-f0-9]{32}$")
 MAX_CACHE_ITEMS = 20
+MAX_WEBDAV_BODY = 16 * 1024 * 1024
+WEBDAV_ALLOWED_METHODS = {"PROPFIND", "MKCOL", "GET", "PUT", "HEAD", "OPTIONS"}
+WEBDAV_TIMEOUT_SEC = 20
+WEBDAV_ALLOW_LOOPBACK = os.environ.get("TTV_WEBDAV_ALLOW_LOOPBACK", "0") == "1"
 
 CURATED_VOICES = [
     {"id": "vi-VN-HoaiMyNeural", "lang": "vi", "label": "Hoài My (Nữ · Việt)", "gender": "Female"},
@@ -211,6 +219,53 @@ def _run_rapidocr_image(image_b64: str) -> tuple[str, list[str]]:
     return "\n".join(lines).strip(), lines
 
 
+def _validate_webdav_target(url_str: str) -> tuple[str, str, int, str]:
+    """Validate WebDAV target URL against SSRF (blocks link-local/metadata and loopback by default)."""
+    parsed = urlparse(str(url_str or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("URL WebDAV phải bắt đầu bằng https:// hoặc http://")
+    if parsed.username or parsed.password:
+        raise ValueError("Không nhúng tài khoản/mật khẩu trực tiếp trong URL WebDAV")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("Thiếu tên miền/IP máy chủ WebDAV")
+    lower_host = host.lower().rstrip(".")
+    if (lower_host == "localhost" or lower_host.endswith(".localhost")) and not WEBDAV_ALLOW_LOOPBACK:
+        raise PermissionError("Chặn truy cập loopback localhost (chống SSRF)")
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("Cổng máy chủ WebDAV không hợp lệ") from exc
+    if port < 1 or port > 65535:
+        raise ValueError("Cổng máy chủ WebDAV không hợp lệ")
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Không phân giải được tên miền máy chủ WebDAV") from exc
+    if not infos:
+        raise ValueError("Không tìm thấy địa chỉ IP cho máy chủ WebDAV")
+
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+            raise PermissionError("Chặn địa chỉ IP nội bộ không an toàn (metadata/link-local)")
+        if ip.is_loopback and not WEBDAV_ALLOW_LOOPBACK:
+            raise PermissionError("Chặn địa chỉ loopback 127.0.0.1/::1 (chống SSRF)")
+
+    path = parsed.path or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return scheme, host, port, path
+
+
 def has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -342,6 +397,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 "edge_tts": has_module("edge_tts"),
                 "rapidocr": has_module("rapidocr_onnxruntime") or has_module("rapidocr"),
                 "cbr_tool": cbr_kind,
+                "webdav_proxy": True,
             })
             return
         if clean_path == "/api/tts/voices":
@@ -507,8 +563,109 @@ class TTVHandler(SimpleHTTPRequestHandler):
             "lines": lines,
         })
 
+    def _handle_webdav_proxy_post(self) -> None:
+        """Stateless zero-log WebDAV proxy on 127.0.0.1 (bypasses browser CORS, blocks SSRF)."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_WEBDAV_BODY:
+            self._send_json(400, {"ok": False, "error": "Kích thước yêu cầu WebDAV không hợp lệ"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON yêu cầu không hợp lệ"})
+            return
+        if not isinstance(req, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+
+        method = str(req.get("method") or "").strip().upper()
+        if method not in WEBDAV_ALLOWED_METHODS:
+            self._send_json(400, {"ok": False, "error": "Phương thức WebDAV không được phép"})
+            return
+
+        try:
+            scheme, host, port, path = _validate_webdav_target(req.get("url") or "")
+        except PermissionError as exc:
+            self._send_json(403, {"ok": False, "error": str(exc)})
+            return
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        headers = {
+            "User-Agent": "TieuThuVien/3.0",
+            "Accept": "*/*",
+            "Connection": "close",
+        }
+        auth = req.get("auth")
+        if isinstance(auth, str) and auth.strip():
+            # Strictly forbid header injection
+            if "\r" in auth or "\n" in auth:
+                self._send_json(400, {"ok": False, "error": "Header xác thực không hợp lệ"})
+                return
+            headers["Authorization"] = auth.strip()
+
+        depth = req.get("depth")
+        if depth is not None and str(depth) in ("0", "1"):
+            headers["Depth"] = str(depth)
+
+        ct = req.get("contentType")
+        if isinstance(ct, str) and ct.strip() and "\r" not in ct and "\n" not in ct:
+            headers["Content-Type"] = ct.strip()
+
+        body_raw = req.get("body")
+        body_bytes = b""
+        if method == "PUT" and body_raw is not None:
+            if not isinstance(body_raw, str):
+                self._send_json(400, {"ok": False, "error": "Nội dung PUT phải là chuỗi văn bản"})
+                return
+            body_bytes = body_raw.encode("utf-8")
+            if len(body_bytes) > MAX_WEBDAV_BODY:
+                self._send_json(413, {"ok": False, "error": "Tệp đồng bộ vượt quá 16 MB"})
+                return
+            headers["Content-Length"] = str(len(body_bytes))
+
+        conn = None
+        try:
+            if scheme == "https":
+                ctx = ssl.create_default_context()
+                conn = http.client.HTTPSConnection(host, port, timeout=WEBDAV_TIMEOUT_SEC, context=ctx)
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=WEBDAV_TIMEOUT_SEC)
+            conn.request(method, path, body=body_bytes if method == "PUT" else None, headers=headers)
+            resp = conn.getresponse()
+            raw_resp = resp.read(MAX_WEBDAV_BODY + 1)
+            if len(raw_resp) > MAX_WEBDAV_BODY:
+                self._send_json(502, {"ok": False, "error": "Phản hồi từ máy chủ WebDAV vượt quá 16 MB"})
+                return
+            resp_text = "" if method == "HEAD" else raw_resp.decode("utf-8", errors="replace")
+            self._send_json(200, {
+                "ok": True,
+                "status": resp.status,
+                "etag": resp.getheader("ETag") or "",
+                "contentType": resp.getheader("Content-Type") or "",
+                "body": resp_text,
+            })
+        except (ssl.SSLError,):
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi kết nối máy chủ WebDAV"})
+        except (OSError, TimeoutError, http.client.HTTPException):
+            # Intentionally avoid echoing target URL or credentials into error message
+            self._send_json(502, {"ok": False, "error": "Không kết nối được tới máy chủ WebDAV"})
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     def do_POST(self) -> None:
         clean_path = self.path.split("?", 1)[0]
+        if clean_path == "/api/webdav/proxy":
+            self._handle_webdav_proxy_post()
+            return
         if clean_path == "/api/ocr":
             self._handle_ocr_post()
             return
@@ -578,6 +735,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
         })
 
     def log_message(self, format: str, *args) -> None:
+        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV proxy calls, URLs, or auth metadata
+        if str(self.path or "").startswith("/api/webdav/"):
+            return
         sys.stdout.write(f"[TTV] {self.address_string()} - {format % args}\n")
 
 

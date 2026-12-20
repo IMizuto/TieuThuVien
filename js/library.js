@@ -3,7 +3,16 @@
  * safe hold-to-delete (#003) with Undo, and quick text/note creation.
  */
 
-import { uid, saveBook, listBooks, getBookFile, deleteBook, restoreBook } from './db.js';
+import {
+  uid,
+  saveBook,
+  listBooks,
+  getBookFile,
+  deleteBook,
+  restoreBook,
+  computeBookFingerprint,
+  ensureBookFingerprints
+} from './db.js';
 import { bindHoldToDelete } from './ui-buttons.js';
 
 const SUPPORTED_EXT = new Set([
@@ -64,11 +73,21 @@ export function createLibrary({
   onToastUndo
 }) {
   let cachedBooks = [];
+  let backfillRunning = false;
 
   async function refresh() {
     cachedBooks = await listBooks();
     render();
     if (onBooksChange) onBooksChange(cachedBooks);
+    if (!backfillRunning && cachedBooks.some((b) => b && !b.fingerprint)) {
+      backfillRunning = true;
+      ensureBookFingerprints()
+        .then(async (filled) => {
+          if (filled > 0) cachedBooks = await listBooks();
+        })
+        .catch(() => {})
+        .finally(() => { backfillRunning = false; });
+    }
     return cachedBooks;
   }
 
@@ -147,6 +166,32 @@ export function createLibrary({
       if (onToast) onToast(`Chưa hỗ trợ định dạng .${fmt}`);
       return null;
     }
+    const fingerprint = await computeBookFingerprint(file).catch(() => '');
+    if (fingerprint) {
+      const existingList = await listBooks();
+      const matched = existingList.find((b) => b && b.fingerprint === fingerprint);
+      if (matched) {
+        const existingBlob = await getBookFile(matched.id).catch(() => null);
+        if (existingBlob) {
+          if (onToast) onToast(`Cuốn "${matched.title}" đã có sẵn trong thư viện`);
+          await refresh();
+          return matched;
+        }
+        const attached = {
+          ...matched,
+          fileName: file.name,
+          mime: file.type || matched.mime || '',
+          size: file.size,
+          fingerprint,
+          updatedAt: matched.updatedAt || matched.lastOpenedAt || Date.now()
+        };
+        await saveBook(attached, file);
+        await refresh();
+        if (onToast) onToast(`Đã ghép tệp vào tiến độ đã đồng bộ của "${matched.title}"`);
+        return attached;
+      }
+    }
+    const now = Date.now();
     const meta = {
       id: uid('book'),
       title: cleanTitle(file.name),
@@ -155,8 +200,10 @@ export function createLibrary({
       format: fmt,
       mime: file.type || '',
       size: file.size,
-      addedAt: Date.now(),
-      lastOpenedAt: Date.now(),
+      fingerprint,
+      addedAt: now,
+      lastOpenedAt: now,
+      updatedAt: now,
       progress: 0,
       location: null,
       bookmarkCount: 0
@@ -171,6 +218,8 @@ export function createLibrary({
     if (!clean) return null;
     const safeTitle = (title || '').trim() || 'Ghi chú đọc nhanh';
     const blob = new Blob([clean], { type: 'text/plain;charset=utf-8' });
+    const fingerprint = await computeBookFingerprint(blob).catch(() => '');
+    const now = Date.now();
     const meta = {
       id: uid('book'),
       title: safeTitle,
@@ -179,8 +228,10 @@ export function createLibrary({
       format: 'txt',
       mime: 'text/plain;charset=utf-8',
       size: blob.size,
-      addedAt: Date.now(),
-      lastOpenedAt: Date.now(),
+      fingerprint,
+      addedAt: now,
+      lastOpenedAt: now,
+      updatedAt: now,
       progress: 0,
       location: 0,
       bookmarkCount: 0
@@ -195,7 +246,7 @@ export function createLibrary({
     if (!meta) return;
     const blob = await getBookFile(id);
     if (!blob) {
-      if (onToast) onToast('Không tìm thấy dữ liệu tệp trong IndexedDB');
+      if (onToast) onToast('Chưa có tệp sách trên máy này — hãy dùng "Thêm sách" để nạp lại tệp gốc (tiến độ đã đồng bộ sẽ tự ghép)');
       return;
     }
     if (onOpenBook) onOpenBook(meta, blob);

@@ -11,9 +11,37 @@ import { getOcrPage, putOcrPage, countOcrPages, clearAllOcr } from './db.js';
 
 const TESS_CDN_ESM = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js';
 const MAX_OCR_WIDTH = 1600;
+export const OCR_LOOKAHEAD_KEY = 'ttv.ocrLookahead';
 
 let serverHasRapidOcr = null;
 let tessModulePromise = null;
+
+export function getOcrLookaheadEnabled() {
+  try {
+    return localStorage.getItem(OCR_LOOKAHEAD_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+export function setOcrLookaheadEnabled(enabled) {
+  try {
+    localStorage.setItem(OCR_LOOKAHEAD_KEY, enabled ? '1' : '0');
+  } catch (_) {}
+}
+
+export function buildPageRange({ start, end, numPages, maxPages = 200 } = {}) {
+  const total = Math.max(0, Math.floor(Number(numPages) || 0));
+  if (total === 0) return [];
+  const a = Math.max(1, Math.min(total, Math.floor(Number(start) || 1)));
+  const b = Math.max(1, Math.min(total, Math.floor(Number(end) || a)));
+  const from = Math.min(a, b);
+  const cap = Math.max(1, Math.floor(Number(maxPages) || 200));
+  const to = Math.min(Math.max(a, b), from + cap - 1);
+  const pages = [];
+  for (let p = from; p <= to; p++) pages.push(p);
+  return pages;
+}
 
 export function makeOcrKey(bookId, pageNum, lang = 'vie+eng') {
   return `ocr1|${bookId}|p${pageNum}|${lang}`;
@@ -90,7 +118,53 @@ async function loadTesseract() {
   return tessModulePromise;
 }
 
-async function runTesseractCanvas(canvas, lang, onProgress) {
+function createSharedTessSession() {
+  const session = {
+    worker: null,
+    lang: '',
+    onProgress: null,
+    async getWorker(lang) {
+      if (session.worker && session.lang === lang) return session.worker;
+      if (session.worker) {
+        await session.worker.terminate().catch(() => {});
+        session.worker = null;
+        session.lang = '';
+      }
+      session.onProgress?.(5, 'Đang tải engine OCR…');
+      const Tesseract = await loadTesseract();
+      session.worker = await Tesseract.createWorker(lang, 1, {
+        logger: (msg) => {
+          if (!msg || !session.onProgress) return;
+          const pct = typeof msg.progress === 'number' ? Math.round(msg.progress * 100) : 0;
+          if (msg.status === 'recognizing text') {
+            session.onProgress(Math.max(15, pct), `Đang nhận diện chữ (${pct}%)…`);
+          } else if (msg.status) {
+            session.onProgress(Math.max(5, Math.min(20, pct)), 'Đang nạp dữ liệu ngôn ngữ OCR…');
+          }
+        }
+      });
+      session.lang = lang;
+      return session.worker;
+    },
+    async terminate() {
+      const w = session.worker;
+      session.worker = null;
+      session.lang = '';
+      session.onProgress = null;
+      if (w) await w.terminate().catch(() => {});
+    }
+  };
+  return session;
+}
+
+async function runTesseractCanvas(canvas, lang, onProgress, sharedSession = null) {
+  if (sharedSession) {
+    sharedSession.onProgress = onProgress;
+    const worker = await sharedSession.getWorker(lang);
+    const res = await worker.recognize(canvas);
+    return String(res?.data?.text || '').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
+  }
+
   onProgress?.(5, 'Đang tải engine OCR…');
   const Tesseract = await loadTesseract();
   const worker = await Tesseract.createWorker(lang, 1, {
@@ -109,7 +183,7 @@ async function runTesseractCanvas(canvas, lang, onProgress) {
     const text = String(res?.data?.text || '').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
     return text;
   } finally {
-    // Always terminate WASM worker after each page run to free memory on 8 GB RAM machines
+    // Always terminate WASM worker after each standalone page run to free memory on 8 GB RAM machines
     await worker.terminate().catch(() => {});
   }
 }
@@ -125,7 +199,8 @@ export async function runPageOcr({
   lang = 'vie+eng',
   force = false,
   onProgress,
-  signal
+  signal,
+  sharedSession = null
 }) {
   if (!bookId || !pageNum || !pdfDoc) {
     throw new Error('Thiếu thông tin trang PDF để OCR');
@@ -162,7 +237,7 @@ export async function runPageOcr({
 
     if (!text) {
       if (signal?.aborted) throw new DOMException('Đã hủy OCR', 'AbortError');
-      text = await runTesseractCanvas(canvas, lang, onProgress);
+      text = await runTesseractCanvas(canvas, lang, onProgress, sharedSession);
       engine = 'tesseract.js';
     }
 
@@ -182,6 +257,283 @@ export async function runPageOcr({
   } finally {
     releaseCanvas(canvas);
   }
+}
+
+/**
+ * Sequential multi-page OCR queue reusing a single Tesseract WASM worker per run
+ * (or calling RapidOCR sequentially), releasing RAM immediately on pause/cancel/done.
+ */
+export function createOcrQueue({
+  bookId,
+  pdfDoc,
+  numPages = 0,
+  hasNativeText = async () => false,
+  getCachedFn = getCachedOcr,
+  ocrPageFn = runPageOcr,
+  createSessionFn = createSharedTessSession,
+  onPageDone,
+  onStateChange
+} = {}) {
+  let status = 'idle';
+  let mode = 'batch';
+  let pending = [];
+  let lang = 'vie+eng';
+  let force = false;
+  let currentPage = 0;
+  let activeInFlightPage = 0;
+  let completed = 0;
+  let skipped = 0;
+  let failed = 0;
+  let total = 0;
+  let pagePct = 0;
+  let message = '';
+  let engine = '';
+  let abortCtrl = null;
+  let session = null;
+  let destroyed = false;
+  let runToken = 0;
+
+  function getState() {
+    return {
+      status,
+      mode,
+      pendingCount: pending.length,
+      pending: [...pending],
+      lang,
+      force,
+      currentPage,
+      completed,
+      skipped,
+      failed,
+      total,
+      pagePct,
+      message,
+      engine
+    };
+  }
+
+  function emit() {
+    if (destroyed) return;
+    onStateChange?.(getState());
+  }
+
+  async function releaseSession() {
+    const s = session;
+    session = null;
+    if (s && typeof s.terminate === 'function') {
+      await s.terminate().catch(() => {});
+    }
+  }
+
+  async function runLoop(token) {
+    try {
+      while (token === runToken && !destroyed && status === 'running' && pending.length > 0) {
+        const pageNum = pending.shift();
+        activeInFlightPage = pageNum;
+        currentPage = pageNum;
+        pagePct = 2;
+        message = `Đang kiểm tra trang ${pageNum}…`;
+        emit();
+
+        if (!force) {
+          let native = false;
+          try {
+            native = Boolean(await hasNativeText(pageNum));
+          } catch (_) {}
+          if (token !== runToken || destroyed || status !== 'running') return;
+          if (native) {
+            activeInFlightPage = 0;
+            skipped++;
+            pagePct = 100;
+            message = `Bỏ qua trang ${pageNum} (đã có chữ gốc)`;
+            emit();
+            continue;
+          }
+
+          let cached = null;
+          try {
+            cached = await getCachedFn(bookId, pageNum, lang);
+          } catch (_) {}
+          if (token !== runToken || destroyed || status !== 'running') return;
+          if (cached && cached.text) {
+            activeInFlightPage = 0;
+            skipped++;
+            pagePct = 100;
+            engine = cached.engine || engine;
+            message = `Bỏ qua trang ${pageNum} (đã cache)`;
+            await onPageDone?.(pageNum, { ...cached, fromCache: true });
+            emit();
+            continue;
+          }
+        }
+
+        abortCtrl = new AbortController();
+        if (!session) session = createSessionFn();
+        try {
+          const rec = await ocrPageFn({
+            bookId,
+            pageNum,
+            pdfDoc,
+            lang,
+            force,
+            signal: abortCtrl.signal,
+            sharedSession: session,
+            onProgress: (pct, msg) => {
+              if (token !== runToken || destroyed || status !== 'running') return;
+              pagePct = Math.max(0, Math.min(100, Number(pct) || 0));
+              if (msg) message = `Trang ${pageNum}: ${msg}`;
+              emit();
+            }
+          });
+          if (token !== runToken || destroyed || status !== 'running') return;
+          activeInFlightPage = 0;
+          completed++;
+          pagePct = 100;
+          if (rec?.engine) engine = rec.engine;
+          message = rec?.text
+            ? `Đã OCR trang ${pageNum} (${rec.engine || 'ocr'})`
+            : `Không thấy chữ ở trang ${pageNum}`;
+          if (rec?.text) {
+            await onPageDone?.(pageNum, rec);
+          }
+          emit();
+        } catch (err) {
+          if (token !== runToken || destroyed || status !== 'running') return;
+          activeInFlightPage = 0;
+          if (err?.name === 'AbortError') return;
+          failed++;
+          message = `Lỗi OCR trang ${pageNum}: ${err?.message || err}`;
+          emit();
+        } finally {
+          if (token === runToken) abortCtrl = null;
+        }
+
+        if (token === runToken && !destroyed && status === 'running' && pending.length > 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+    } finally {
+      if (token === runToken) {
+        activeInFlightPage = 0;
+        abortCtrl = null;
+        await releaseSession();
+        if (!destroyed && status === 'running') {
+          status = 'done';
+          currentPage = 0;
+          pagePct = 100;
+          emit();
+        }
+      }
+    }
+  }
+
+  function startRange({ start, end, lang: nextLang = 'vie+eng', force: nextForce = false, mode: nextMode = 'batch' } = {}) {
+    if (destroyed) return getState();
+    const pages = buildPageRange({ start, end, numPages });
+    if (!pages.length) return getState();
+
+    // Cleanly cancel any previous active run before starting new range
+    runToken++;
+    if (abortCtrl) {
+      try { abortCtrl.abort(); } catch (_) {}
+      abortCtrl = null;
+    }
+    releaseSession();
+
+    mode = nextMode;
+    lang = nextLang || 'vie+eng';
+    force = Boolean(nextForce);
+    pending = pages;
+    total = pages.length;
+    completed = 0;
+    skipped = 0;
+    failed = 0;
+    currentPage = pages[0];
+    activeInFlightPage = 0;
+    pagePct = 0;
+    message = `Chuẩn bị quét ${pages.length} trang…`;
+    status = 'running';
+    emit();
+
+    const myToken = runToken;
+    runLoop(myToken);
+    return getState();
+  }
+
+  function enqueueLookahead(pageNum, { count = 2, lang: nextLang = 'vie+eng' } = {}) {
+    if (destroyed || status === 'running' || status === 'paused') return false;
+    const cur = Math.floor(Number(pageNum) || 0);
+    if (cur < 1 || cur >= numPages) return false;
+    startRange({
+      start: cur + 1,
+      end: Math.min(numPages, cur + Math.max(1, Math.floor(Number(count) || 2))),
+      lang: nextLang,
+      force: false,
+      mode: 'lookahead'
+    });
+    return true;
+  }
+
+  function pause() {
+    if (status !== 'running') return getState();
+    runToken++;
+    if (activeInFlightPage > 0) {
+      if (!pending.includes(activeInFlightPage)) pending.unshift(activeInFlightPage);
+      activeInFlightPage = 0;
+    }
+    status = 'paused';
+    message = `Đã tạm dừng hàng đợi OCR (${completed + skipped}/${total})`;
+    if (abortCtrl) {
+      try { abortCtrl.abort(); } catch (_) {}
+      abortCtrl = null;
+    }
+    releaseSession();
+    emit();
+    return getState();
+  }
+
+  function resume() {
+    if (destroyed || status !== 'paused' || pending.length === 0) return getState();
+    runToken++;
+    status = 'running';
+    message = `Tiếp tục quét từ trang ${pending[0]}…`;
+    emit();
+    const myToken = runToken;
+    runLoop(myToken);
+    return getState();
+  }
+
+  function cancel({ silent = false } = {}) {
+    runToken++;
+    activeInFlightPage = 0;
+    pending = [];
+    currentPage = 0;
+    pagePct = 0;
+    status = 'cancelled';
+    message = 'Đã hủy hàng đợi OCR';
+    if (abortCtrl) {
+      try { abortCtrl.abort(); } catch (_) {}
+      abortCtrl = null;
+    }
+    releaseSession();
+    if (!silent) emit();
+    return getState();
+  }
+
+  function destroy() {
+    destroyed = true;
+    cancel({ silent: true });
+  }
+
+  return {
+    startRange,
+    enqueueLookahead,
+    pause,
+    resume,
+    cancel,
+    destroy,
+    getState
+  };
 }
 
 export async function getOcrCacheCount() {
