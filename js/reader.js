@@ -8,7 +8,7 @@
  *    #275 Scroll-following TOC & Bookmarks drawer, #058 Ambient hairline progress footer.
  */
 
-import { updateBook, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook } from './db.js';
+import { updateBook, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters } from './db.js';
 import { getTranslatePrefs } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
@@ -31,6 +31,8 @@ import {
 } from './ocr.js';
 import { mountComicReader } from './comic.js';
 import { openDocxBlob } from './docx.js';
+import { loadOrFetchWebChapter, prefetchWebChapters, makeWebChapterId } from './web-reader.js';
+import { extractParagraphBlocksFromHtml, resolveSafeHttpsUrl } from './sources.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -888,6 +890,8 @@ export function createReader({
       btn.addEventListener('click', () => {
         if (active.mode === 'docx' && active.renderDocxChapter) {
           active.renderDocxChapter(item.href);
+        } else if (active.mode === 'web' && active.renderWebChapter) {
+          active.renderWebChapter(item.href);
         } else if (active.mode === 'comic' && active.comicCtrl) {
           active.comicCtrl.goToPage(item.href);
         } else {
@@ -998,6 +1002,8 @@ export function createReader({
       active.comicCtrl.goToPage(Math.max(1, Math.min(active.numPages, Number(location) || 1)));
     } else if (active.mode === 'docx' && active.renderDocxChapter) {
       active.renderDocxChapter(Math.max(0, Math.min((active.docxData?.chapters?.length || 1) - 1, Number(location) || 0)));
+    } else if (active.mode === 'web' && active.renderWebChapter) {
+      await active.renderWebChapter(String(location));
     }
   }
 
@@ -1335,6 +1341,240 @@ export function createReader({
     let lastY = 0;
     active.scrollHandler = () => {
       if (!active || active.mode !== 'docx') return;
+      if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
+      lastY = stageEl.scrollTop;
+    };
+    stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
+  }
+
+  async function openWebBook(meta) {
+    const tocRaw = Array.isArray(meta.webToc) ? meta.webToc : [];
+    const webToc = tocRaw
+      .filter((it) => it && it.url)
+      .map((it, i) => ({ index: Number.isFinite(Number(it.index)) ? Number(it.index) : i, title: it.title || `Chương ${i + 1}`, url: it.url }));
+    active.webTocList = webToc;
+    active.toc = webToc.map((it) => ({ label: it.title, href: it.url }));
+
+    let prefetchAbort = null;
+
+    active.extractChaptersForExport = async (onProgress) => {
+      const cached = await listWebChapters(meta.id).catch(() => []);
+      const chapters = [];
+      for (let i = 0; i < cached.length; i++) {
+        const ch = cached[i];
+        const blocks = extractParagraphBlocksFromHtml(ch.html || '');
+        if (blocks.length) {
+          chapters.push({ title: ch.title || `Chương ${i + 1}`, blocks });
+        }
+        onProgress?.((i + 1) / Math.max(1, cached.length));
+      }
+      return chapters;
+    };
+
+    const ensureTocContains = (url, title) => {
+      if (!url) return -1;
+      const foundIdx = active.webTocList.findIndex((it) => it.url === url);
+      if (foundIdx >= 0) return foundIdx;
+      const nextItem = { index: active.webTocList.length, title: title || `Chương ${active.webTocList.length + 1}`, url };
+      active.webTocList.push(nextItem);
+      active.toc = active.webTocList.map((it) => ({ label: it.title, href: it.url }));
+      return nextItem.index;
+    };
+
+    const renderWebChapter = async (chapterUrl, { forceRefresh = false } = {}) => {
+      if (!active || active.mode !== 'web') return;
+      const safeUrl = resolveSafeHttpsUrl(chapterUrl || meta.webCurrentUrl || meta.webOriginUrl);
+      if (!safeUrl) throw new Error('Không tìm thấy URL chương hợp lệ');
+
+      const loading = document.createElement('div');
+      loading.className = 'web-loading';
+      loading.textContent = forceRefresh ? 'Đang tải lại chương mới nhất…' : 'Đang mở chương web…';
+      stageEl.replaceChildren(loading);
+
+      const tocIdx = active.webTocList.findIndex((it) => it.url === safeUrl);
+      const chIndex = tocIdx >= 0 ? tocIdx : active.webTocList.length;
+
+      let res;
+      try {
+        res = await loadOrFetchWebChapter(meta, safeUrl, {
+          index: chIndex,
+          charset: meta.webCharset || 'auto',
+          forceRefresh
+        });
+      } catch (err) {
+        const box = document.createElement('div');
+        box.className = 'web-notice web-notice--error';
+        const p = document.createElement('p');
+        p.textContent = err?.message || 'Không tải được chương này.';
+        const acts = document.createElement('div');
+        acts.className = 'web-notice-actions';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn-mini btn-mini--active';
+        retryBtn.textContent = 'Thử lại';
+        retryBtn.addEventListener('click', () => renderWebChapter(safeUrl, { forceRefresh: true }));
+        const extA = document.createElement('a');
+        extA.className = 'btn-mini';
+        extA.href = safeUrl;
+        extA.target = '_blank';
+        extA.rel = 'noopener noreferrer';
+        extA.textContent = 'Mở trong trình duyệt';
+        acts.append(retryBtn, extA);
+        box.append(p, acts);
+        stageEl.replaceChildren(box);
+        setHudOpen(true);
+        return;
+      }
+
+      if (res.blocked) {
+        const box = document.createElement('div');
+        box.className = 'web-notice';
+        const h = document.createElement('strong');
+        h.textContent = 'Trang nguồn đang bật bảo vệ truy cập';
+        const p = document.createElement('p');
+        p.textContent = res.blockedMessage;
+        const acts = document.createElement('div');
+        acts.className = 'web-notice-actions';
+        const extA = document.createElement('a');
+        extA.className = 'btn-primary btn-primary--sm';
+        extA.href = resolveSafeHttpsUrl(res.finalUrl || safeUrl) || safeUrl;
+        extA.target = '_blank';
+        extA.rel = 'noopener noreferrer';
+        extA.textContent = 'Mở bằng trình duyệt';
+        acts.append(extA);
+        box.append(h, p, acts);
+        stageEl.replaceChildren(box);
+        setHudOpen(true);
+        return;
+      }
+
+      const ch = res.chapter;
+      const finalIdx = ensureTocContains(ch.url, ch.title);
+      if (ch.nextUrl) ensureTocContains(ch.nextUrl, '');
+      const prevUrl = ch.prevUrl || (finalIdx > 0 ? active.webTocList[finalIdx - 1]?.url : '');
+      const nextUrl = ch.nextUrl || (finalIdx >= 0 && finalIdx + 1 < active.webTocList.length ? active.webTocList[finalIdx + 1]?.url : '');
+
+      const total = Math.max(1, active.webTocList.length);
+      active.sectionIndex = Math.max(0, finalIdx);
+      active.currentLocation = ch.url;
+      active.currentTocHref = ch.url;
+      active.currentChapter = ch.title || `Chương ${finalIdx + 1}`;
+      active.currentFraction = total > 1 ? Math.max(0, finalIdx) / (total - 1) : 1;
+
+      const article = document.createElement('article');
+      article.className = 'reader-prose web-prose';
+      article.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;
+      article.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
+
+      const topMeta = document.createElement('div');
+      topMeta.className = 'web-chap-meta';
+      const srcPill = document.createElement('span');
+      srcPill.className = 'web-chap-pill';
+      srcPill.textContent = res.fromCache ? 'Đã lưu offline' : `Vừa tải · ${(ch.charset || 'utf-8').toUpperCase()}`;
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'btn-mini';
+      refreshBtn.textContent = 'Làm mới';
+      refreshBtn.addEventListener('click', () => renderWebChapter(ch.url, { forceRefresh: true }));
+      const origA = document.createElement('a');
+      origA.className = 'btn-mini';
+      origA.href = ch.url;
+      origA.target = '_blank';
+      origA.rel = 'noopener noreferrer';
+      origA.textContent = 'Mở gốc';
+      topMeta.append(srcPill, refreshBtn, origA);
+
+      const h1 = document.createElement('h1');
+      h1.className = 'web-chap-title';
+      h1.textContent = ch.title || meta.title;
+
+      const bodyDiv = document.createElement('div');
+      bodyDiv.className = 'web-chap-body';
+      bodyDiv.innerHTML = ch.html;
+
+      const nav = document.createElement('nav');
+      nav.className = 'docx-chap-nav web-chap-nav';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'btn-mini';
+      prevBtn.textContent = '← Chương trước';
+      prevBtn.disabled = !prevUrl;
+      prevBtn.addEventListener('click', () => prevUrl && renderWebChapter(prevUrl));
+
+      const prefetchBtn = document.createElement('button');
+      prefetchBtn.type = 'button';
+      prefetchBtn.className = 'btn-mini';
+      const upcoming = finalIdx >= 0 ? active.webTocList.slice(finalIdx + 1, finalIdx + 6) : [];
+      prefetchBtn.textContent = upcoming.length ? `Lưu trước +${upcoming.length} chương` : 'Hết mục lục';
+      prefetchBtn.disabled = !upcoming.length;
+      prefetchBtn.addEventListener('click', async () => {
+        if (prefetchAbort) {
+          prefetchAbort.abort();
+          return;
+        }
+        prefetchAbort = new AbortController();
+        prefetchBtn.textContent = 'Dừng tải…';
+        try {
+          const out = await prefetchWebChapters({
+            meta,
+            items: upcoming,
+            charset: meta.webCharset || 'auto',
+            signal: prefetchAbort.signal,
+            onProgress: ({ done, total: tot }) => {
+              prefetchBtn.textContent = `Dừng (${done}/${tot})`;
+            }
+          });
+          if (out.blockedInfo) {
+            onToast?.(`Đã dừng tải trước: ${out.blockedInfo.message}`, 4200);
+          } else {
+            onToast?.(`Đã lưu offline thêm ${out.saved} chương (đã có ${out.skipped})`);
+          }
+        } finally {
+          prefetchAbort = null;
+          prefetchBtn.textContent = upcoming.length ? `Lưu trước +${upcoming.length} chương` : 'Hết mục lục';
+        }
+      });
+
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'btn-mini btn-mini--active';
+      nextBtn.textContent = 'Chương sau →';
+      nextBtn.disabled = !nextUrl;
+      nextBtn.addEventListener('click', () => nextUrl && renderWebChapter(nextUrl));
+
+      nav.append(prevBtn, prefetchBtn, nextBtn);
+      article.append(topMeta, h1, bodyDiv, nav);
+
+      stageEl.replaceChildren(article);
+      stageEl.scrollTop = 0;
+      active.currentSnippet = (bodyDiv.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+      active.currentDocCtx = { root: stageEl, isIframe: false };
+      updateFlowButtonUI('scrolled');
+      updateProgressUI(active.currentFraction, active.currentChapter);
+      renderTocPanel();
+      bilingual?.attachDocument(bodyDiv, { bookId: meta.id, chapterId: `web:${makeWebChapterId(ch.url)}`, isIframe: false });
+      tts?.onChapterChanged();
+      updateBook(meta.id, {
+        webCurrentUrl: ch.url,
+        webToc: active.webTocList.slice(0, 800),
+        location: ch.url,
+        progress: active.currentFraction,
+        lastChapter: active.currentChapter,
+        lastOpenedAt: Date.now()
+      }).catch(() => {});
+      emitBookmarkUI();
+    };
+
+    active.renderWebChapter = renderWebChapter;
+    renderTocPanel();
+    const startUrl = (typeof meta.location === 'string' && meta.location.startsWith('https://'))
+      ? meta.location
+      : (meta.webCurrentUrl || webToc[0]?.url || meta.webOriginUrl);
+    await renderWebChapter(startUrl);
+
+    let lastY = 0;
+    active.scrollHandler = () => {
+      if (!active || active.mode !== 'web') return;
       if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
       lastY = stageEl.scrollTop;
     };
@@ -1771,15 +2011,17 @@ export function createReader({
     enterFullscreenChrome();
 
     const ext = getExt(meta.fileName || meta.format);
-    const mode = ['txt', 'md', 'html', 'htm'].includes(ext)
-      ? 'text'
-      : ext === 'pdf'
-        ? 'pdf'
-        : ['cbz', 'cbr'].includes(ext)
-          ? 'comic'
-          : ext === 'docx'
-            ? 'docx'
-            : 'foliate';
+    const mode = String(meta.format || '').toLowerCase() === 'web'
+      ? 'web'
+      : ['txt', 'md', 'html', 'htm'].includes(ext)
+        ? 'text'
+        : ext === 'pdf'
+          ? 'pdf'
+          : ['cbz', 'cbr'].includes(ext)
+            ? 'comic'
+            : ext === 'docx'
+              ? 'docx'
+              : 'foliate';
 
     const bookmarks = await listBookmarks(meta.id).catch(() => []);
     active = {
@@ -1813,7 +2055,8 @@ export function createReader({
     updateProgressUI(active.currentFraction, meta.title);
 
     try {
-      if (mode === 'text') await openTextBook(meta, blob);
+      if (mode === 'web') await openWebBook(meta);
+      else if (mode === 'text') await openTextBook(meta, blob);
       else if (mode === 'pdf') await openPdfBook(meta, blob);
       else if (mode === 'docx') await openDocxBook(meta, blob);
       else if (mode === 'comic') {
@@ -1858,7 +2101,7 @@ export function createReader({
   function applyAppearance(prefs) {
     if (!active) return;
     active.prefs = { ...active.prefs, ...prefs };
-    if (active.mode === 'text') {
+    if (active.mode === 'text' || active.mode === 'docx' || active.mode === 'web') {
       const prose = stageEl.querySelector('.reader-prose');
       if (prose) {
         prose.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;

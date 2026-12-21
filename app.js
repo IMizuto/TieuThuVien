@@ -14,6 +14,7 @@ import {
 } from './js/ui-buttons.js';
 import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
+import { createExploreController } from './js/web-reader.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
@@ -161,6 +162,7 @@ function switchTab(tabId) {
   });
   notchedTabs?.sync(tabId);
   if (tabId === 'library' && library) library.refresh().catch(() => {});
+  if (tabId === 'explore' && explore) explore.refreshSources().catch(() => {});
   if (tabId === 'settings') refreshTranslateCacheUI();
   updateBackToTopVisibility();
   window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
@@ -648,6 +650,12 @@ async function openBookInReader(meta, blob) {
   updateBackToTopVisibility();
 }
 
+const explore = createExploreController({
+  onOpenBook: (meta, blob) => openBookInReader(meta, blob),
+  onLibraryChanged: () => library?.refresh?.().catch(() => {}),
+  onToast: showToast
+});
+
 const folioStageEl = document.getElementById('folio-stage');
 const dropZoneEl = document.getElementById('drop-zone');
 const heroIntroEl = document.getElementById('hero-intro');
@@ -1038,6 +1046,7 @@ function initAndroidUpdaterUI() {
 }
 
 window.__ttvHandleBack = () => {
+  if (explore?.handleBack?.()) return true;
   if (pasteModal && !pasteModal.hidden) {
     pasteModal.hidden = true;
     return true;

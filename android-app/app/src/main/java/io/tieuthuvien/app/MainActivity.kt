@@ -541,6 +541,55 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    override fun onSourceFetch(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val maxBytes = if (obj.has("maxBytes") && !obj.isNull("maxBytes")) {
+                        obj.optInt("maxBytes", NativeHttpBridge.DEFAULT_MAX_BYTES)
+                    } else {
+                        NativeHttpBridge.DEFAULT_MAX_BYTES
+                    }
+                    val req = NativeHttpBridge.SourceRequest(
+                        url = obj.optString("url"),
+                        charset = if (obj.isNull("charset")) null else obj.optString("charset"),
+                        accept = if (obj.isNull("accept")) null else obj.optString("accept"),
+                        acceptLanguage = if (obj.isNull("acceptLanguage")) null else obj.optString("acceptLanguage"),
+                        maxBytes = maxBytes
+                    )
+                    val resp = NativeHttpBridge.execute(req)
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("status", resp.status)
+                        .put("finalUrl", resp.finalUrl)
+                        .put("contentType", resp.contentType)
+                        .put("charset", resp.charset)
+                        .put("body", resp.body)
+                        .put("bytes", resp.bytes)
+                        .put("blocked", resp.blocked)
+                        .put("blockedKind", resp.blockedKind)
+                        .put("blockedMessage", resp.blockedMessage)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu tải nguồn truyện không hợp lệ")
+                } catch (e: Exception) {
+                    // Zero-log compliance: never echo URLs, headers or stack traces
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không thể tải nội dung từ nguồn truyện"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_SOURCE_RESULT, resultJson)
+        }
+    }
+
     override fun onGetUpdateStateJson(): String = updateStateJson
 
     override fun onCheckUpdate() {
@@ -749,6 +798,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         const val APP_START_URL = "https://$APP_HOST/assets/www/index.html"
         private const val EVENT_SAVE_RESULT = "ttv-native-save-result"
         private const val EVENT_WEBDAV_RESULT = "ttv-native-webdav-result"
+        private const val EVENT_SOURCE_RESULT = "ttv-native-source-result"
         private const val EVENT_TTS = "ttv-native-tts"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"

@@ -247,6 +247,83 @@
         <ul class="lib-grid" id="library-list"></ul>
       </section>
 
+      <!-- VIEW 1B: KHÁM PHÁ (Nguồn truyện ngoài kiểu vBook · JSON/CSS an toàn) -->
+      <section class="view" id="view-explore" aria-label="Khám phá nguồn truyện ngoài">
+        <div class="explore-hero">
+          <p class="eyebrow">HTTPS-Only · Zero-Log · JSON An toàn</p>
+          <h2 class="explore-title">Khám phá &amp; Đọc truyện <em>web</em></h2>
+          <p class="explore-sub">Dán URL truyện hoặc chọn nguồn khai báo CSS Selector để đọc trực tiếp, dịch song ngữ AI (giữ nguyên furigana &lt;ruby&gt;, lọc &lt;rt&gt; khi dịch), lưu offline và xuất EPUB 3.</p>
+
+          <div class="explore-form">
+            <label class="modal-label" for="explore-url-input">URL chương hoặc mục lục (chỉ hỗ trợ HTTPS)</label>
+            <input type="url" class="modal-field" id="explore-url-input" placeholder="https://ncode.syosetu.com/... hoặc https://www.gutenberg.org/..." autocomplete="off" inputmode="url" />
+
+            <div class="explore-controls-row">
+              <div class="explore-field-col">
+                <label class="modal-label" for="explore-source-select">Nguồn CSS</label>
+                <select class="modal-field" id="explore-source-select"></select>
+              </div>
+              <div class="explore-field-col explore-field-col--sm">
+                <label class="modal-label" for="explore-charset-select">Bảng mã</label>
+                <select class="modal-field" id="explore-charset-select">
+                  <option value="auto">Tự động</option>
+                  <option value="utf-8">UTF-8</option>
+                  <option value="shift_jis">Shift_JIS</option>
+                  <option value="euc-jp">EUC-JP</option>
+                  <option value="gbk">GBK</option>
+                  <option value="gb18030">GB18030</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="explore-btn-row">
+              <button type="button" class="btn-primary btn-primary--sm" id="btn-explore-read">Mở đọc ngay</button>
+              <button type="button" class="btn-ghost" id="btn-explore-scan">Quét mục lục</button>
+            </div>
+
+            <p class="explore-status" id="explore-status" hidden role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="web-notice" id="explore-blocked" hidden role="alert">
+            <strong>Trang nguồn đang chặn truy cập tự động</strong>
+            <p id="explore-blocked-msg">Ứng dụng không tự vượt Cloudflare/CAPTCHA hay tường đăng nhập.</p>
+            <div class="web-notice-actions">
+              <a class="btn-primary btn-primary--sm" id="explore-blocked-link" href="#" target="_blank" rel="noopener noreferrer">Mở bằng trình duyệt</a>
+            </div>
+          </div>
+
+          <div class="explore-preview" id="explore-preview" hidden>
+            <h3 class="explore-preview-title" id="explore-preview-title">—</h3>
+            <p class="explore-preview-meta" id="explore-preview-meta">—</p>
+            <p class="explore-preview-desc" id="explore-preview-desc" hidden></p>
+            <ol class="explore-preview-toc" id="explore-preview-toc"></ol>
+            <div class="explore-btn-row">
+              <button type="button" class="btn-primary btn-primary--sm" id="btn-explore-save-read">Lưu vào tủ &amp; đọc</button>
+              <button type="button" class="btn-mini" id="btn-explore-prefetch">Tải trước 10 chương đầu</button>
+              <button type="button" class="btn-mini" id="btn-explore-stop" hidden>Dừng</button>
+            </div>
+            <div class="explore-prefetch-bar" id="explore-prefetch-bar" hidden>
+              <div class="hero-progress-track"><i id="explore-prefetch-fill" style="width:0%"></i></div>
+              <p class="explore-prefetch-label" id="explore-prefetch-label"></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="explore-sources-panel">
+          <div class="explore-sources-head">
+            <h3>Nguồn khai báo JSON / CSS Selector</h3>
+            <div class="explore-sources-tools">
+              <button type="button" class="btn-mini btn-mini--active" id="btn-src-new">+ Thêm</button>
+              <button type="button" class="btn-mini" id="btn-src-import">Nhập JSON</button>
+              <button type="button" class="btn-mini" id="btn-src-export">Xuất JSON</button>
+              <input type="file" id="src-import-file" accept=".json,application/json" hidden />
+            </div>
+          </div>
+          <p class="tr-privacy-note">Chỉ chấp nhận định nghĩa JSON/CSS Selector thuần — không chạy mã JS lạ, không lưu cookie hay lịch sử URL lên máy chủ. Trên bản Web cần chạy <code>Mo-TieuThuVien.bat</code> (<code>server.py</code>) để vượt CORS cục bộ; trên Android APK dùng tầng mạng Native.</p>
+          <ul class="src-list" id="explore-source-list"></ul>
+        </div>
+      </section>
+
       <!-- VIEW 2: ĐANG ĐỌC (Fullscreen Immersive Reader) -->
       <section class="view" id="view-reader" aria-label="Trình đọc">
         <div class="reader-shell" id="reader-shell" hidden>
@@ -1203,6 +1280,20 @@
     <p class="tr-privacy-note">Khi dịch AI (BYOK/Ollama), chỉ các mục xuất hiện trong đoạn đang dịch được gửi kèm để giữ nhất quán tên riêng và tiết kiệm token.</p>
   </aside>
 
+  <!-- Source JSON Editor Modal (Phase 7 · Step 7.3) -->
+  <div class="modal-backdrop" id="source-editor-modal" hidden>
+    <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" aria-labelledby="source-editor-title">
+      <h3 id="source-editor-title">Nguồn khai báo JSON / CSS Selector</h3>
+      <p class="modal-sub">Chỉ hỗ trợ HTTPS và CSS Selector thuần túy (từ chối mọi trường chạy mã JS).</p>
+      <textarea class="modal-field modal-textarea modal-code" id="source-editor-json" spellcheck="false" aria-label="Nội dung JSON nguồn"></textarea>
+      <p class="explore-status is-error" id="source-editor-error" hidden role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="btn-src-editor-cancel">Hủy</button>
+        <button type="button" class="btn-primary btn-primary--sm" id="btn-src-editor-save">Lưu nguồn</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Quick Paste Dialog -->
   <div class="modal-backdrop" id="paste-modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="paste-modal-title">
@@ -1310,6 +1401,17 @@
             </svg>
           </span>
           <span class="u041-lab">Thư viện</span>
+        </button>
+      </li>
+      <li role="none">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="explore">
+          <span class="u041-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+            </svg>
+          </span>
+          <span class="u041-lab">Khám phá</span>
         </button>
       </li>
       <li role="none">

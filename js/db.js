@@ -3,10 +3,11 @@
  * v2 adds `glossary` (two-tier: bookId or '*') & `dictCache` stores without touching v1 data.
  * v3 adds `chapterKey` index on `translations` plus `manual`/dynamic-glossary fields (additive, lossless).
  * v4 adds `shelves`, `series` stores and `seriesId` index on `books` for 2-layer shelves, series & 3-tier glossary (additive, lossless).
+ * v5 adds `sources` & `webChapters` stores for external reading sources & offline chapter cache (additive, lossless).
  */
 
 const DB_NAME = 'ttv-db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const FP_CHUNK_BYTES = 65536;
 
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
@@ -269,6 +270,15 @@ function openDB() {
         const ser = db.createObjectStore('series', { keyPath: 'id' });
         ser.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
+      // v5 stores (safe additive migration; preserves all v1-v4 data)
+      if (!db.objectStoreNames.contains('sources')) {
+        const src = db.createObjectStore('sources', { keyPath: 'id' });
+        src.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('webChapters')) {
+        const wc = db.createObjectStore('webChapters', { keyPath: 'key' });
+        wc.createIndex('bookId', 'bookId', { unique: false });
+      }
     };
     req.onerror = () => {
       dbPromise = null;
@@ -375,7 +385,7 @@ export async function updateBook(id, patch = {}) {
 /** Backfill missing `fingerprint` sequentially (1 Blob slice at a time) without bumping `updatedAt`. */
 export async function ensureBookFingerprints() {
   const books = await listBooks();
-  const missing = books.filter((b) => b && b.id && !b.fingerprint);
+  const missing = books.filter((b) => b && b.id && !b.fingerprint && String(b.format || '').toLowerCase() !== 'web');
   let filled = 0;
   for (const book of missing) {
     try {
@@ -396,18 +406,19 @@ export async function ensureBookFingerprints() {
 /** Delete book metadata, raw Blob, bookmarks, cached translations, OCR cache, and book-scoped glossary (returns backup snapshot for Undo). */
 export async function deleteBook(id) {
   const db = await openDB();
-  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary'], 'readonly');
+  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readonly');
   const meta = await reqToPromise(snapTx.objectStore('books').get(id));
   const fileRec = await reqToPromise(snapTx.objectStore('files').get(id));
   const bookmarks = await reqToPromise(snapTx.objectStore('bookmarks').index('bookId').getAll(id));
   const translations = await reqToPromise(snapTx.objectStore('translations').index('bookId').getAll(id));
   const ocrItems = await reqToPromise(snapTx.objectStore('ocrCache').index('bookId').getAll(id));
   const glossaryItems = await reqToPromise(snapTx.objectStore('glossary').index('bookId').getAll(id));
+  const webChapters = await reqToPromise(snapTx.objectStore('webChapters').index('bookId').getAll(id));
   await txDone(snapTx);
 
   if (!meta) return null;
 
-  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary'], 'readwrite');
+  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readwrite');
   delTx.objectStore('books').delete(id);
   delTx.objectStore('files').delete(id);
   const bmStore = delTx.objectStore('bookmarks');
@@ -418,15 +429,17 @@ export async function deleteBook(id) {
   ocrItems.forEach((o) => ocrStore.delete(o.key));
   const glStore = delTx.objectStore('glossary');
   glossaryItems.forEach((g) => glStore.delete(g.id));
+  const wcStore = delTx.objectStore('webChapters');
+  webChapters.forEach((c) => wcStore.delete(c.key));
   await txDone(delTx);
 
-  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems };
+  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters };
 }
 
 export async function restoreBook(snapshot) {
   if (!snapshot || !snapshot.meta) return null;
   const db = await openDB();
-  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary'], 'readwrite');
+  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readwrite');
   tx.objectStore('books').put(snapshot.meta);
   if (snapshot.fileRec) tx.objectStore('files').put(snapshot.fileRec);
   const bmStore = tx.objectStore('bookmarks');
@@ -437,6 +450,8 @@ export async function restoreBook(snapshot) {
   (snapshot.ocrItems || []).forEach((o) => ocrStore.put(o));
   const glStore = tx.objectStore('glossary');
   (snapshot.glossaryItems || []).forEach((g) => glStore.put(g));
+  const wcStore = tx.objectStore('webChapters');
+  (snapshot.webChapters || []).forEach((c) => wcStore.put(c));
   await txDone(tx);
   return snapshot.meta;
 }
@@ -1098,6 +1113,121 @@ export async function clearDictCache() {
   const tx = db.transaction('dictCache', 'readwrite');
   tx.objectStore('dictCache').clear();
   await txDone(tx);
+}
+
+/* ---- External sources CRUD (ttv-db v5 `sources` store) ---- */
+
+export async function listSources() {
+  const db = await openDB();
+  const tx = db.transaction('sources', 'readonly');
+  const items = await reqToPromise(tx.objectStore('sources').getAll());
+  return items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export async function getSource(id) {
+  if (!id) return null;
+  const db = await openDB();
+  const tx = db.transaction('sources', 'readonly');
+  return reqToPromise(tx.objectStore('sources').get(String(id)));
+}
+
+export async function saveSource(def) {
+  if (!def || !def.id) throw new Error('Thiếu mã nguồn (id)');
+  const db = await openDB();
+  const record = { ...def, id: String(def.id), updatedAt: Date.now() };
+  const tx = db.transaction('sources', 'readwrite');
+  tx.objectStore('sources').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function saveSourcesBulk(defs = []) {
+  const list = Array.isArray(defs) ? defs.filter((d) => d && d.id) : [];
+  if (!list.length) return 0;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction('sources', 'readwrite');
+  const store = tx.objectStore('sources');
+  list.forEach((d) => store.put({ ...d, id: String(d.id), updatedAt: d.updatedAt || now }));
+  await txDone(tx);
+  return list.length;
+}
+
+export async function deleteSource(id) {
+  if (!id) return;
+  const db = await openDB();
+  const tx = db.transaction('sources', 'readwrite');
+  tx.objectStore('sources').delete(String(id));
+  await txDone(tx);
+}
+
+/* ---- Web chapter offline cache CRUD (ttv-db v5 `webChapters` store) ---- */
+
+export function makeWebChapterKey(bookId, chapterIdOrUrl) {
+  return `${String(bookId || '').trim()}::${String(chapterIdOrUrl || '').trim()}`;
+}
+
+export async function putWebChapter(entry) {
+  if (!entry || !entry.bookId || (!entry.url && !entry.chapterId)) {
+    throw new Error('Dữ liệu chương web không hợp lệ');
+  }
+  const chapterId = String(entry.chapterId || entry.url).trim();
+  const key = entry.key || makeWebChapterKey(entry.bookId, chapterId);
+  const record = {
+    ...entry,
+    key,
+    bookId: String(entry.bookId),
+    chapterId,
+    url: String(entry.url || ''),
+    index: Number.isFinite(Number(entry.index)) ? Number(entry.index) : 0,
+    title: String(entry.title || ''),
+    html: String(entry.html || ''),
+    prevUrl: String(entry.prevUrl || ''),
+    nextUrl: String(entry.nextUrl || ''),
+    charset: String(entry.charset || 'utf-8'),
+    wordCount: Number(entry.wordCount) || 0,
+    fetchedAt: Number(entry.fetchedAt) || Date.now()
+  };
+  const db = await openDB();
+  const tx = db.transaction('webChapters', 'readwrite');
+  tx.objectStore('webChapters').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function getWebChapter(bookId, chapterIdOrUrl) {
+  const key = makeWebChapterKey(bookId, chapterIdOrUrl);
+  const db = await openDB();
+  const tx = db.transaction('webChapters', 'readonly');
+  return reqToPromise(tx.objectStore('webChapters').get(key));
+}
+
+export async function listWebChapters(bookId) {
+  const db = await openDB();
+  const tx = db.transaction('webChapters', 'readonly');
+  const items = await reqToPromise(tx.objectStore('webChapters').index('bookId').getAll(String(bookId)));
+  return items.sort((a, b) => (a.index - b.index) || ((a.fetchedAt || 0) - (b.fetchedAt || 0)));
+}
+
+export async function countWebChapters(bookId = null) {
+  if (bookId) {
+    const items = await listWebChapters(bookId);
+    return items.length;
+  }
+  const db = await openDB();
+  const tx = db.transaction('webChapters', 'readonly');
+  return reqToPromise(tx.objectStore('webChapters').count());
+}
+
+export async function deleteWebChaptersByBook(bookId) {
+  const items = await listWebChapters(bookId);
+  if (!items.length) return 0;
+  const db = await openDB();
+  const tx = db.transaction('webChapters', 'readwrite');
+  const store = tx.objectStore('webChapters');
+  items.forEach((it) => store.delete(it.key));
+  await txDone(tx);
+  return items.length;
 }
 
 /* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache, glossary, shelves, series — no binary Blobs) ---- */

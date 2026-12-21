@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import base64
+import gzip
 import hashlib
 import http.client
 import importlib.util
@@ -29,10 +30,11 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("TTV_HOST", "127.0.0.1")
@@ -57,6 +59,48 @@ MAX_WEBDAV_BODY = 16 * 1024 * 1024
 WEBDAV_ALLOWED_METHODS = {"PROPFIND", "MKCOL", "GET", "PUT", "HEAD", "OPTIONS"}
 WEBDAV_TIMEOUT_SEC = 20
 WEBDAV_ALLOW_LOOPBACK = os.environ.get("TTV_WEBDAV_ALLOW_LOOPBACK", "0") == "1"
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
+SOURCE_TIMEOUT_SEC = 20
+SOURCE_MAX_REDIRECTS = 5
+
+SOURCE_META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]*charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""",
+    re.IGNORECASE,
+)
+SOURCE_META_HTTP_EQUIV_RE = re.compile(
+    rb"""<meta[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([A-Za-z0-9._-]+)""",
+    re.IGNORECASE,
+)
+SOURCE_HTML_LANG_RE = re.compile(rb"""<html[^>]*\blang\s*=\s*["']?([A-Za-z-]+)""", re.IGNORECASE)
+SOURCE_HEADER_CHARSET_RE = re.compile(r"""charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""", re.IGNORECASE)
+
+_CF_MARKERS = (
+    "cf-browser-verification",
+    "cf_chl_opt",
+    "cdn-cgi/challenge-platform",
+    "attention required! | cloudflare",
+    "checking your browser before accessing",
+    "just a moment...",
+)
+_CAPTCHA_MARKERS = (
+    "cf-turnstile",
+    "challenges.cloudflare.com/turnstile",
+    "g-recaptcha",
+    "www.google.com/recaptcha",
+    "h-captcha",
+    "js.hcaptcha.com",
+    "verify you are human",
+    "are you a robot",
+    "captcha-delivery",
+)
+_AUTH_MARKERS = (
+    'type="password"',
+    "type='password'",
+    'name="password"',
+    "sign in to continue",
+    "log in to continue",
+    "please log in",
+)
 
 CURATED_VOICES = [
     {"id": "vi-VN-HoaiMyNeural", "lang": "vi", "label": "Hoài My (Nữ · Việt)", "gender": "Female"},
@@ -266,6 +310,410 @@ def _validate_webdav_target(url_str: str) -> tuple[str, str, int, str]:
     return scheme, host, port, path
 
 
+def _is_forbidden_source_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Block all non-public IP addresses for external source fetching (stricter than WebDAV)."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return _is_forbidden_source_ip(ip_obj.ipv4_mapped)
+    if (
+        ip_obj.is_loopback
+        or ip_obj.is_unspecified
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_private
+        or ip_obj.is_reserved
+    ):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        octets = ip_obj.packed
+        # CGNAT 100.64.0.0/10
+        if octets[0] == 100 and 64 <= octets[1] <= 127:
+            return True
+    return False
+
+
+def _validate_source_url(url_str: str) -> tuple[str, str, int, str]:
+    """Validate external source URL (HTTPS-only, no userinfo, no internal hosts)."""
+    parsed = urlparse(str(url_str or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    if scheme != "https":
+        raise ValueError("Chỉ cho phép tải nguồn truyện qua HTTPS để bảo mật")
+    if parsed.username or parsed.password:
+        raise ValueError("Không hỗ trợ tài khoản/mật khẩu nhúng trong URL")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Thiếu tên miền máy chủ nguồn truyện")
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host == "metadata.google.internal"
+    ):
+        raise PermissionError("Chặn địa chỉ máy chủ nội bộ (chống SSRF)")
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ValueError("Cổng máy chủ nguồn truyện không hợp lệ") from exc
+    if port < 1 or port > 65535:
+        raise ValueError("Cổng máy chủ nguồn truyện không hợp lệ")
+    path = parsed.path or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return scheme, host, port, path
+
+
+def _resolve_public_source_ip(host: str, port: int) -> str:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Không phân giải được tên miền nguồn truyện") from exc
+    if not infos:
+        raise ValueError("Không tìm thấy địa chỉ IP cho nguồn truyện")
+    valid_ip: str | None = None
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_forbidden_source_ip(ip_obj):
+            raise PermissionError("Địa chỉ IP nguồn truyện bị chặn (nội bộ/loopback/link-local)")
+        if valid_ip is None:
+            valid_ip = ip_str
+    if not valid_ip:
+        raise ValueError("Không tìm thấy địa chỉ IP hợp lệ cho nguồn truyện")
+    return valid_ip
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect directly to a pre-validated IP while verifying TLS cert & SNI against original hostname."""
+
+    def __init__(self, host: str, port: int, pinned_ip: str, timeout: int, context: ssl.SSLContext):
+        super().__init__(host, port=port, timeout=timeout, context=context)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+def _normalize_source_charset(raw: str | None) -> str | None:
+    clean = str(raw or "").strip().lower().replace("_", "-")
+    mapping = {
+        "": None,
+        "auto": None,
+        "utf-8": "utf-8",
+        "utf8": "utf-8",
+        "shift-jis": "shift_jis",
+        "sjis": "shift_jis",
+        "x-sjis": "shift_jis",
+        "ms932": "shift_jis",
+        "cp932": "shift_jis",
+        "windows-31j": "shift_jis",
+        "euc-jp": "euc-jp",
+        "eucjp": "euc-jp",
+        "x-euc-jp": "euc-jp",
+        "gbk": "gbk",
+        "cp936": "gbk",
+        "ms936": "gbk",
+        "windows-936": "gbk",
+        "gb2312": "gbk",
+        "gb-2312-80": "gbk",
+        "x-gbk": "gbk",
+        "gb18030": "gb18030",
+        "iso-8859-1": "iso-8859-1",
+        "latin1": "iso-8859-1",
+        "latin-1": "iso-8859-1",
+        "us-ascii": "utf-8",
+        "ascii": "utf-8",
+    }
+    return mapping.get(clean, clean)
+
+
+def _python_codecs_for_label(label: str) -> list[str]:
+    if label == "shift_jis":
+        return ["cp932", "shift_jis"]
+    if label == "euc-jp":
+        return ["euc_jp"]
+    if label in ("gbk", "gb18030"):
+        return ["gb18030", "gbk"]
+    return [label]
+
+
+def _decompress_source_body(raw_bytes: bytes, content_encoding: str, max_bytes: int) -> bytes:
+    enc = str(content_encoding or "").strip().lower()
+    if not raw_bytes or not enc or enc == "identity":
+        if len(raw_bytes) > max_bytes:
+            raise OverflowError("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+        return raw_bytes
+    if "gzip" in enc:
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    elif "deflate" in enc:
+        decomp = zlib.decompressobj(zlib.MAX_WBITS)
+    else:
+        return raw_bytes
+
+    def _inflate(obj: zlib._Decompress, payload: bytes) -> bytes:
+        out = bytearray()
+        chunk_size = 65536
+        # Feed in bounded output chunks to prevent gzip bomb RAM exhaustion
+        first = obj.decompress(payload, max_bytes + 1)
+        out.extend(first)
+        if len(out) > max_bytes or obj.unconsumed_tail:
+            raise OverflowError("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+        rem = obj.flush(chunk_size)
+        out.extend(rem)
+        if len(out) > max_bytes:
+            raise OverflowError("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+        return bytes(out)
+
+    try:
+        return _inflate(decomp, raw_bytes)
+    except zlib.error:
+        if "deflate" in enc:
+            raw_decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+            try:
+                return _inflate(raw_decomp, raw_bytes)
+            except zlib.error:
+                raise ValueError("Không thể giải nén dữ liệu deflate từ nguồn truyện")
+        if "gzip" in enc:
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes)) as gz:
+                    out = gz.read(max_bytes + 1)
+                if len(out) > max_bytes:
+                    raise OverflowError("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+                return out
+            except OverflowError:
+                raise
+            except Exception as exc:
+                raise ValueError("Không thể giải nén dữ liệu gzip từ nguồn truyện") from exc
+        raise ValueError("Lỗi giải nén phản hồi từ nguồn truyện")
+
+
+def _decode_source_bytes(raw_bytes: bytes, content_type: str = "", charset_hint: str | None = None) -> tuple[str, str]:
+    if not raw_bytes:
+        return "", "utf-8"
+
+    def _try_decode(label: str) -> str | None:
+        for codec in _python_codecs_for_label(label):
+            try:
+                return raw_bytes.decode(codec, errors="replace")
+            except LookupError:
+                continue
+        return None
+
+    # 1. Explicit hint
+    hint_label = _normalize_source_charset(charset_hint)
+    if hint_label:
+        decoded = _try_decode(hint_label)
+        if decoded is not None:
+            return decoded, hint_label
+
+    # 2. BOM
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        return raw_bytes[3:].decode("utf-8", errors="replace"), "utf-8"
+    if raw_bytes.startswith(b"\xff\xfe"):
+        return raw_bytes[2:].decode("utf-16-le", errors="replace"), "utf-16le"
+    if raw_bytes.startswith(b"\xfe\xff"):
+        return raw_bytes[2:].decode("utf-16-be", errors="replace"), "utf-16be"
+
+    # 3. Content-Type header
+    hdr_m = SOURCE_HEADER_CHARSET_RE.search(content_type or "")
+    if hdr_m:
+        hdr_label = _normalize_source_charset(hdr_m.group(1))
+        if hdr_label:
+            decoded = _try_decode(hdr_label)
+            if decoded is not None:
+                return decoded, hdr_label
+
+    # 4. HTML <meta charset> in first 8 KB
+    head = raw_bytes[:8192]
+    meta_m = SOURCE_META_CHARSET_RE.search(head) or SOURCE_META_HTTP_EQUIV_RE.search(head)
+    if meta_m:
+        meta_raw = meta_m.group(1).decode("ascii", errors="ignore")
+        meta_label = _normalize_source_charset(meta_raw)
+        if meta_label:
+            decoded = _try_decode(meta_label)
+            if decoded is not None:
+                return decoded, meta_label
+
+    # 5. Strict UTF-8 check
+    try:
+        return raw_bytes.decode("utf-8", errors="strict"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+
+    # 6. <html lang> hint fallback
+    lang_m = SOURCE_HTML_LANG_RE.search(head)
+    if lang_m:
+        lang = lang_m.group(1).decode("ascii", errors="ignore").lower()
+        if lang.startswith("ja"):
+            decoded = _try_decode("shift_jis")
+            if decoded is not None:
+                return decoded, "shift_jis"
+        if lang.startswith("zh"):
+            decoded = _try_decode("gb18030")
+            if decoded is not None:
+                return decoded, "gb18030"
+
+    return raw_bytes.decode("utf-8", errors="replace"), "utf-8"
+
+
+def _detect_source_block(
+    status: int,
+    content_type: str,
+    server: str,
+    cf_mitigated: str,
+    body_sample: str,
+) -> tuple[bool, str, str]:
+    lower_body = (body_sample or "").lower()
+    lower_server = (server or "").lower()
+    lower_type = (content_type or "").lower()
+    is_html = (not lower_type) or ("html" in lower_type) or ("<html" in lower_body)
+
+    if str(cf_mitigated or "").strip().lower() == "challenge":
+        return (
+            True,
+            "cloudflare",
+            "Trang này đang bật màn hình kiểm tra Cloudflare. Ứng dụng không tự vượt chống bot — hãy mở liên kết bằng trình duyệt để đọc trực tiếp.",
+        )
+    if status == 429:
+        return (
+            True,
+            "rate_limit",
+            "Trang nguồn đang giới hạn tốc độ truy cập (HTTP 429). Vui lòng đợi một lúc rồi thử lại.",
+        )
+    if status == 401:
+        return (
+            True,
+            "auth",
+            "Trang này yêu cầu đăng nhập (HTTP 401). Hãy mở trong trình duyệt nếu bạn có tài khoản.",
+        )
+    if status == 402:
+        return True, "paywall", "Nội dung này nằm sau tường trả phí (HTTP 402)."
+
+    has_cf = any(m in lower_body for m in _CF_MARKERS) or (
+        "cloudflare" in lower_server and status in (403, 503) and is_html
+    )
+    if is_html and (status in (403, 503) or len(lower_body) < 15000) and has_cf:
+        return (
+            True,
+            "cloudflare",
+            "Trang này đang được Cloudflare bảo vệ bằng thử thách trình duyệt. Ứng dụng không tự vượt chống bot — hãy mở bằng trình duyệt.",
+        )
+
+    has_captcha = any(m in lower_body for m in _CAPTCHA_MARKERS)
+    if is_html and has_captcha and (status in (403, 429, 503) or len(lower_body) < 16000):
+        return (
+            True,
+            "captcha",
+            "Trang này yêu cầu xác minh CAPTCHA/anti-bot. Ứng dụng không giải hoặc vượt CAPTCHA — hãy mở bằng trình duyệt.",
+        )
+
+    if status == 403:
+        return (
+            True,
+            "forbidden",
+            "Trang nguồn từ chối truy cập (HTTP 403). Có thể trang chặn tải ngoài hoặc yêu cầu trình duyệt.",
+        )
+
+    if is_html and status in (200, 403) and len(lower_body) < 10000 and any(m in lower_body for m in _AUTH_MARKERS):
+        return (
+            True,
+            "auth",
+            "Trang có vẻ yêu cầu đăng nhập để xem nội dung. Hãy mở liên kết bằng trình duyệt.",
+        )
+
+    return False, "", ""
+
+
+def _fetch_external_source(
+    url_str: str,
+    charset_hint: str | None = None,
+    accept: str | None = None,
+    accept_language: str | None = None,
+    max_bytes: int = MAX_SOURCE_BYTES,
+) -> dict:
+    capped = max(1024, min(int(max_bytes or MAX_SOURCE_BYTES), MAX_SOURCE_BYTES))
+    accept_hdr = str(accept or "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8").strip()
+    lang_hdr = str(accept_language or "vi,en;q=0.9,ja;q=0.8,zh-CN;q=0.8").strip()
+    if "\r" in accept_hdr or "\n" in accept_hdr or "\r" in lang_hdr or "\n" in lang_hdr:
+        raise ValueError("Header yêu cầu chứa ký tự không hợp lệ")
+
+    current_url = str(url_str or "").strip()
+    ctx = ssl.create_default_context()
+    redirects = 0
+
+    while True:
+        _, host, port, path = _validate_source_url(current_url)
+        pinned_ip = _resolve_public_source_ip(host, port)
+        conn = _PinnedHTTPSConnection(host, port, pinned_ip, SOURCE_TIMEOUT_SEC, ctx)
+        try:
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": "TieuThuVien/3.0 (Local-First Reader)",
+                    "Accept": accept_hdr[:256],
+                    "Accept-Language": lang_hdr[:128],
+                    "Accept-Encoding": "gzip, deflate, identity",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            status = resp.status
+            location = resp.getheader("Location") or ""
+            content_type = resp.getheader("Content-Type") or ""
+            content_encoding = resp.getheader("Content-Encoding") or ""
+            server_hdr = resp.getheader("Server") or ""
+            cf_mitigated = resp.getheader("CF-Mitigated") or ""
+
+            if status in (301, 302, 303, 307, 308) and location.strip():
+                if redirects >= SOURCE_MAX_REDIRECTS:
+                    raise RuntimeError("Nguồn truyện chuyển hướng quá nhiều lần")
+                next_url = urljoin(current_url, location.strip())
+                _validate_source_url(next_url)
+                current_url = next_url
+                redirects += 1
+                continue
+
+            raw_bytes = resp.read(capped + 1)
+            if len(raw_bytes) > capped:
+                raise OverflowError("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        decompressed = _decompress_source_body(raw_bytes, content_encoding, capped)
+        text, charset_label = _decode_source_bytes(decompressed, content_type, charset_hint)
+        blocked, blocked_kind, blocked_msg = _detect_source_block(
+            status=status,
+            content_type=content_type,
+            server=server_hdr,
+            cf_mitigated=cf_mitigated,
+            body_sample=text[:16384],
+        )
+        return {
+            "ok": True,
+            "status": status,
+            "finalUrl": current_url,
+            "contentType": content_type,
+            "charset": charset_label,
+            "body": "" if blocked else text,
+            "bytes": len(decompressed),
+            "blocked": blocked,
+            "blockedKind": blocked_kind,
+            "blockedMessage": blocked_msg,
+        }
+
+
 def has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -398,6 +846,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 "rapidocr": has_module("rapidocr_onnxruntime") or has_module("rapidocr"),
                 "cbr_tool": cbr_kind,
                 "webdav_proxy": True,
+                "source_proxy": True,
             })
             return
         if clean_path == "/api/tts/voices":
@@ -661,10 +1110,51 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 except Exception:
                     pass
 
+    def _handle_source_fetch_post(self) -> None:
+        """Stateless zero-log HTTPS GET proxy on 127.0.0.1 for external reading sources."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 16384:
+            self._send_json(400, {"ok": False, "error": "Kích thước yêu cầu không hợp lệ"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON yêu cầu không hợp lệ"})
+            return
+        if not isinstance(req, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+        try:
+            result = _fetch_external_source(
+                url_str=str(req.get("url") or ""),
+                charset_hint=req.get("charset") if isinstance(req.get("charset"), str) else None,
+                accept=req.get("accept") if isinstance(req.get("accept"), str) else None,
+                accept_language=req.get("acceptLanguage") if isinstance(req.get("acceptLanguage"), str) else None,
+                max_bytes=req.get("maxBytes") if isinstance(req.get("maxBytes"), int) else MAX_SOURCE_BYTES,
+            )
+            self._send_json(200, result)
+        except PermissionError as exc:
+            self._send_json(403, {"ok": False, "error": str(exc)})
+        except OverflowError as exc:
+            self._send_json(413, {"ok": False, "error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        except ssl.SSLError:
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi kết nối nguồn truyện"})
+        except (OSError, TimeoutError, http.client.HTTPException, RuntimeError):
+            # Intentionally never echo target URL or sensitive details
+            self._send_json(502, {"ok": False, "error": "Không thể tải nội dung từ nguồn truyện"})
+
     def do_POST(self) -> None:
         clean_path = self.path.split("?", 1)[0]
         if clean_path == "/api/webdav/proxy":
             self._handle_webdav_proxy_post()
+            return
+        if clean_path == "/api/source/fetch":
+            self._handle_source_fetch_post()
             return
         if clean_path == "/api/ocr":
             self._handle_ocr_post()
@@ -735,8 +1225,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
         })
 
     def log_message(self, format: str, *args) -> None:
-        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV proxy calls, URLs, or auth metadata
-        if str(self.path or "").startswith("/api/webdav/"):
+        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV or external source calls/URLs
+        path = str(self.path or "")
+        if path.startswith("/api/webdav/") or path.startswith("/api/source/"):
             return
         sys.stdout.write(f"[TTV] {self.address_string()} - {format % args}\n")
 

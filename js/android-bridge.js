@@ -183,6 +183,122 @@ export async function androidWebDavRequest({ method, url, auth, depth, contentTy
   };
 }
 
+let sourceProxyAvailable = null;
+
+export async function isSourceProxyAvailable() {
+  if (isAndroidApp()) return true;
+  if (sourceProxyAvailable !== null) return sourceProxyAvailable;
+  try {
+    const res = await fetch('./api/health', { cache: 'no-store' });
+    if (!res.ok) {
+      sourceProxyAvailable = false;
+      return false;
+    }
+    const data = await res.json();
+    sourceProxyAvailable = Boolean(data?.source_proxy);
+    return sourceProxyAvailable;
+  } catch (_) {
+    sourceProxyAvailable = false;
+    return false;
+  }
+}
+
+export async function androidSourceFetch({ url, charset = 'auto', accept, acceptLanguage, maxBytes } = {}) {
+  if (!isAndroidApp()) {
+    throw new Error('Không chạy trong môi trường Android');
+  }
+  const requestId = nextReqId('src');
+  const payload = JSON.stringify({
+    url: String(url || '').trim(),
+    charset: charset || 'auto',
+    accept: accept || null,
+    acceptLanguage: acceptLanguage || null,
+    maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : null
+  });
+  const wait = waitForNativeEvent(
+    'ttv-native-source-result',
+    requestId,
+    30_000,
+    'Hết thời gian chờ phản hồi từ nguồn truyện trên Android'
+  );
+  window.TtvAndroid.sourceFetch(requestId, payload);
+  const detail = await wait;
+  if (!detail.ok) {
+    throw new Error(detail.error || 'Không thể tải nội dung từ nguồn truyện');
+  }
+  return {
+    ok: true,
+    status: Number(detail.status) || 0,
+    finalUrl: String(detail.finalUrl || url || ''),
+    contentType: String(detail.contentType || ''),
+    charset: String(detail.charset || 'utf-8'),
+    body: String(detail.body || ''),
+    bytes: Number(detail.bytes) || 0,
+    blocked: Boolean(detail.blocked),
+    blockedKind: String(detail.blockedKind || ''),
+    blockedMessage: String(detail.blockedMessage || ''),
+    via: 'android-native'
+  };
+}
+
+/**
+ * Unified zero-log HTTPS GET fetcher for external reading sources:
+ *  - Android APK: delegates to NativeHttpBridge (HTTPS-only, SSRF-guarded, charset-aware).
+ *  - Local Web/PWA with server.py: delegates to POST ./api/source/fetch.
+ */
+export async function fetchExternalSource({ url, charset = 'auto', accept, acceptLanguage, maxBytes } = {}) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) throw new Error('Thiếu URL nguồn truyện');
+  if (!/^https:\/\//i.test(cleanUrl)) {
+    throw new Error('Chỉ cho phép tải nguồn truyện qua HTTPS để bảo mật');
+  }
+
+  if (isAndroidApp()) {
+    return androidSourceFetch({ url: cleanUrl, charset, accept, acceptLanguage, maxBytes });
+  }
+
+  const hasProxy = await isSourceProxyAvailable();
+  if (!hasProxy) {
+    throw new Error(
+      'Cần chạy server.py cục bộ (Mo-TieuThuVien.bat) hoặc dùng bản Android APK để tải nguồn truyện ngoài không bị chặn CORS.'
+    );
+  }
+
+  const res = await fetch('./api/source/fetch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: cleanUrl,
+      charset: charset || 'auto',
+      accept: accept || undefined,
+      acceptLanguage: acceptLanguage || undefined,
+      maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+    })
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (_) {
+    throw new Error(`Proxy cục bộ trả về lỗi HTTP ${res.status}`);
+  }
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Không thể tải nguồn truyện (HTTP ${res.status})`);
+  }
+  return {
+    ok: true,
+    status: Number(data.status) || 0,
+    finalUrl: String(data.finalUrl || cleanUrl),
+    contentType: String(data.contentType || ''),
+    charset: String(data.charset || 'utf-8'),
+    body: String(data.body || ''),
+    bytes: Number(data.bytes) || 0,
+    blocked: Boolean(data.blocked),
+    blockedKind: String(data.blockedKind || ''),
+    blockedMessage: String(data.blockedMessage || ''),
+    via: 'local-proxy'
+  };
+}
+
 export function getAndroidTtsVoices() {
   if (!isAndroidApp()) return [];
   try {

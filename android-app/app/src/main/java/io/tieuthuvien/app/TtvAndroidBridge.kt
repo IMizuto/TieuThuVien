@@ -16,6 +16,7 @@ class TtvAndroidBridge(private val host: Host) {
         fun onTtsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float)
         fun onTtsStop()
         fun onWebDavRequest(requestId: String, payloadJson: String)
+        fun onSourceFetch(requestId: String, payloadJson: String)
         fun onGetUpdateStateJson(): String
         fun onCheckUpdate()
         fun onDownloadAndInstallUpdate()
@@ -58,6 +59,11 @@ class TtvAndroidBridge(private val host: Host) {
     @JavascriptInterface
     fun webdavRequest(requestId: String, payloadJson: String) {
         host.onWebDavRequest(requestId, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun sourceFetch(requestId: String, payloadJson: String) {
+        host.onSourceFetch(requestId, payloadJson)
     }
 
     @JavascriptInterface

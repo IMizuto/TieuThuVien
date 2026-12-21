@@ -1172,8 +1172,9 @@ export function createLibrary({
   async function openById(id) {
     const meta = cachedBooks.find((b) => b.id === id);
     if (!meta) return;
-    const blob = await getBookFile(id);
-    if (!blob) {
+    const isWeb = String(meta.format || '').toLowerCase() === 'web';
+    const blob = isWeb ? null : await getBookFile(id);
+    if (!isWeb && !blob) {
       onToast?.('Chưa có tệp sách trên máy này — hãy dùng "Thêm sách" để nạp lại tệp gốc (tiến độ đã đồng bộ sẽ tự ghép)');
       return;
     }
