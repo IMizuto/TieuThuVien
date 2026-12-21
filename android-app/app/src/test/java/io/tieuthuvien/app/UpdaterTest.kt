@@ -152,6 +152,24 @@ class UpdaterTest {
         assertEquals(expected, HashUtils.sha256Hex(f))
     }
 
+    @Test
+    fun describeHttpErrorProvidesClearVietnameseMessages() {
+        val msg404 = Updater.describeHttpError(404)
+        assertTrue(msg404.contains("GitHub Releases"))
+        assertTrue(msg404.contains("404"))
+
+        val msg403 = Updater.describeHttpError(403)
+        assertTrue(msg403.contains("403"))
+
+        val msg502 = Updater.describeHttpError(502)
+        assertTrue(msg502.contains("502"))
+    }
+
+    @Test
+    fun stagingApkSuffixUsesApkExtension() {
+        assertEquals(".apk", Updater.STAGING_APK_SUFFIX)
+    }
+
     private fun feed(
         notes: String = "Ghi chú",
         extraFields: String = "",

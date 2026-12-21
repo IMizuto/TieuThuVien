@@ -17,6 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -352,20 +353,30 @@ class Updater(private val context: Context) {
 
     suspend fun downloadAndVerify(info: UpdateInfo, onProgress: (Float?) -> Unit): File {
         readyApk(info)?.let {
+            savePendingUpdate(info)
             onProgress(1f)
             return it
         }
-        clearCache()
-        updateDir.mkdirs()
-        val temp = File(updateDir, "download-${info.versionCode}.tmp")
         val target = File(updateDir, "update-${info.versionCode}.apk")
+        var temp: File? = null
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            openHttps(info.apkUrl) { conn ->
+            val downloaded = openHttps(info.apkUrl) { conn ->
                 val totalLength = conn.contentLengthLong.takeIf { it > 0L }
+                require(totalLength == null || totalLength <= MAX_APK_BYTES) {
+                    "Tệp cài đặt vượt quá giới hạn 150 MB."
+                }
                 var copied = 0L
                 conn.inputStream.use { input ->
-                    temp.outputStream().buffered().use { output ->
+                    updateDir.mkdirs()
+                    // Keep .apk extension so PackageManager.getPackageArchiveInfo works on modern Android
+                    val stagingFile = File.createTempFile(
+                        "download-${info.versionCode}-",
+                        STAGING_APK_SUFFIX,
+                        updateDir
+                    )
+                    temp = stagingFile
+                    stagingFile.outputStream().buffered().use { output ->
                         val buf = ByteArray(DEFAULT_BUFFER_SIZE * 2)
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -378,49 +389,74 @@ class Updater(private val context: Context) {
                             onProgress(totalLength?.let { (copied.toFloat() / it).coerceIn(0f, 1f) })
                         }
                     }
+                    stagingFile
                 }
             }
             val actualHash = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
             require(actualHash.equals(info.sha256, ignoreCase = true)) {
                 "Tệp cập nhật bị hỏng hoặc không khớp mã SHA-256."
             }
-            verifyApkPackageAndSignature(temp, info.versionCode)
-            if (target.exists()) target.delete()
-            check(temp.renameTo(target)) { "Không lưu được tệp cài đặt." }
+            verifyApkPackageAndSignature(downloaded, info.versionCode)
+            currentCoroutineContext().ensureActive()
+            updateDir.mkdirs()
+            try {
+                Files.move(
+                    downloaded.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                if (target.exists()) target.delete()
+                check(downloaded.renameTo(target)) { "Không lưu được tệp cài đặt." }
+            }
             savePendingUpdate(info)
+            updateDir.listFiles()?.forEach { file ->
+                if (file != target && file.name.startsWith("update-") && file.name.endsWith(".apk")) {
+                    file.delete()
+                }
+            }
             onProgress(1f)
             return target
-        } catch (failure: Exception) {
-            temp.delete()
-            throw failure
+        } finally {
+            temp?.delete()
         }
     }
 
-    fun installApk(apkFile: File): Boolean {
-        if (!context.packageManager.canRequestPackageInstalls()) {
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+    fun installApk(apkFile: File, expectedVersionCode: Int = 0): Boolean {
+        if (expectedVersionCode > 0) verifyApkPackageAndSignature(apkFile, expectedVersionCode)
+        val canInstall = context.packageManager.canRequestPackageInstalls()
+        val intent = if (canInstall) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            return false
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val errMsg = if (canInstall) {
+            "Không mở được trình cài đặt APK trên thiết bị."
+        } else {
+            "Không mở được cài đặt quyền cài ứng dụng từ nguồn này."
         }
         try {
             context.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
-            throw IllegalStateException("Không mở được trình cài đặt APK trên thiết bị.", e)
+            throw IllegalStateException(errMsg, e)
+        } catch (e: SecurityException) {
+            throw IllegalStateException(errMsg, e)
         }
-        return true
+        return canInstall
     }
 
     private suspend fun <T> openHttps(startUrl: String, block: suspend (HttpURLConnection) -> T): T {
-        var current = startUrl
-        repeat(MAX_REDIRECTS) {
+        var current = startUrl.trim()
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            currentCoroutineContext().ensureActive()
             require(UpdateFeedParser.isAllowedUpdateUrl(current)) {
                 "Liên kết cập nhật phải dùng HTTPS từ máy chủ GitHub được phép."
             }
@@ -428,24 +464,37 @@ class Updater(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 20_000
+                useCaches = false
                 setRequestProperty("Accept", "application/json, application/octet-stream")
                 setRequestProperty("User-Agent", "TieuThuVien-Android/${BuildConfig.VERSION_NAME}")
             }
             try {
                 val code = conn.responseCode
-                if (code in 300..399) {
+                if (code in REDIRECT_CODES) {
+                    if (hop >= MAX_REDIRECTS) throw IOException("Chuyển hướng quá nhiều lần.")
                     val next = conn.getHeaderField("Location")
-                        ?: error("Máy chủ chuyển hướng thiếu địa chỉ.")
-                    current = URL(URL(current), next).toString()
+                        ?: throw IOException("Máy chủ chuyển hướng thiếu địa chỉ.")
+                    current = URI(current).resolve(next).toString()
                 } else {
-                    require(code in 200..299) { "Máy chủ phản hồi lỗi (HTTP $code)." }
+                    require(code in 200..299) { describeHttpError(code) }
                     return block(conn)
                 }
             } finally {
                 conn.disconnect()
             }
         }
-        error("Chuyển hướng quá nhiều lần.")
+        throw IOException("Chuyển hướng quá nhiều lần.")
+    }
+
+    companion object {
+        internal const val STAGING_APK_SUFFIX = ".apk"
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+        internal fun describeHttpError(statusCode: Int): String = when (statusCode) {
+            404 -> "Chưa tìm thấy bản phát hành công khai trên GitHub Releases (HTTP 404)."
+            403 -> "GitHub từ chối truy cập hoặc vượt giới hạn yêu cầu (HTTP 403)."
+            else -> "Máy chủ phản hồi lỗi (HTTP $statusCode)."
+        }
     }
 }
 
