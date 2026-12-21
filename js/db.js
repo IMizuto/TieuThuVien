@@ -1,11 +1,15 @@
-/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v2)
+/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v3)
  * Keeps book metadata separate from raw Blob files to stay light on 8 GB RAM.
  * v2 adds `glossary` (two-tier: bookId or '*') & `dictCache` stores without touching v1 data.
+ * v3 adds `chapterKey` index on `translations` plus `manual`/dynamic-glossary fields (additive, lossless).
  */
 
 const DB_NAME = 'ttv-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const FP_CHUNK_BYTES = 65536;
+
+export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
+const TRANSIENT_TR_RE = /^(Đang dịch|Đang thử lại|Lỗi dịch|Lỗi:)/i;
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -140,6 +144,12 @@ function openDB() {
       if (!db.objectStoreNames.contains('translations')) {
         const tr = db.createObjectStore('translations', { keyPath: 'key' });
         tr.createIndex('bookId', 'bookId', { unique: false });
+        tr.createIndex('chapterKey', 'chapterKey', { unique: false });
+      } else if (req.transaction) {
+        const tr = req.transaction.objectStore('translations');
+        if (!tr.indexNames.contains('chapterKey')) {
+          tr.createIndex('chapterKey', 'chapterKey', { unique: false });
+        }
       }
       if (!db.objectStoreNames.contains('ocrCache')) {
         const ocr = db.createObjectStore('ocrCache', { keyPath: 'key' });
@@ -336,7 +346,84 @@ export async function deleteBookmark(id) {
   await txDone(tx);
 }
 
-/* ---- Translations cache CRUD (ttv-db v1 `translations` store) ---- */
+/* ---- Translations cache CRUD (ttv-db v3 `translations` store) ---- */
+
+export function makeChapterKey(bookId, chapterId) {
+  return `${bookId || '_global'}::${chapterId || 'ch0'}`;
+}
+
+export function makeSegmentKey(bookId, chapterId, id) {
+  return `${makeChapterKey(bookId, chapterId)}::${String(id ?? '0')}`;
+}
+
+export function isTransientTranslationText(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return true;
+  return TRANSIENT_TR_RE.test(s);
+}
+
+export function normalizeTranslationRecord(record, now = Date.now()) {
+  if (!record || !record.key) return null;
+  const dst = String(record.dst ?? record.vi ?? '').trim();
+  if (!dst || isTransientTranslationText(dst)) return null;
+  const hasChapterId = record.chapterId !== undefined && record.chapterId !== null && String(record.chapterId) !== '';
+  const createdAt = Number(record.createdAt) || Number(record.updatedAt) || now;
+  const updatedAt = Number(record.updatedAt) || Number(record.createdAt) || now;
+  const out = {
+    ...record,
+    key: String(record.key),
+    bookId: record.bookId || '_global',
+    dst,
+    manual: Boolean(record.manual),
+    createdAt,
+    updatedAt
+  };
+  if (hasChapterId) {
+    out.chapterId = String(record.chapterId);
+    out.chapterKey = record.chapterKey ? String(record.chapterKey) : makeChapterKey(out.bookId, out.chapterId);
+  }
+  return out;
+}
+
+export function normalizeGlossaryRecord(item, now = Date.now()) {
+  if (!item) return null;
+  const src = String(item.src ?? item.raw ?? '').trim();
+  const dst = String(item.dst ?? item.vi ?? '').trim();
+  if (!src || !dst) return null;
+
+  const rawAliases = Array.isArray(item.aliases)
+    ? item.aliases
+    : (typeof item.aliases === 'string' && item.aliases.trim()
+      ? item.aliases.split(/[,;]+/)
+      : []);
+  const seen = new Set([src.toLowerCase()]);
+  const aliases = [];
+  for (const a of rawAliases) {
+    const clean = String(a ?? '').trim();
+    if (!clean) continue;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    aliases.push(clean);
+  }
+
+  const type = GLOSSARY_TYPES.includes(item.type) ? item.type : 'term';
+  const status = item.status === 'auto' ? 'auto' : 'locked';
+  return {
+    id: item.id || uid('gl'),
+    bookId: item.bookId || '*',
+    src,
+    dst,
+    aliases,
+    type,
+    note: String(item.note || '').trim(),
+    status,
+    pinned: Boolean(item.pinned),
+    caseSensitive: Boolean(item.caseSensitive),
+    createdAt: Number(item.createdAt) || Number(item.updatedAt) || now,
+    updatedAt: Number(item.updatedAt) || now
+  };
+}
 
 export async function getTranslation(key) {
   const db = await openDB();
@@ -353,7 +440,7 @@ export async function getTranslationsByKeys(keys = []) {
   await Promise.all(
     keys.map((k) =>
       reqToPromise(store.get(k)).then((rec) => {
-        if (rec && typeof rec.dst === 'string') map.set(k, rec);
+        if (rec && typeof rec.dst === 'string' && !isTransientTranslationText(rec.dst)) map.set(k, rec);
       })
     )
   );
@@ -361,21 +448,60 @@ export async function getTranslationsByKeys(keys = []) {
   return map;
 }
 
+export async function getTranslationsByChapter(bookId, chapterId) {
+  const db = await openDB();
+  const tx = db.transaction('translations', 'readonly');
+  return reqToPromise(tx.objectStore('translations').index('chapterKey').getAll(makeChapterKey(bookId, chapterId)));
+}
+
+export async function deleteTranslationsByChapter(bookId, chapterId, { keepManual = true } = {}) {
+  const db = await openDB();
+  const readTx = db.transaction('translations', 'readonly');
+  const items = await reqToPromise(readTx.objectStore('translations').index('chapterKey').getAll(makeChapterKey(bookId, chapterId)));
+  await txDone(readTx);
+  if (!items.length) return { deleted: 0, keptManual: 0 };
+  const toDelete = [];
+  let keptManual = 0;
+  for (const rec of items) {
+    if (keepManual && rec?.manual) {
+      keptManual++;
+      continue;
+    }
+    toDelete.push(rec.key);
+  }
+  if (!toDelete.length) return { deleted: 0, keptManual };
+  const delTx = db.transaction('translations', 'readwrite');
+  const store = delTx.objectStore('translations');
+  toDelete.forEach((k) => store.delete(k));
+  await txDone(delTx);
+  return { deleted: toDelete.length, keptManual };
+}
+
 export async function putTranslation(record) {
+  const clean = normalizeTranslationRecord(record);
+  if (!clean) return null;
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
-  tx.objectStore('translations').put(record);
+  tx.objectStore('translations').put(clean);
   await txDone(tx);
-  return record;
+  return clean;
 }
 
 export async function putTranslationsBatch(records = []) {
-  if (!records.length) return;
+  if (!records.length) return 0;
+  const now = Date.now();
+  const valid = [];
+  for (const rec of records) {
+    const clean = normalizeTranslationRecord(rec, now);
+    if (clean) valid.push(clean);
+  }
+  if (!valid.length) return 0;
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
   const store = tx.objectStore('translations');
-  records.forEach((rec) => store.put(rec));
+  valid.forEach((rec) => store.put(rec));
   await txDone(tx);
+  return valid.length;
 }
 
 export async function getTranslationsByBook(bookId) {
@@ -479,18 +605,10 @@ export async function listGlossary(bookId = null) {
 }
 
 export async function putGlossaryItem(item) {
-  const db = await openDB();
   const now = Date.now();
-  const record = {
-    id: item.id || uid('gl'),
-    bookId: item.bookId || '*',
-    src: String(item.src || '').trim(),
-    dst: String(item.dst || '').trim(),
-    note: String(item.note || '').trim(),
-    caseSensitive: Boolean(item.caseSensitive),
-    createdAt: item.createdAt || now,
-    updatedAt: now
-  };
+  const record = normalizeGlossaryRecord({ ...item, updatedAt: now }, now);
+  if (!record) return null;
+  const db = await openDB();
   const tx = db.transaction('glossary', 'readwrite');
   tx.objectStore('glossary').put(record);
   await txDone(tx);
@@ -499,29 +617,19 @@ export async function putGlossaryItem(item) {
 
 export async function putGlossaryBatch(items = []) {
   if (!items.length) return 0;
-  const db = await openDB();
   const now = Date.now();
+  const valid = [];
+  for (const item of items) {
+    const record = normalizeGlossaryRecord(item, now);
+    if (record) valid.push(record);
+  }
+  if (!valid.length) return 0;
+  const db = await openDB();
   const tx = db.transaction('glossary', 'readwrite');
   const store = tx.objectStore('glossary');
-  let count = 0;
-  for (const item of items) {
-    const src = String(item?.src || '').trim();
-    const dst = String(item?.dst || '').trim();
-    if (!src || !dst) continue;
-    store.put({
-      id: item.id || uid('gl'),
-      bookId: item.bookId || '*',
-      src,
-      dst,
-      note: String(item.note || '').trim(),
-      caseSensitive: Boolean(item.caseSensitive),
-      createdAt: item.createdAt || now,
-      updatedAt: item.updatedAt || now
-    });
-    count++;
-  }
+  valid.forEach((record) => store.put(record));
   await txDone(tx);
-  return count;
+  return valid.length;
 }
 
 export async function deleteGlossaryItem(id) {
@@ -623,6 +731,20 @@ function remapPrefixedKey(key, prefix, oldBookId, newBookId) {
   const needle = `${prefix}|${oldBookId}|`;
   if (k.startsWith(needle)) {
     return `${prefix}|${newBookId}|${k.slice(needle.length)}`;
+  }
+  return k;
+}
+
+function remapTranslationKey(key, oldBookId, newBookId) {
+  const k = String(key || '');
+  if (!oldBookId || !newBookId || oldBookId === newBookId) return k;
+  const legacyNeedle = `tr1|${oldBookId}|`;
+  if (k.startsWith(legacyNeedle)) {
+    return `tr1|${newBookId}|${k.slice(legacyNeedle.length)}`;
+  }
+  const v3Needle = `${oldBookId}::`;
+  if (k.startsWith(v3Needle)) {
+    return `${newBookId}::${k.slice(v3Needle.length)}`;
   }
   return k;
 }
@@ -776,19 +898,48 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     }
   }
 
-  // Translations cache
+  // Translations cache (legacy v1 `tr1|...` and v3 `bookId::chapterId::id`, manual-safe)
   const trByKey = new Map();
   localTranslations.forEach((tr) => { if (tr && tr.key) trByKey.set(tr.key, tr); });
   const translationsToPutMap = new Map();
   for (const inc of Array.isArray(incomingState.translations) ? incomingState.translations : []) {
     if (!inc || !inc.key) continue;
-    const newBookId = inc.bookId ? remapBookId(inc.bookId) : inc.bookId;
-    const newKey = remapPrefixedKey(inc.key, 'tr1', inc.bookId, newBookId);
+    if (isTransientTranslationText(inc.dst ?? inc.vi)) continue;
+    const oldBookId = inc.bookId;
+    const newBookId = oldBookId ? remapBookId(oldBookId) : oldBookId;
+    const newKey = remapTranslationKey(inc.key, oldBookId, newBookId);
+    const oldChapKey = inc.chapterKey ? String(inc.chapterKey) : '';
+    const newChapKey = oldChapKey && oldBookId && newBookId && oldBookId !== newBookId && oldChapKey.startsWith(`${oldBookId}::`)
+      ? `${newBookId}::${oldChapKey.slice(oldBookId.length + 2)}`
+      : (oldChapKey || (inc.chapterId !== undefined && inc.chapterId !== null && String(inc.chapterId) !== '' ? makeChapterKey(newBookId, inc.chapterId) : ''));
+    const normalized = normalizeTranslationRecord({
+      ...inc,
+      key: newKey,
+      bookId: newBookId,
+      ...(newChapKey ? { chapterKey: newChapKey } : {})
+    });
+    if (!normalized) continue;
     const loc = trByKey.get(newKey);
-    if (!loc || (Number(inc.createdAt) || 0) > (Number(loc.createdAt) || 0)) {
-      const rec = { ...inc, key: newKey, bookId: newBookId };
-      trByKey.set(newKey, rec);
-      translationsToPutMap.set(newKey, rec);
+    if (!loc) {
+      trByKey.set(newKey, normalized);
+      translationsToPutMap.set(newKey, normalized);
+    } else {
+      const locManual = Boolean(loc.manual);
+      const incManual = Boolean(normalized.manual);
+      let takeInc = false;
+      if (locManual && !incManual) {
+        takeInc = false;
+      } else if (!locManual && incManual) {
+        takeInc = true;
+      } else {
+        const locTs = Number(loc.updatedAt || loc.createdAt || 0);
+        const incTs = Number(normalized.updatedAt || normalized.createdAt || 0);
+        takeInc = incTs > locTs;
+      }
+      if (takeInc) {
+        trByKey.set(newKey, normalized);
+        translationsToPutMap.set(newKey, normalized);
+      }
     }
   }
 
@@ -808,7 +959,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     }
   }
 
-  // Glossary (two-tier)
+  // Glossary (two-tier + dynamic auto/locked protection)
   const glById = new Map();
   const glBySig = new Map();
   const indexGl = (g) => {
@@ -819,24 +970,24 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   localGlossary.forEach(indexGl);
   const glossaryToPutMap = new Map();
   for (const inc of Array.isArray(incomingState.glossary) ? incomingState.glossary : []) {
-    const src = String(inc?.src || '').trim();
-    const dst = String(inc?.dst || '').trim();
-    if (!src || !dst) continue;
-    const newBookId = (inc.bookId && inc.bookId !== '*') ? remapBookId(inc.bookId) : '*';
-    const candidate = {
-      ...inc,
-      id: inc.id || uid('gl'),
-      bookId: newBookId,
-      src,
-      dst,
-      note: String(inc.note || '').trim(),
-      caseSensitive: Boolean(inc.caseSensitive)
-    };
+    const newBookId = (inc?.bookId && inc.bookId !== '*') ? remapBookId(inc.bookId) : '*';
+    const candidate = normalizeGlossaryRecord({ ...inc, bookId: newBookId });
+    if (!candidate) continue;
     const loc = glBySig.get(glSig(candidate)) || glById.get(candidate.id) || null;
     if (loc) {
-      const locTs = Number(loc.updatedAt || loc.createdAt || 0);
-      const incTs = Number(candidate.updatedAt || candidate.createdAt || 0);
-      if (incTs > locTs) {
+      const locIsAuto = loc.status === 'auto';
+      const incIsAuto = candidate.status === 'auto';
+      let takeInc = false;
+      if (!locIsAuto && incIsAuto) {
+        takeInc = false;
+      } else if (locIsAuto && !incIsAuto) {
+        takeInc = true;
+      } else {
+        const locTs = Number(loc.updatedAt || loc.createdAt || 0);
+        const incTs = Number(candidate.updatedAt || candidate.createdAt || 0);
+        takeInc = incTs > locTs;
+      }
+      if (takeInc) {
         const updated = { ...loc, ...candidate, id: loc.id, bookId: newBookId };
         indexGl(updated);
         glossaryToPutMap.set(updated.id, updated);

@@ -14,6 +14,7 @@ import { createReader } from './js/reader.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
+  DEFAULT_FALLBACK_MODELS,
   getTranslatePrefs,
   saveTranslatePrefs,
   getApiKey,
@@ -214,6 +215,9 @@ function initPrefs() {
   const btnToggleKey = document.getElementById('btn-toggle-key');
   const modelInput = document.getElementById('pref-model');
   const modelHint = document.getElementById('pref-model-hint');
+  const fallbackInput = document.getElementById('pref-fallback-models');
+  const batchDelayInput = document.getElementById('pref-batch-delay');
+  const autoGlossaryInput = document.getElementById('pref-auto-glossary');
   const ollamaUrlInput = document.getElementById('pref-ollama-url');
   const btnTest = document.getElementById('btn-test-translate');
   const testResult = document.getElementById('tr-test-result');
@@ -246,6 +250,17 @@ function initPrefs() {
     }
     if (modelHint && info.defaultModel) {
       modelHint.textContent = `Mặc định: ${info.defaultModel}`;
+    }
+    if (fallbackInput) {
+      const defFb = DEFAULT_FALLBACK_MODELS[p] || [];
+      fallbackInput.placeholder = defFb.length ? defFb.join(', ') : 'vd: model-du-phong-1, model-du-phong-2';
+      fallbackInput.value = (curTr.fallbackModels?.[p] || []).join(', ');
+    }
+    if (batchDelayInput) {
+      batchDelayInput.value = String(Number(((curTr.batchDelayMs ?? 4500) / 1000).toFixed(1)));
+    }
+    if (autoGlossaryInput) {
+      autoGlossaryInput.checked = curTr.autoLearnGlossary !== false;
     }
   };
 
@@ -293,6 +308,26 @@ function initPrefs() {
     const val = modelInput.value.trim() || PROVIDERS[p].defaultModel;
     saveTranslatePrefs({ models: { [p]: val } });
     showToast('Đã lưu model dịch');
+  });
+
+  fallbackInput?.addEventListener('change', () => {
+    const p = provider?.value || 'free';
+    if (!PROVIDERS[p]?.isLLM) return;
+    saveTranslatePrefs({ fallbackModels: { [p]: fallbackInput.value } });
+    showToast('Đã lưu chuỗi model dự phòng');
+  });
+
+  batchDelayInput?.addEventListener('change', () => {
+    const raw = Number(batchDelayInput.value);
+    const sec = Number.isFinite(raw) ? Math.max(0, Math.min(15, raw)) : 4.5;
+    batchDelayInput.value = String(sec);
+    saveTranslatePrefs({ batchDelayMs: Math.round(sec * 1000) });
+    showToast(`Đã lưu giãn cách lô: ${sec} giây`);
+  });
+
+  autoGlossaryInput?.addEventListener('change', () => {
+    saveTranslatePrefs({ autoLearnGlossary: Boolean(autoGlossaryInput.checked) });
+    showToast(autoGlossaryInput.checked ? 'Đã bật AI tự học Glossary' : 'Đã tắt AI tự học Glossary');
   });
 
   ollamaUrlInput?.addEventListener('change', () => {

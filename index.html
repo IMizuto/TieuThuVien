@@ -419,10 +419,19 @@
               </div>
             </div>
             <div class="tr-sheet-actions">
-              <button type="button" class="btn-mini btn-mini--active" id="btn-tr-run-chapter">Dịch xen kẽ chương</button>
+              <button type="button" class="btn-mini btn-mini--active" id="btn-tr-run-chapter">Dịch cả chương</button>
               <button type="button" class="btn-mini" id="btn-tr-cancel" hidden>Hủy</button>
+              <button type="button" class="btn-mini" id="btn-tr-retranslate">Dịch lại chương</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
               <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
+            </div>
+            <div class="tr-retranslate-confirm" id="tr-retranslate-confirm" hidden>
+              <p id="tr-retranslate-msg">Chương có bản dịch sửa tay. Bạn muốn giữ lại không?</p>
+              <div class="tr-retranslate-btns">
+                <button type="button" class="btn-mini btn-mini--active" id="btn-tr-re-keep">Giữ đoạn sửa tay</button>
+                <button type="button" class="btn-mini" id="btn-tr-re-all">Xóa hết &amp; dịch lại</button>
+                <button type="button" class="btn-mini" id="btn-tr-re-cancel">Hủy</button>
+              </div>
             </div>
             <div class="tr-sheet-progress" id="tr-sheet-progress" hidden aria-live="polite">
               <div class="tr-progress-track"><div class="tr-progress-fill" id="tr-progress-fill"></div></div>
@@ -480,8 +489,21 @@
                 <input type="text" class="field-input field-input--compact" id="gl-dst" placeholder="Bản quy ước (vd: Lâm Phàm)" aria-label="Bản dịch quy ước" required />
               </div>
               <div class="gl-form-row">
+                <select class="field-input field-input--compact" id="gl-type" aria-label="Loại thuật ngữ">
+                  <option value="term">Thuật ngữ</option>
+                  <option value="character">Nhân vật</option>
+                  <option value="place">Địa danh</option>
+                  <option value="skill">Kỹ năng</option>
+                  <option value="title">Danh hiệu</option>
+                </select>
+                <input type="text" class="field-input field-input--compact" id="gl-aliases" placeholder="Tên khác / biến thể (phẩy)" aria-label="Tên gọi khác" />
+              </div>
+              <div class="gl-form-row">
                 <input type="text" class="field-input field-input--compact" id="gl-note" placeholder="Ghi chú ngắn (tùy chọn)" aria-label="Ghi chú" />
+              </div>
+              <div class="gl-form-row gl-form-row--checks">
                 <label class="gl-check"><input type="checkbox" id="gl-case" /> Phân biệt hoa/thường</label>
+                <label class="gl-check"><input type="checkbox" id="gl-pinned" /> Ghim (luôn gửi)</label>
               </div>
               <div class="gl-form-actions">
                 <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách này</button>
@@ -710,6 +732,20 @@
               <input type="text" class="field-input" id="pref-model" autocomplete="off" spellcheck="false" placeholder="Mặc định theo nguồn" />
               <small id="pref-model-hint">Để trống sẽ dùng model mặc định nhẹ &amp; tiết kiệm.</small>
             </div>
+            <div class="byok-field" id="byok-fallback-row">
+              <label for="pref-fallback-models"><strong>Chuỗi model dự phòng (Fallback)</strong></label>
+              <input type="text" class="field-input" id="pref-fallback-models" autocomplete="off" spellcheck="false" placeholder="gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash-lite" />
+              <small id="pref-fallback-hint">Ngăn cách bằng dấu phẩy; tự chuyển khi model chính gặp HTTP 503/429.</small>
+            </div>
+            <div class="byok-field" id="byok-batch-row">
+              <label for="pref-batch-delay"><strong>Giãn cách giữa các lô (giây)</strong></label>
+              <input type="number" class="field-input field-input--compact" id="pref-batch-delay" min="0" max="15" step="0.5" value="4.5" />
+              <small>Khuyến nghị 4–6 giây cho Gemini Free tier để tránh chạm giới hạn RPM.</small>
+            </div>
+            <label class="backup-opt-label">
+              <input type="checkbox" id="pref-auto-glossary" checked />
+              <span>AI tự học tên riêng mới vào Glossary (không ghi đè mục đã Khóa)</span>
+            </label>
           </li>
 
           <li class="settings-row">

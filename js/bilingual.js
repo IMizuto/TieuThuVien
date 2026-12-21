@@ -16,13 +16,73 @@ import {
   saveTranslatePrefs,
   translateText,
   translateBatch,
-  explainTermWithAI
+  explainTermWithAI,
+  hashText,
+  chunkItemsForBatch,
+  lookupCachedChapterItems
 } from './translate.js';
+import {
+  getTranslationsByChapter,
+  getTranslationsByBook,
+  deleteTranslationsByChapter,
+  putTranslation,
+  makeChapterKey,
+  makeSegmentKey,
+  isTransientTranslationText
+} from './db.js';
 import { MAX_DICT_LEN, lookupTerm } from './dict.js';
 
 const MODE_KEY = 'ttv.bilingualMode';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
 const MAX_SELECT_LEN = 1500;
+const SKIP_SOURCE_TAGS = new Set(['RT', 'RP', 'SCRIPT', 'STYLE']);
+
+/**
+ * Pure source-text extractor: strips Japanese furigana (`<rt>`, `<rp>`), scripts/styles,
+ * and injected bilingual UI nodes while leaving `<ruby>` intact in the rendered DOM.
+ */
+export function extractCleanSourceText(el) {
+  if (!el) return '';
+  let buf = '';
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      buf += String(node.nodeValue ?? '');
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (SKIP_SOURCE_TAGS.has(tag)) return;
+    const cls = node.classList;
+    if (cls?.contains?.('ttv-bi-dst') || cls?.contains?.('ttv-bi-edit')) return;
+    const children = node.childNodes;
+    if (children && children.length) {
+      for (let i = 0; i < children.length; i++) walk(children[i]);
+    } else if (typeof node.textContent === 'string' && !node.childNodes) {
+      buf += node.textContent;
+    }
+  };
+  walk(el);
+  return buf.replace(/\s+/g, ' ').trim();
+}
+
+/** Reject volatile `blob:` URLs or empty IDs so IndexedDB chapter keys stay permanent. */
+export function normalizeStableChapterId(rawId = '') {
+  const s = String(rawId ?? '').trim();
+  if (!s || /^blob:/i.test(s)) return 'ch0';
+  return s.replace(/\s+/g, '_');
+}
+
+/** Compute sequential viewport window: active batch + up to `maxLookahead` next batches. */
+export function computeViewportWindowBatchIndices(visibleBatchIndex, totalBatches, maxLookahead = 1) {
+  const total = Math.max(0, Number(totalBatches) || 0);
+  if (total === 0) return [];
+  const start = Math.max(0, Math.min(total - 1, Number(visibleBatchIndex) || 0));
+  const end = Math.min(total - 1, start + Math.max(0, Number(maxLookahead) || 0));
+  const out = [];
+  for (let i = start; i <= end; i++) out.push(i);
+  return out;
+}
 
 function loadMode() {
   try {
@@ -139,6 +199,7 @@ export function createBilingualController({
   onSaveHighlight,
   onOpenGlossary,
   getGlossaryCount,
+  onGlossaryUpdated,
   onToast,
   onTranslateActiveChange
 }) {
@@ -178,8 +239,14 @@ export function createBilingualController({
   const sheetDstLang = document.getElementById('tr-sheet-dst');
   const sheetBtnRun = document.getElementById('btn-tr-run-chapter');
   const sheetBtnCancel = document.getElementById('btn-tr-cancel');
+  const sheetBtnRetranslate = document.getElementById('btn-tr-retranslate');
   const sheetBtnClear = document.getElementById('btn-tr-clear');
   const sheetBtnGlossary = document.getElementById('btn-tr-glossary');
+  const sheetReConfirm = document.getElementById('tr-retranslate-confirm');
+  const sheetReMsg = document.getElementById('tr-retranslate-msg');
+  const sheetReKeep = document.getElementById('btn-tr-re-keep');
+  const sheetReAll = document.getElementById('btn-tr-re-all');
+  const sheetReCancel = document.getElementById('btn-tr-re-cancel');
   const sheetGlossaryCount = document.getElementById('tr-glossary-count');
   const sheetProgressWrap = document.getElementById('tr-sheet-progress');
   const sheetProgressFill = document.getElementById('tr-progress-fill');
@@ -192,7 +259,7 @@ export function createBilingualController({
   const isWideViewport = () => window.matchMedia && window.matchMedia('(min-width: 768px)').matches;
 
   let mode = loadMode();
-  let currentCtx = null; // { root, doc, bookId, isIframe, iframe }
+  let currentCtx = null; // { root, doc, bookId, chapterId, isIframe, iframe }
   let boundDocs = new WeakSet();
   let activeAbort = null;
   let cardAbort = null;
@@ -200,6 +267,16 @@ export function createBilingualController({
   let cpTimer = null;
   let selDebounce = null;
   let runningChapter = false;
+  let runningMode = ''; // '' | 'full' | 'viewport'
+  let viewportObserver = null;
+  let viewportChunks = [];
+  let viewportPendingSet = new Set();
+  let viewportQueuedSet = new Set();
+  let viewportDoneSet = new Set();
+  let viewportQueue = [];
+  let viewportRunning = false;
+  let viewportCtxToken = 0;
+  let manualModal = null;
   let cardTab = 'tr'; // 'tr' | 'dict'
   let lastDictResult = null;
 
@@ -227,8 +304,11 @@ export function createBilingualController({
     if (sheetBtnRun) {
       sheetBtnRun.textContent = active?.mode === 'pdf'
         ? 'Dịch trang PDF này'
-        : (mode === 'parallel' ? 'Dịch song song chương' : 'Dịch xen kẽ chương');
-      sheetBtnRun.disabled = runningChapter || !active;
+        : 'Dịch cả chương';
+      sheetBtnRun.disabled = (runningChapter && runningMode === 'full') || !active;
+    }
+    if (sheetBtnRetranslate) {
+      sheetBtnRetranslate.disabled = (runningChapter && runningMode === 'full') || !active;
     }
     if (sheetBtnCancel) sheetBtnCancel.hidden = !runningChapter;
     if (sheetParallelHint) {
@@ -428,7 +508,7 @@ export function createBilingualController({
     if (onToast) onToast(preferTranslation && currentSel?.dst ? 'Đã sao chép bản dịch' : 'Đã sao chép đoạn gốc');
   }
 
-  /* ---- Interleaved chapter translation ---- */
+  /* ---- Interleaved / parallel chapter translation + hydration + manual edit ---- */
 
   function collectReadableBlocks(root) {
     if (!root) return [];
@@ -438,13 +518,12 @@ export function createBilingualController({
     let idx = 0;
     for (const el of candidates) {
       if (el.classList.contains('ttv-bi-dst') || el.closest('.ttv-bi-dst')) continue;
-      // Avoid duplicating parent block that wraps inner <p>/<li>
       if (el.tagName === 'LI' && el.querySelector('p')) continue;
       if (el.tagName === 'BLOCKQUOTE' && el.querySelector('p')) continue;
-      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const text = extractCleanSourceText(el);
       if (text.length < 2) continue;
       el.dataset.ttvIdx = String(idx);
-      blocks.push({ id: String(idx), el, text });
+      blocks.push({ id: String(idx), el, text, srcHash: hashText(text) });
       idx++;
     }
     return blocks;
@@ -491,6 +570,184 @@ export function createBilingualController({
     scope.querySelectorAll('.ttv-bi-dst').forEach((n) => n.remove());
   }
 
+  function ensureManualModal() {
+    if (manualModal) return manualModal;
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.id = 'ttv-manual-modal';
+    backdrop.hidden = true;
+    backdrop.innerHTML =
+      '<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="ttv-manual-title">' +
+        '<h3 id="ttv-manual-title">Chỉnh sửa bản dịch</h3>' +
+        '<p class="ttv-manual-src" id="ttv-manual-src"></p>' +
+        '<textarea class="modal-field ttv-manual-textarea" id="ttv-manual-input" placeholder="Nhập bản dịch tiếng Việt..."></textarea>' +
+        '<div class="ttv-manual-actions">' +
+          '<button type="button" class="btn-mini" id="ttv-manual-retranslate">Dịch lại đoạn này</button>' +
+          '<button type="button" class="btn-mini" id="ttv-manual-cancel">Hủy</button>' +
+          '<button type="button" class="btn-primary btn-primary--sm" id="ttv-manual-save">Lưu sửa tay</button>' +
+        '</div>' +
+      '</div>';
+    document.body.append(backdrop);
+
+    const srcEl = backdrop.querySelector('#ttv-manual-src');
+    const inputEl = backdrop.querySelector('#ttv-manual-input');
+    const btnRetr = backdrop.querySelector('#ttv-manual-retranslate');
+    const btnCancel = backdrop.querySelector('#ttv-manual-cancel');
+    const btnSave = backdrop.querySelector('#ttv-manual-save');
+    let state = null;
+
+    const close = () => {
+      backdrop.hidden = true;
+      state = null;
+    };
+
+    btnCancel.addEventListener('click', close);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+
+    btnSave.addEventListener('click', async () => {
+      if (!state) return;
+      const text = (inputEl.value || '').trim();
+      if (!text || isTransientTranslationText(text)) {
+        if (onToast) onToast('Bản dịch không được để trống hoặc chứa chữ trạng thái tạm');
+        return;
+      }
+      const { blk, dstEl, ctx } = state;
+      const prefs = getTranslatePrefs();
+      const now = Date.now();
+      const rec = {
+        key: makeSegmentKey(ctx.bookId, ctx.chapterId, blk.id),
+        bookId: ctx.bookId,
+        chapterId: ctx.chapterId,
+        chapterKey: makeChapterKey(ctx.bookId, ctx.chapterId),
+        id: String(blk.id),
+        srcHash: blk.srcHash || hashText(blk.text),
+        provider: 'manual',
+        model: 'manual',
+        sourceLang: prefs.sourceLang,
+        targetLang: prefs.targetLang,
+        dst: text,
+        manual: true,
+        fallbackUsed: false,
+        createdAt: now,
+        updatedAt: now
+      };
+      await putTranslation(rec).catch(() => {});
+      renderDstContent(dstEl, text, { fromCache: true, manual: true, blk, ctx });
+      if (onToast) onToast('Đã lưu bản dịch sửa tay');
+      close();
+    });
+
+    btnRetr.addEventListener('click', async () => {
+      if (!state) return;
+      const { blk, dstEl, ctx } = state;
+      btnRetr.disabled = true;
+      btnSave.disabled = true;
+      try {
+        const out = await translateText(blk.text, {
+          bookId: ctx.bookId,
+          chapterId: ctx.chapterId,
+          id: blk.id,
+          skipCache: true,
+          manual: false
+        });
+        inputEl.value = out.dst;
+        renderDstContent(dstEl, out.dst, { fromCache: false, manual: false, blk, ctx });
+        if (onToast) onToast('Đã dịch lại đoạn này');
+      } catch (err) {
+        if (onToast) onToast(`Lỗi dịch lại: ${err?.message || err}`);
+      } finally {
+        btnRetr.disabled = false;
+        btnSave.disabled = false;
+      }
+    });
+
+    manualModal = {
+      open: (nextState) => {
+        state = nextState;
+        srcEl.textContent = nextState.blk.text;
+        const curText = nextState.dstEl.querySelector('.ttv-bi-text')?.textContent || nextState.dstEl.textContent || '';
+        inputEl.value = nextState.dstEl.classList.contains('is-loading') || nextState.dstEl.classList.contains('is-err') ? '' : curText;
+        backdrop.hidden = false;
+        setTimeout(() => inputEl.focus(), 20);
+      },
+      close
+    };
+    return manualModal;
+  }
+
+  function openManualEditModal(payload) {
+    ensureManualModal().open(payload);
+  }
+
+  function bindDstEditInteractions(dstEl, blk, ctx) {
+    if (dstEl.dataset.ttvEditBound === '1') return;
+    dstEl.dataset.ttvEditBound = '1';
+    let holdTimer = null;
+    let startX = 0;
+    let startY = 0;
+
+    const clearHold = () => {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+
+    dstEl.addEventListener('pointerdown', (e) => {
+      if (e.target?.closest?.('.ttv-bi-edit')) return;
+      if (dstEl.classList.contains('is-loading') || dstEl.classList.contains('is-err')) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      clearHold();
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        const sel = (dstEl.ownerDocument || document).getSelection?.();
+        if (sel && sel.toString().trim().length > 0) return;
+        openManualEditModal({ blk, dstEl, ctx });
+      }, 450);
+    }, { passive: true });
+    dstEl.addEventListener('pointermove', (e) => {
+      if (holdTimer && Math.hypot(e.clientX - startX, e.clientY - startY) > 8) clearHold();
+    }, { passive: true });
+    dstEl.addEventListener('pointerup', clearHold, { passive: true });
+    dstEl.addEventListener('pointercancel', clearHold, { passive: true });
+    dstEl.addEventListener('pointerleave', clearHold, { passive: true });
+  }
+
+  function renderDstContent(dstEl, text, { fromCache = false, manual = false, blk = null, ctx = null } = {}) {
+    const doc = dstEl.ownerDocument || document;
+    dstEl.onclick = null;
+    dstEl.classList.remove('is-loading', 'is-err');
+    dstEl.classList.toggle('is-cache', Boolean(fromCache));
+    dstEl.classList.toggle('is-manual', Boolean(manual));
+    dstEl.dataset.ttvManual = manual ? '1' : '0';
+
+    let textSpan = dstEl.querySelector('.ttv-bi-text');
+    let editBtn = dstEl.querySelector('.ttv-bi-edit');
+    if (!textSpan || !editBtn) {
+      dstEl.replaceChildren();
+      textSpan = doc.createElement('span');
+      textSpan.className = 'ttv-bi-text';
+      editBtn = doc.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'ttv-bi-edit';
+      editBtn.textContent = '✎';
+      editBtn.title = 'Sửa bản dịch đoạn này';
+      editBtn.setAttribute('aria-label', 'Sửa bản dịch đoạn này');
+      dstEl.append(textSpan, editBtn);
+    }
+    textSpan.textContent = text;
+
+    if (blk && ctx) {
+      editBtn.onclick = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        openManualEditModal({ blk, dstEl, ctx });
+      };
+      bindDstEditInteractions(dstEl, blk, ctx);
+    }
+  }
+
   function ensureDstNode(el, id, doc, useParallel = false) {
     const parentRow = el.parentElement?.classList?.contains('ttv-bi-row') ? el.parentElement : null;
     const existing = el.nextElementSibling;
@@ -533,16 +790,242 @@ export function createBilingualController({
     if (sheetProgressCache) sheetProgressCache.textContent = cacheHits > 0 ? `${cacheHits} từ cache` : '';
   }
 
+  function disconnectViewportObserver() {
+    if (viewportObserver) {
+      viewportObserver.disconnect();
+      viewportObserver = null;
+    }
+  }
+
   function abortChapter() {
+    viewportCtxToken++;
+    disconnectViewportObserver();
+    viewportQueue = [];
+    viewportPendingSet.clear();
+    viewportQueuedSet.clear();
+    viewportRunning = false;
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
     }
     runningChapter = false;
+    runningMode = '';
+    if (sheetReConfirm) sheetReConfirm.hidden = true;
     syncSheetUI();
   }
 
-  async function translateCurrentPdfPage() {
+  function attachRetryOnError(dstEl, blk, ctx, msg) {
+    dstEl.classList.remove('is-loading');
+    dstEl.classList.add('is-err');
+    dstEl.textContent = `Lỗi dịch — chạm để thử lại (${msg})`;
+    dstEl.onclick = async () => {
+      dstEl.classList.remove('is-err');
+      dstEl.classList.add('is-loading');
+      dstEl.textContent = 'Đang thử lại…';
+      try {
+        const out = await translateText(blk.text, {
+          bookId: ctx.bookId,
+          chapterId: ctx.chapterId,
+          id: blk.id
+        });
+        renderDstContent(dstEl, out.dst, { fromCache: out.fromCache, manual: out.manual, blk, ctx });
+      } catch (e2) {
+        attachRetryOnError(dstEl, blk, ctx, e2?.message || String(e2));
+      }
+    };
+  }
+
+  /**
+   * Hydrate cached translations from IndexedDB immediately (ZERO API calls).
+   * Returns `{ blocks, hits, missing }`.
+   */
+  async function hydrateCachedChapter(ctx) {
+    if (!ctx?.root || !ctx.bookId) return { blocks: [], hits: new Map(), missing: [] };
+    const blocks = collectReadableBlocks(ctx.root);
+    if (!blocks.length) return { blocks, hits: new Map(), missing: [] };
+    const prefs = getTranslatePrefs();
+    let recs = await getTranslationsByChapter(ctx.bookId, ctx.chapterId).catch(() => []);
+    if (!recs.length) {
+      recs = await getTranslationsByBook(ctx.bookId).catch(() => []);
+    }
+    const { hits, missing } = lookupCachedChapterItems(blocks, recs, {
+      bookId: ctx.bookId,
+      chapterId: ctx.chapterId,
+      targetLang: prefs.targetLang
+    });
+    const useParallel = mode === 'parallel';
+    if (hits.size > 0) {
+      hits.forEach((rec, id) => {
+        const blk = blocks.find((b) => b.id === id);
+        if (!blk) return;
+        const dstEl = ensureDstNode(blk.el, blk.id, ctx.doc, useParallel);
+        renderDstContent(dstEl, rec.dst, { fromCache: true, manual: Boolean(rec.manual), blk, ctx });
+      });
+      applyParallelLayout(ctx.root, useParallel);
+    }
+    if (hits.size > 0) setProgressUI(hits.size, blocks.length, hits.size);
+    return { blocks, hits, missing };
+  }
+
+  async function runViewportQueue(ctx, token, totalBlocks, initialCacheHits) {
+    if (viewportRunning) return;
+    viewportRunning = true;
+    runningChapter = true;
+    runningMode = 'viewport';
+    activeAbort = new AbortController();
+    syncSheetUI();
+
+    const useParallel = mode === 'parallel';
+    let doneCount = initialCacheHits;
+
+    try {
+      while (viewportQueue.length > 0) {
+        if (token !== viewportCtxToken || !activeAbort || activeAbort.signal.aborted) break;
+        const bIdx = viewportQueue.shift();
+        if (viewportDoneSet.has(bIdx)) continue;
+        const chunk = viewportChunks[bIdx];
+        if (!chunk || !chunk.length) continue;
+
+        const mapById = new Map();
+        for (const blk of chunk) {
+          const dstEl = ensureDstNode(blk.el, blk.id, ctx.doc, useParallel);
+          if (!dstEl.classList.contains('is-loading') && !dstEl.classList.contains('is-err') && dstEl.querySelector('.ttv-bi-text')?.textContent) {
+            continue;
+          }
+          dstEl.classList.remove('is-err');
+          dstEl.classList.add('is-loading');
+          dstEl.textContent = 'Đang dịch…';
+          mapById.set(blk.id, { blk, dstEl });
+        }
+
+        if (!mapById.size) {
+          viewportDoneSet.add(bIdx);
+          continue;
+        }
+
+        try {
+          await translateBatch(
+            Array.from(mapById.values()).map(({ blk }) => ({ id: blk.id, text: blk.text, srcHash: blk.srcHash })),
+            {
+              bookId: ctx.bookId,
+              chapterId: ctx.chapterId,
+              signal: activeAbort.signal,
+              onItemDone: (item, dst, fromCache, meta) => {
+                if (token !== viewportCtxToken) return;
+                const entry = mapById.get(String(item.id));
+                if (!entry) return;
+                renderDstContent(entry.dstEl, dst, { fromCache, manual: Boolean(meta?.manual), blk: entry.blk, ctx });
+                if (!fromCache) doneCount++;
+                setProgressUI(Math.min(doneCount, totalBlocks), totalBlocks, initialCacheHits);
+              },
+              onNewTerms: (merged) => {
+                if (merged?.stats?.added > 0 || merged?.stats?.mergedAlias > 0) {
+                  onGlossaryUpdated?.(merged);
+                }
+                if (merged?.stats?.added && onToast) {
+                  onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
+                }
+              },
+              onModelFallback: ({ toModel }) => {
+                if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+              }
+            }
+          );
+          viewportDoneSet.add(bIdx);
+        } catch (err) {
+          if (err?.name === 'AbortError' || token !== viewportCtxToken) {
+            mapById.forEach(({ dstEl }) => {
+              if (dstEl.classList.contains('is-loading')) {
+                const row = dstEl.parentElement?.classList?.contains('ttv-bi-row') ? dstEl.parentElement : null;
+                dstEl.remove();
+                if (row) {
+                  while (row.firstChild) row.before(row.firstChild);
+                  row.remove();
+                }
+              }
+            });
+            break;
+          }
+          const msg = err?.message || 'Lỗi dịch';
+          mapById.forEach(({ blk, dstEl }) => {
+            if (dstEl.classList.contains('is-loading')) attachRetryOnError(dstEl, blk, ctx, msg);
+          });
+          if (onToast) onToast(`Lỗi dịch vùng đang xem: ${msg}`);
+          break;
+        }
+      }
+    } finally {
+      if (token === viewportCtxToken) {
+        viewportRunning = false;
+        runningChapter = false;
+        runningMode = '';
+        activeAbort = null;
+        syncSheetUI();
+      }
+    }
+  }
+
+  function enqueueViewportBatch(visibleIdx, ctx, token, totalBlocks, initialCacheHits) {
+    if (token !== viewportCtxToken) return;
+    const indices = computeViewportWindowBatchIndices(visibleIdx, viewportChunks.length, 1);
+    let added = false;
+    for (const idx of indices) {
+      if (viewportDoneSet.has(idx) || viewportQueuedSet.has(idx)) continue;
+      viewportQueuedSet.add(idx);
+      viewportQueue.push(idx);
+      added = true;
+    }
+    if (added && !viewportRunning) {
+      runViewportQueue(ctx, token, totalBlocks, initialCacheHits);
+    }
+  }
+
+  async function hydrateAndArmViewport() {
+    if (!currentCtx?.root || !currentCtx.bookId) return;
+    const active = getActiveBook?.();
+    if (active?.mode === 'pdf') return;
+
+    abortChapter();
+    const ctx = { ...currentCtx };
+    const token = viewportCtxToken;
+    const { blocks, hits, missing } = await hydrateCachedChapter(ctx);
+    if (token !== viewportCtxToken) return;
+    if (!blocks.length || !missing.length) return;
+
+    viewportChunks = chunkItemsForBatch(missing);
+    viewportDoneSet = new Set();
+    viewportQueuedSet = new Set();
+    viewportQueue = [];
+    viewportPendingSet = new Set(missing.map((m) => m.id));
+
+    // Trigger batch 0 + lookahead batch 1 immediately for the top of chapter
+    enqueueViewportBatch(0, ctx, token, blocks.length, hits.size);
+
+    if (typeof IntersectionObserver !== 'function') return;
+    const batchOfEl = new WeakMap();
+    viewportChunks.forEach((chunk, idx) => {
+      chunk.forEach((blk) => { if (blk.el) batchOfEl.set(blk.el, idx); });
+    });
+
+    const obsRoot = ctx.isIframe ? null : ctx.root;
+    viewportObserver = new IntersectionObserver((entries) => {
+      if (token !== viewportCtxToken) return;
+      for (const ent of entries) {
+        if (!ent.isIntersecting) continue;
+        const bIdx = batchOfEl.get(ent.target);
+        if (typeof bIdx === 'number') {
+          enqueueViewportBatch(bIdx, ctx, token, blocks.length, hits.size);
+        }
+      }
+    }, { root: obsRoot, rootMargin: '240px 0px' });
+
+    viewportChunks.forEach((chunk) => {
+      if (chunk[0]?.el) viewportObserver.observe(chunk[0].el);
+      if (chunk.length > 1 && chunk[chunk.length - 1]?.el) viewportObserver.observe(chunk[chunk.length - 1].el);
+    });
+  }
+
+  async function translateCurrentPdfPage({ skipCache = false } = {}) {
     const active = getActiveBook?.();
     if (!active || active.mode !== 'pdf') return;
     const raw = await getPdfPageText?.();
@@ -553,9 +1036,11 @@ export function createBilingualController({
     const groups = splitPdfParagraphs(raw);
     if (!groups.length) return;
 
+    const pdfChapId = normalizeStableChapterId(`pdf:p${active.pageNum || 1}`);
     abortChapter();
     activeAbort = new AbortController();
     runningChapter = true;
+    runningMode = 'full';
     syncSheetUI();
     if (sheetPdfWrap) {
       sheetPdfWrap.hidden = false;
@@ -582,12 +1067,17 @@ export function createBilingualController({
         pairEls.map((p) => ({ id: p.id, text: p.text })),
         {
           bookId: active.meta.id,
+          chapterId: pdfChapId,
+          skipCache,
           signal: activeAbort.signal,
           onItemDone: (item, dst) => {
             const target = pairEls[Number(item.id)];
             if (target) target.dstEl.textContent = dst;
           },
-          onProgress: (done, total, hits) => setProgressUI(done, total, hits)
+          onProgress: (done, total, hits) => setProgressUI(done, total, hits),
+          onModelFallback: ({ toModel }) => {
+            if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+          }
         }
       );
       if (onToast) onToast(`Đã dịch xong trang ${active.pageNum}`);
@@ -595,6 +1085,7 @@ export function createBilingualController({
       if (err?.name !== 'AbortError' && onToast) onToast(`Lỗi dịch PDF: ${err?.message || err}`);
     } finally {
       runningChapter = false;
+      runningMode = '';
       activeAbort = null;
       syncSheetUI();
     }
@@ -615,64 +1106,83 @@ export function createBilingualController({
       return;
     }
 
-    const doc = currentCtx.doc;
-    const blocks = collectReadableBlocks(currentCtx.root);
-    if (!blocks.length) {
-      if (onToast) onToast('Không tìm thấy đoạn văn nào để dịch');
-      return;
-    }
-
     const useParallel = mode === 'parallel';
     if (!useParallel) {
       mode = 'interleave';
       saveMode(mode);
     }
-    applyParallelLayout(currentCtx.root, useParallel);
     abortChapter();
+    const ctx = { ...currentCtx };
     activeAbort = new AbortController();
     runningChapter = true;
+    runningMode = 'full';
     syncSheetUI();
     if (sheetPdfWrap) sheetPdfWrap.hidden = true;
 
+    const { blocks, hits, missing } = await hydrateCachedChapter(ctx);
+    if (!blocks.length) {
+      runningChapter = false;
+      runningMode = '';
+      activeAbort = null;
+      syncSheetUI();
+      if (onToast) onToast('Không tìm thấy đoạn văn nào để dịch');
+      return;
+    }
+
+    applyParallelLayout(ctx.root, useParallel);
+
+    if (!missing.length) {
+      runningChapter = false;
+      runningMode = '';
+      activeAbort = null;
+      syncSheetUI();
+      if (onToast) onToast('Chương này đã có đủ bản dịch trong cache (0 lượt gọi API)');
+      return;
+    }
+
     const mapById = new Map();
-    const pendingItems = [];
-    for (const blk of blocks) {
-      const existing = blk.el.nextElementSibling;
-      if (existing?.classList?.contains('ttv-bi-dst') && !existing.classList.contains('is-err') && !existing.classList.contains('is-loading')) {
-        if (useParallel) applyParallelLayout(currentCtx.root, true);
-        continue;
-      }
-      const dstEl = ensureDstNode(blk.el, blk.id, doc, useParallel);
+    for (const blk of missing) {
+      const dstEl = ensureDstNode(blk.el, blk.id, ctx.doc, useParallel);
       dstEl.classList.remove('is-err');
       dstEl.classList.add('is-loading');
       dstEl.textContent = 'Đang dịch…';
       mapById.set(blk.id, { blk, dstEl });
-      pendingItems.push({ id: blk.id, text: blk.text });
     }
 
-    if (!pendingItems.length) {
-      runningChapter = false;
-      activeAbort = null;
-      syncSheetUI();
-      if (onToast) onToast(useParallel ? 'Chương này đã sẵn sàng ở chế độ song song 2 cột' : 'Chương này đã được dịch xen kẽ đầy đủ');
-      return;
-    }
+    const initialContext = blocks
+      .filter((b) => hits.has(b.id))
+      .slice(-3)
+      .map((b) => ({ src: b.text, vi: hits.get(b.id).dst }));
 
-    setProgressUI(0, pendingItems.length, 0);
+    setProgressUI(hits.size, blocks.length, hits.size);
     try {
-      await translateBatch(pendingItems, {
-        bookId: active.meta.id,
-        signal: activeAbort.signal,
-        onItemDone: (item, dst, fromCache) => {
-          const entry = mapById.get(item.id);
-          if (!entry) return;
-          entry.dstEl.classList.remove('is-loading', 'is-err');
-          entry.dstEl.classList.toggle('is-cache', Boolean(fromCache));
-          entry.dstEl.textContent = dst;
-        },
-        onProgress: (done, total, hits) => setProgressUI(done, total, hits)
-      });
-      if (onToast) onToast('Đã dịch xong chương hiện tại (đã lưu cache)');
+      await translateBatch(
+        missing.map((b) => ({ id: b.id, text: b.text, srcHash: b.srcHash })),
+        {
+          bookId: ctx.bookId,
+          chapterId: ctx.chapterId,
+          initialContext,
+          signal: activeAbort.signal,
+          onItemDone: (item, dst, fromCache, meta) => {
+            const entry = mapById.get(String(item.id));
+            if (!entry) return;
+            renderDstContent(entry.dstEl, dst, { fromCache, manual: Boolean(meta?.manual), blk: entry.blk, ctx });
+          },
+          onProgress: (done, total, cacheCount) => setProgressUI(hits.size + done, blocks.length, hits.size + cacheCount),
+          onNewTerms: (merged) => {
+            if (merged?.stats?.added > 0 || merged?.stats?.mergedAlias > 0) {
+              onGlossaryUpdated?.(merged);
+            }
+            if (merged?.stats?.added && onToast) {
+              onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
+            }
+          },
+          onModelFallback: ({ toModel }) => {
+            if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+          }
+        }
+      );
+      if (onToast) onToast('Đã dịch xong cả chương (đã lưu từng lô vào cache)');
     } catch (err) {
       if (err?.name === 'AbortError') {
         mapById.forEach(({ dstEl }) => {
@@ -685,38 +1195,62 @@ export function createBilingualController({
             }
           }
         });
-        if (onToast) onToast('Đã hủy dịch chương');
+        if (onToast) onToast('Đã hủy dịch chương (các lô đã xong vẫn được lưu)');
       } else {
         const msg = err?.message || 'Lỗi dịch';
         mapById.forEach(({ blk, dstEl }) => {
-          if (dstEl.classList.contains('is-loading')) {
-            dstEl.classList.remove('is-loading');
-            dstEl.classList.add('is-err');
-            dstEl.textContent = `Lỗi dịch — chạm để thử lại (${msg})`;
-            dstEl.onclick = async () => {
-              dstEl.classList.remove('is-err');
-              dstEl.classList.add('is-loading');
-              dstEl.textContent = 'Đang thử lại…';
-              try {
-                const out = await translateText(blk.text, { bookId: active.meta.id });
-                dstEl.classList.remove('is-loading');
-                dstEl.classList.toggle('is-cache', out.fromCache);
-                dstEl.textContent = out.dst;
-              } catch (e2) {
-                dstEl.classList.remove('is-loading');
-                dstEl.classList.add('is-err');
-                dstEl.textContent = `Lỗi: ${e2?.message || e2} — chạm để thử lại`;
-              }
-            };
-          }
+          if (dstEl.classList.contains('is-loading')) attachRetryOnError(dstEl, blk, ctx, msg);
         });
         if (onToast) onToast(`Lỗi dịch: ${msg}`);
       }
     } finally {
       runningChapter = false;
+      runningMode = '';
       activeAbort = null;
       syncSheetUI();
     }
+  }
+
+  async function executeRetranslate({ keepManual = true } = {}) {
+    if (sheetReConfirm) sheetReConfirm.hidden = true;
+    const active = getActiveBook?.();
+    if (!active) return;
+    if (active.mode === 'pdf') {
+      await deleteTranslationsByChapter(active.meta.id, `pdf:p${active.pageNum || 1}`, { keepManual }).catch(() => {});
+      await translateCurrentPdfPage({ skipCache: !keepManual });
+      return;
+    }
+    if (!currentCtx?.root) return;
+    abortChapter();
+    const { deleted, keptManual } = await deleteTranslationsByChapter(currentCtx.bookId, currentCtx.chapterId, { keepManual }).catch(() => ({ deleted: 0, keptManual: 0 }));
+    clearInjectedTranslations(currentCtx.root);
+    if (onToast) {
+      onToast(keepManual && keptManual > 0
+        ? `Đã xóa ${deleted} đoạn máy, giữ ${keptManual} đoạn sửa tay`
+        : `Đã xóa ${deleted} đoạn cũ, bắt đầu dịch lại`);
+    }
+    await translateCurrentChapter();
+  }
+
+  async function requestRetranslateChapter() {
+    const active = getActiveBook?.();
+    if (!active) {
+      if (onToast) onToast('Mở một cuốn sách trước khi dịch lại');
+      return;
+    }
+    const chapId = active.mode === 'pdf'
+      ? normalizeStableChapterId(`pdf:p${active.pageNum || 1}`)
+      : (currentCtx?.chapterId || 'ch0');
+    const recs = await getTranslationsByChapter(active.meta.id, chapId).catch(() => []);
+    const manualCount = recs.filter((r) => Boolean(r?.manual)).length;
+    if (manualCount > 0 && sheetReConfirm) {
+      if (sheetReMsg) {
+        sheetReMsg.textContent = `Chương này có ${manualCount} đoạn sửa tay. Bạn muốn giữ lại không?`;
+      }
+      sheetReConfirm.hidden = false;
+      return;
+    }
+    await executeRetranslate({ keepManual: true });
   }
 
   function clearChapterTranslations() {
@@ -746,27 +1280,40 @@ export function createBilingualController({
       if (currentCtx?.root && prevMode === 'parallel') {
         applyParallelLayout(currentCtx.root, false);
       }
-      translateCurrentChapter();
+      hydrateAndArmViewport();
     } else if (mode === 'parallel') {
       if (currentCtx?.root) applyParallelLayout(currentCtx.root, true);
-      translateCurrentChapter();
+      hydrateAndArmViewport();
     }
     syncSheetUI();
   }
 
-  /** Attach selection & double-tap listeners + reapply saved highlights to a document/container. */
-  function attachDocument(root, { bookId, isIframe = false, iframe = null } = {}) {
+  /** Attach selection & double-tap listeners + reapply highlights + instant DB hydration when bilingual is active. */
+  function attachDocument(root, { bookId, chapterId = '', isIframe = false, iframe = null } = {}) {
     const doc = isIframe ? root : (root?.ownerDocument || document);
-    currentCtx = { root, doc, bookId, isIframe, iframe };
+    currentCtx = {
+      root,
+      doc,
+      bookId,
+      chapterId: normalizeStableChapterId(chapterId),
+      isIframe,
+      iframe
+    };
     if (sheetPdfWrap) sheetPdfWrap.hidden = true;
+    if (sheetReConfirm) sheetReConfirm.hidden = true;
 
-    // Abort previous in-flight chapter translation when navigating to a new chapter
-    if (runningChapter) abortChapter();
+    // Abort previous chapter translation/observer when navigating to a new chapter
+    abortChapter();
 
     // Reapply saved persistent highlights for this book
     const highlights = getHighlights?.() || [];
     for (const hl of highlights) {
       if (hl.snippet) applyHighlightText(root, hl.snippet, hl.id);
+    }
+
+    // Instantly hydrate cached translations when bilingual mode is enabled (0 API calls for cached segments)
+    if (mode === 'interleave' || mode === 'parallel') {
+      hydrateAndArmViewport();
     }
 
     if (boundDocs.has(root)) return;
@@ -787,7 +1334,7 @@ export function createBilingualController({
     // Double-click / double-tap paragraph helper (desktop & mobile) to open #220 without stealing single-tap HUD toggle
     root.addEventListener('dblclick', (e) => {
       if (mode === 'off') return;
-      const interactive = e.target?.closest?.('a, button, input, .ttv-bi-dst');
+      const interactive = e.target?.closest?.('a, button, input, .ttv-bi-dst, .ttv-bi-edit');
       if (interactive) return;
       scheduleInspect();
     }, { passive: true });
@@ -812,6 +1359,7 @@ export function createBilingualController({
   function clear() {
     abortChapter();
     hideAllPopups();
+    manualModal?.close();
     currentCtx = null;
     document.body.classList.remove('is-bi-parallel');
     if (sheetProgressWrap) sheetProgressWrap.hidden = true;
@@ -1020,7 +1568,11 @@ export function createBilingualController({
   });
   sheetBtnRun?.addEventListener('click', () => translateCurrentChapter());
   sheetBtnCancel?.addEventListener('click', () => abortChapter());
+  sheetBtnRetranslate?.addEventListener('click', () => requestRetranslateChapter());
   sheetBtnClear?.addEventListener('click', () => clearChapterTranslations());
+  sheetReKeep?.addEventListener('click', () => executeRetranslate({ keepManual: true }));
+  sheetReAll?.addEventListener('click', () => executeRetranslate({ keepManual: false }));
+  sheetReCancel?.addEventListener('click', () => { if (sheetReConfirm) sheetReConfirm.hidden = true; });
 
   // Keep parallel hint accurate on viewport rotation / resize
   window.addEventListener('resize', () => {

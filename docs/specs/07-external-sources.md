@@ -1,0 +1,18 @@
+# Spec: Tiểu Thư Viện — Đợt 7 (Nguồn truyện ngoài kiểu vBook & Đọc/Dịch song ngữ)
+- **Mục tiêu:** Cho phép đọc và dịch song ngữ trực tiếp từ nguồn truyện ngoài kiểu vBook (Nhật/Trung/Anh) thông qua hệ thống nguồn khai báo JSON/CSS Selector an toàn + dán URL bất kỳ, lưu thành sách `format: 'web'` trên Thư viện/Kệ sách kèm cache đọc offline và xuất EPUB 3 song ngữ.
+- **Phạm vi Đợt 7:** Tầng mạng an toàn bỏ CORS (`Bước 7.1`) + Động cơ nguồn JSON/CSS Selector & tách chữ URL (`Bước 7.2`) + Tab Khám phá, sách dạng `web` & đọc/dịch song ngữ (`Bước 7.3`) + Kiểm định bảo mật, test Kotlin & nghiệm thu Đợt 7 (`Bước 7.4`).
+- **Ngoài phạm vi:** Chạy plugin JS (`.zip`) bằng `eval()`/QuickJS, vượt CAPTCHA/Cloudflare Turnstile/paywall, truyện tranh nguồn mạng (Webtoon/Manga).
+- **Ràng buộc kỹ thuật:** Zero-PII **Luật 91/2025/QH15**, zero-log, HTTPS-only, chống SSRF loopback, giải mã đúng bảng mã `UTF-8`/`Shift_JIS`/`EUC-JP`/`GBK`/`GB18030`, RAM 8 GB, Gradle `--max-workers=1 --no-daemon`.
+- **UI/UX:** Giữ nguyên `Warm Folio` (`styles/tokens.css`), Mobile-First `100dvh`, tab điều hướng gọn (`Thư viện · Khám phá · Đang đọc · Cài đặt`).
+
+## Bảng bước & Tiêu chí nghiệm thu
+| Bước | Đầu việc | Tệp dự kiến | Tiêu chí đạt (Verify) | Trạng thái |
+| :-: | :--- | :--- | :--- | :---: |
+| 7.1 | **Tầng mạng an toàn bỏ CORS:** Xây `NativeHttpBridge.kt` (HTTPS-only, zero-log, chặn SSRF loopback, giới hạn kích thước, hỗ trợ giải mã charset `UTF-8`/`Shift_JIS`/`EUC-JP`/`GBK`/`GB18030`) và proxy cục bộ `/api/source/fetch` trên `server.py` (tái dùng validator chống SSRF, zero-log). Báo rõ khi gặp CAPTCHA/Cloudflare/đăng nhập (tuyệt đối không vượt anti-bot) | `android-app/.../NativeHttpBridge.kt`, `android-app/.../TtvAndroidBridge.kt`, `server.py`, `js/android-bridge.js` | Unit test Kotlin & Python kiểm tra SSRF/charset/giới hạn dung lượng pass; zero-log xác minh sạch | `[ ]` |
+| 7.2 | **Động cơ Nguồn khai báo JSON/CSS Selector & Tách chữ URL:** Quản lý kho nguồn JSON (không chạy `eval()` JS lạ), cài sẵn mẫu cho Nhật (Syosetu/Kakuyomu), Trung (raw JSON template + Hán-Việt), Anh (RoyalRoad/Gutenberg/AO3); bộ dán URL bất kỳ tự tách nội dung (Readability + tự dò chương trước/sau + bảo toàn `<ruby>` hiển thị nhưng lọc `<rt>` khi dịch). Thêm store `sources` & `webChapters` trong IndexedDB | `js/sources.js`, `js/db.js` | Import/export nguồn JSON an toàn; unit test tách chữ, dò link chương & lọc `<rt>` pass | `[ ]` |
+| 7.3 | **Tab Khám phá, Sách dạng `web` & Đọc/Dịch song ngữ:** Thêm tab **Khám phá** (`Thư viện · Khám phá · Đang đọc · Cài đặt`), lưu truyện mạng thành sách `format: 'web'` vào Thư viện/Kệ/Bộ truyện (dùng trọn Dịch AI v2, Dynamic Glossary, TTS, Xuất EPUB 3 song ngữ), tự cache chương đã đọc + nút tải trước nhiều chương offline (có giãn cách lịch sự) | `js/web-reader.js`, `js/reader.js`, `js/epub-export.js`, `index.html`, `app.js`, `styles/app.css` | Mở & dịch song ngữ chương từ URL/nguồn mẫu hoạt động mượt; cache offline & xuất EPUB 3 song ngữ thành công | `[ ]` |
+| 7.4 | **Kiểm định bảo mật, Test Kotlin & Nghiệm thu Đợt 7:** Chạy unit test Kotlin cho `NativeHttpBridge`/SSRF/charset, `fast_check`, kiểm tra Privacy Gate Luật 91/2025/QH15, `verify-evidence`, `step-review`, bump `sw.js`, sync `android-app/sync-www.ps1`, cập nhật `AGENTS.md` và tick `Converge [x]` | `sw.js`, `android-app/`, `AGENTS.md`, `docs/specs/07-external-sources.md` | Unit test Kotlin + `fast_check` sạch, không rò rỉ log/PII, `sync-www.ps1` xong | `[ ]` |
+
+## Đối chiếu lệch (Converge khi hoàn tất)
+- [ ] Mọi mục tiêu & ràng buộc đã khớp code thực tế.
+- [ ] Các điểm lệch phát sinh (nếu có) đã cập nhật lại vào bảng trên.

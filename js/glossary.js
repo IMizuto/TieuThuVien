@@ -10,6 +10,7 @@
 
 import {
   uid,
+  GLOSSARY_TYPES,
   listGlossary,
   putGlossaryItem,
   putGlossaryBatch,
@@ -17,13 +18,95 @@ import {
 } from './db.js';
 import { saveTextFile } from './android-bridge.js';
 
+export { GLOSSARY_TYPES };
 export const GLOBAL_BOOK_ID = '*';
 const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 
+// Honorifics stripped only during character deduplication (JA / ZH / EN)
+const JA_HONORIFIC_RE = /(さん|くん|ちゃん|様|さま|殿|どの|先輩|せんぱい|先生|せんせい|氏)$/;
+const ZH_HONORIFIC_RE = /(师兄|师姐|师弟|师妹|師兄|師姐|師弟|師妹|公子|大人|老祖|前辈|前輩|小姐|先生|姑娘|道友|长老|長老)$/;
+const EN_HONORIFIC_RE = /^(?:Mr|Mrs|Ms|Miss|Lord|Lady|Sir|Dr|Prof|Master|Prince|Princess|King|Queen)\.?\s+/i;
+
 function normKey(src, caseSensitive = false) {
   const s = String(src || '').replace(/\s+/g, ' ').trim();
   return caseSensitive ? s : s.toLowerCase();
+}
+
+function normalizeAliases(aliases, excludeSrc = '') {
+  const raw = Array.isArray(aliases)
+    ? aliases
+    : (typeof aliases === 'string' && aliases.trim() ? aliases.split(/[,;|]+/) : []);
+  const seen = new Set();
+  if (excludeSrc) seen.add(normKey(excludeSrc, false));
+  const out = [];
+  for (const a of raw) {
+    const clean = String(a ?? '').trim();
+    if (!clean) continue;
+    const k = normKey(clean, false);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeEntryShape(it) {
+  const src = String(it?.src ?? it?.raw ?? '').trim();
+  const dst = String(it?.dst ?? it?.vi ?? '').trim();
+  if (!src || !dst) return null;
+  const type = GLOSSARY_TYPES.includes(it?.type) ? it.type : 'term';
+  const status = it?.status === 'auto' ? 'auto' : 'locked';
+  return {
+    ...it,
+    src,
+    dst,
+    aliases: normalizeAliases(it?.aliases, src),
+    type,
+    note: String(it?.note || '').trim(),
+    status,
+    pinned: Boolean(it?.pinned),
+    caseSensitive: Boolean(it?.caseSensitive)
+  };
+}
+
+/**
+ * Strip common JA/ZH/EN character honorifics for deduplication while keeping case.
+ * Never returns an empty string for a non-empty input.
+ */
+export function stripCharacterHonorifics(raw = '') {
+  const original = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!original) return '';
+  let cur = original;
+
+  // Strip English prefix honorifics if remainder has >= 2 chars
+  const enMatch = cur.match(EN_HONORIFIC_RE);
+  if (enMatch) {
+    const rest = cur.slice(enMatch[0].length).trim();
+    if (rest.length >= 2) cur = rest;
+  }
+
+  // Strip Japanese suffix honorifics (up to 2 passes) if remainder has >= 1 char
+  for (let i = 0; i < 2; i++) {
+    const m = cur.match(JA_HONORIFIC_RE);
+    if (!m) break;
+    const rest = cur.slice(0, cur.length - m[0].length).trim();
+    if (rest.length >= 1) cur = rest;
+    else break;
+  }
+
+  // Strip Chinese suffix honorifics if remainder has >= 1 char
+  const zhMatch = cur.match(ZH_HONORIFIC_RE);
+  if (zhMatch) {
+    const rest = cur.slice(0, cur.length - zhMatch[0].length).trim();
+    if (rest.length >= 1) cur = rest;
+  }
+
+  return cur || original;
+}
+
+export function normalizeCharacterBase(raw = '') {
+  return normKey(stripCharacterHonorifics(raw), false);
 }
 
 /**
@@ -35,19 +118,17 @@ export function resolveEffectiveGlossary(items = [], bookId = null) {
   // 1) Seed global entries first
   for (const it of items) {
     if (!it || it.bookId !== GLOBAL_BOOK_ID) continue;
-    const src = String(it.src || '').trim();
-    const dst = String(it.dst || '').trim();
-    if (!src || !dst) continue;
-    map.set(normKey(src, false), { ...it, src, dst });
+    const norm = normalizeEntryShape(it);
+    if (!norm) continue;
+    map.set(normKey(norm.src, false), norm);
   }
   // 2) Override with book-specific entries
   if (bookId && bookId !== GLOBAL_BOOK_ID) {
     for (const it of items) {
       if (!it || it.bookId !== bookId) continue;
-      const src = String(it.src || '').trim();
-      const dst = String(it.dst || '').trim();
-      if (!src || !dst) continue;
-      map.set(normKey(src, false), { ...it, src, dst });
+      const norm = normalizeEntryShape(it);
+      if (!norm) continue;
+      map.set(normKey(norm.src, false), norm);
     }
   }
   return Array.from(map.values()).sort((a, b) => b.src.length - a.src.length);
@@ -74,34 +155,219 @@ function containsTerm(haystack, needle, caseSensitive) {
   return false;
 }
 
+function entryMatchesText(hay, entry) {
+  if (containsTerm(hay, entry.src, entry.caseSensitive)) return true;
+  if (Array.isArray(entry.aliases) && entry.aliases.length) {
+    return entry.aliases.some((alias) => containsTerm(hay, alias, entry.caseSensitive));
+  }
+  return false;
+}
+
+function toMatchedGlossaryItem(entry) {
+  return {
+    src: entry.src,
+    dst: entry.dst,
+    raw: entry.src,
+    vi: entry.dst,
+    aliases: entry.aliases || [],
+    type: entry.type || 'term',
+    note: entry.note || '',
+    status: entry.status || 'locked',
+    pinned: Boolean(entry.pinned),
+    caseSensitive: Boolean(entry.caseSensitive)
+  };
+}
+
 /**
- * Filter active glossary entries to only those occurring inside `text`.
- * Sorted longest-first so compound terms (e.g., "Đại Tông Môn") precede shorter substrings.
+ * Filter active glossary entries to only those occurring inside `text` (matches `src` or `aliases`).
+ * Sorted longest-first so compound terms precede shorter substrings.
  */
 export function matchGlossaryForText(text, activeItems = [], maxItems = 40) {
   const hay = String(text || '');
   if (!hay || !activeItems.length) return [];
-  const sorted = [...activeItems].sort((a, b) => String(b.src || '').length - String(a.src || '').length);
+  const sorted = activeItems
+    .map(normalizeEntryShape)
+    .filter(Boolean)
+    .sort((a, b) => b.src.length - a.src.length);
   const seen = new Set();
   const hits = [];
   for (const it of sorted) {
-    const src = String(it?.src || '').trim();
-    const dst = String(it?.dst || '').trim();
-    if (!src || !dst) continue;
-    const key = normKey(src, false);
+    const key = normKey(it.src, false);
     if (seen.has(key)) continue;
-    if (containsTerm(hay, src, Boolean(it.caseSensitive))) {
+    if (entryMatchesText(hay, it)) {
       seen.add(key);
-      hits.push({
-        src,
-        dst,
-        note: String(it.note || '').trim(),
-        caseSensitive: Boolean(it.caseSensitive)
-      });
+      hits.push(toMatchedGlossaryItem(it));
       if (hits.length >= maxItems) break;
     }
   }
   return hits;
+}
+
+/**
+ * Dynamic glossary selector for LLM batches:
+ * always includes `pinned === true` entries first, then entries whose `src` or `aliases` appear in `text`.
+ */
+export function filterRelevantGlossary(text, activeItems = [], maxItems = 50) {
+  if (!activeItems || !activeItems.length || maxItems <= 0) return [];
+  const hay = String(text || '');
+  const normalized = activeItems.map(normalizeEntryShape).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+
+  // 1) Always keep pinned entries first
+  for (const it of normalized) {
+    if (!it.pinned) continue;
+    const key = normKey(it.src, false);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(toMatchedGlossaryItem(it));
+    if (out.length >= maxItems) return out;
+  }
+
+  // 2) Add text-matched entries (longest src first)
+  if (!hay) return out;
+  const remaining = normalized
+    .filter((it) => !it.pinned)
+    .sort((a, b) => b.src.length - a.src.length);
+  for (const it of remaining) {
+    const key = normKey(it.src, false);
+    if (seen.has(key)) continue;
+    if (entryMatchesText(hay, it)) {
+      seen.add(key);
+      out.push(toMatchedGlossaryItem(it));
+      if (out.length >= maxItems) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure, safe merge for AI-discovered `new_terms`.
+ *  - Never overwrites entries with `status !== 'auto'` (locked or legacy entries).
+ *  - Deduplicates characters across JA/ZH/EN honorifics and merges variants into `aliases`.
+ */
+export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now = Date.now() } = {}) {
+  const targetBookId = bookId && bookId !== GLOBAL_BOOK_ID ? bookId : GLOBAL_BOOK_ID;
+  const stats = { added: 0, mergedAlias: 0, skippedLocked: 0, skippedDup: 0, skippedInvalid: 0 };
+  if (!Array.isArray(newTerms) || !newTerms.length) return { toPut: [], stats };
+
+  const exactMap = new Map();
+  const charMap = new Map();
+  const putMap = new Map();
+
+  const indexEntry = (entry) => {
+    if (!entry) return;
+    const isBook = entry.bookId === targetBookId;
+    const registerExact = (key) => {
+      if (!key) return;
+      const cur = exactMap.get(key);
+      if (!cur || (isBook && cur.bookId !== targetBookId)) exactMap.set(key, entry);
+    };
+    const registerChar = (key) => {
+      if (!key) return;
+      const cur = charMap.get(key);
+      if (!cur || (isBook && cur.bookId !== targetBookId)) charMap.set(key, entry);
+    };
+
+    registerExact(normKey(entry.src, false));
+    for (const a of entry.aliases || []) registerExact(normKey(a, false));
+    if (entry.type === 'character') {
+      registerChar(normalizeCharacterBase(entry.src));
+      for (const a of entry.aliases || []) registerChar(normalizeCharacterBase(a));
+    }
+  };
+
+  for (const rawItem of Array.isArray(existingItems) ? existingItems : []) {
+    if (!rawItem) continue;
+    if (rawItem.bookId !== targetBookId && rawItem.bookId !== GLOBAL_BOOK_ID) continue;
+    const norm = normalizeEntryShape(rawItem);
+    if (norm) indexEntry(norm);
+  }
+
+  for (const term of newTerms) {
+    const raw = String(term?.raw ?? term?.src ?? '').trim();
+    const vi = String(term?.vi ?? term?.dst ?? '').trim();
+    if (!raw || !vi || raw.length > 80 || vi.length > 120) {
+      stats.skippedInvalid++;
+      continue;
+    }
+    const type = GLOSSARY_TYPES.includes(term?.type) ? term.type : 'term';
+    const note = String(term?.note || '').trim();
+    const stripped = type === 'character' ? stripCharacterHonorifics(raw) : raw;
+    const extraAliases = normalizeAliases(term?.aliases, '');
+
+    const hit =
+      exactMap.get(normKey(raw, false)) ||
+      (stripped && stripped !== raw ? exactMap.get(normKey(stripped, false)) : null) ||
+      (type === 'character' ? charMap.get(normalizeCharacterBase(raw)) : null) ||
+      null;
+
+    if (hit) {
+      if (hit.status !== 'auto') {
+        stats.skippedLocked++;
+        continue;
+      }
+      if (hit.bookId === targetBookId) {
+        const curAliases = hit.aliases || [];
+        const candidates = [raw, ...extraAliases];
+        const mergedAliases = normalizeAliases([...curAliases, ...candidates], hit.src);
+        const aliasChanged = mergedAliases.length > curAliases.length;
+        const noteChanged = !hit.note && Boolean(note);
+        if (aliasChanged || noteChanged) {
+          const updated = {
+            ...hit,
+            aliases: mergedAliases,
+            note: hit.note || note,
+            updatedAt: now
+          };
+          putMap.set(updated.id, updated);
+          indexEntry(updated);
+          stats.mergedAlias++;
+        } else {
+          stats.skippedDup++;
+        }
+      } else {
+        stats.skippedDup++;
+      }
+      continue;
+    }
+
+    const useStripped = type === 'character' && stripped && stripped !== raw;
+    const canonicalSrc = useStripped ? stripped : raw;
+    const aliases = normalizeAliases(useStripped ? [raw, ...extraAliases] : extraAliases, canonicalSrc);
+    const created = {
+      id: uid('gl'),
+      bookId: targetBookId,
+      src: canonicalSrc,
+      dst: vi,
+      aliases,
+      type,
+      note,
+      status: 'auto',
+      pinned: false,
+      caseSensitive: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    putMap.set(created.id, created);
+    indexEntry(created);
+    stats.added++;
+  }
+
+  return { toPut: Array.from(putMap.values()), stats };
+}
+
+/** Persist AI-discovered terms into IndexedDB safely (respecting `locked` entries). */
+export async function applyNewTermsToBook(bookId, newTerms = []) {
+  if (!Array.isArray(newTerms) || !newTerms.length) {
+    return { toPut: [], stats: { added: 0, mergedAlias: 0, skippedLocked: 0, skippedDup: 0, skippedInvalid: 0 } };
+  }
+  const existingItems = await listGlossary(bookId || GLOBAL_BOOK_ID).catch(() => []);
+  const result = mergeNewTerms({ bookId, existingItems, newTerms });
+  if (result.toPut.length) {
+    await putGlossaryBatch(result.toPut).catch(() => {});
+  }
+  return result;
 }
 
 /** Short deterministic FNV-1a hash for matched glossary pairs (used in cache key invalidation). */
@@ -138,14 +404,19 @@ function csvCell(val) {
 }
 
 export function exportGlossaryCsv(items = []) {
-  const lines = ['src,dst,note,scope,caseSensitive'];
+  const lines = ['src,dst,note,scope,caseSensitive,type,aliases,status,pinned'];
   for (const it of items) {
+    const norm = normalizeEntryShape(it) || it;
     lines.push([
-      csvCell(it.src),
-      csvCell(it.dst),
-      csvCell(it.note || ''),
-      csvCell(it.bookId === GLOBAL_BOOK_ID ? 'global' : 'book'),
-      csvCell(it.caseSensitive ? '1' : '0')
+      csvCell(norm.src),
+      csvCell(norm.dst),
+      csvCell(norm.note || ''),
+      csvCell(norm.bookId === GLOBAL_BOOK_ID ? 'global' : 'book'),
+      csvCell(norm.caseSensitive ? '1' : '0'),
+      csvCell(norm.type || 'term'),
+      csvCell(Array.isArray(norm.aliases) ? norm.aliases.join('|') : ''),
+      csvCell(norm.status === 'auto' ? 'auto' : 'locked'),
+      csvCell(norm.pinned ? '1' : '0')
     ].join(','));
   }
   return lines.join('\n');
@@ -154,16 +425,23 @@ export function exportGlossaryCsv(items = []) {
 export function exportGlossaryJson(items = [], meta = {}) {
   return JSON.stringify({
     format: 'tieu-thu-vien-glossary',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     scope: meta.scope || 'mixed',
-    items: items.map((it) => ({
-      src: String(it.src || '').trim(),
-      dst: String(it.dst || '').trim(),
-      note: String(it.note || '').trim(),
-      scope: it.bookId === GLOBAL_BOOK_ID ? 'global' : 'book',
-      caseSensitive: Boolean(it.caseSensitive)
-    }))
+    items: items.map((it) => {
+      const norm = normalizeEntryShape(it) || it;
+      return {
+        src: String(norm.src || '').trim(),
+        dst: String(norm.dst || '').trim(),
+        aliases: Array.isArray(norm.aliases) ? norm.aliases : [],
+        type: GLOSSARY_TYPES.includes(norm.type) ? norm.type : 'term',
+        note: String(norm.note || '').trim(),
+        status: norm.status === 'auto' ? 'auto' : 'locked',
+        pinned: Boolean(norm.pinned),
+        scope: norm.bookId === GLOBAL_BOOK_ID ? 'global' : 'book',
+        caseSensitive: Boolean(norm.caseSensitive)
+      };
+    })
   }, null, 2);
 }
 
@@ -216,6 +494,10 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
   let colNote = 2;
   let colScope = 3;
   let colCase = 4;
+  let colType = 5;
+  let colAliases = 6;
+  let colStatus = 7;
+  let colPinned = 8;
   if (hasHeader) {
     startIdx = 1;
     const find = (names) => head.findIndex((h) => names.includes(h));
@@ -224,11 +506,19 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
     const nIdx = find(['note', 'ghi chú', 'ghichu']);
     const scIdx = find(['scope', 'pham vi', 'phạm vi']);
     const csIdx = find(['casesensitive', 'case_sensitive', 'case']);
+    const tIdx = find(['type', 'loai', 'loại']);
+    const alIdx = find(['aliases', 'alias', 'ten khac', 'tên khác']);
+    const stIdx = find(['status', 'trang thai', 'trạng thái']);
+    const pinIdx = find(['pinned', 'pin', 'ghim']);
     if (sIdx >= 0) colSrc = sIdx;
     if (dIdx >= 0) colDst = dIdx;
     colNote = nIdx;
     colScope = scIdx;
     colCase = csIdx;
+    colType = tIdx;
+    colAliases = alIdx;
+    colStatus = stIdx;
+    colPinned = pinIdx;
   }
   const out = [];
   for (let i = startIdx; i < rows.length; i++) {
@@ -239,12 +529,20 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
     const rawScope = colScope >= 0 ? String(r[colScope] || '').trim().toLowerCase() : '';
     const bookId = rawScope === 'global' || rawScope === '*' ? GLOBAL_BOOK_ID : (defaultBookId || GLOBAL_BOOK_ID);
     const rawCase = colCase >= 0 ? String(r[colCase] || '').trim().toLowerCase() : '';
+    const rawType = colType >= 0 ? String(r[colType] || '').trim().toLowerCase() : '';
+    const rawAliases = colAliases >= 0 ? String(r[colAliases] || '').trim() : '';
+    const rawStatus = colStatus >= 0 ? String(r[colStatus] || '').trim().toLowerCase() : '';
+    const rawPinned = colPinned >= 0 ? String(r[colPinned] || '').trim().toLowerCase() : '';
     out.push({
       id: uid('gl'),
       bookId,
       src,
       dst,
+      aliases: normalizeAliases(rawAliases, src),
+      type: GLOSSARY_TYPES.includes(rawType) ? rawType : 'term',
       note: colNote >= 0 ? String(r[colNote] || '').trim() : '',
+      status: rawStatus === 'auto' ? 'auto' : 'locked',
+      pinned: rawPinned === '1' || rawPinned === 'true' || rawPinned === 'yes',
       caseSensitive: rawCase === '1' || rawCase === 'true' || rawCase === 'yes'
     });
   }
@@ -262,19 +560,24 @@ export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID) {
   if (!list) throw new Error('Không tìm thấy danh sách mục glossary trong JSON');
   const out = [];
   for (const it of list) {
-    const src = String(it?.src || it?.source || '').trim();
-    const dst = String(it?.dst || it?.target || '').trim();
+    const src = String(it?.src || it?.source || it?.raw || '').trim();
+    const dst = String(it?.dst || it?.target || it?.vi || '').trim();
     if (!src || !dst) continue;
     const rawScope = String(it?.scope || '').trim().toLowerCase();
     const bookId = rawScope === 'global' || it?.bookId === GLOBAL_BOOK_ID
       ? GLOBAL_BOOK_ID
       : (defaultBookId || GLOBAL_BOOK_ID);
+    const rawType = String(it?.type || '').trim().toLowerCase();
     out.push({
       id: uid('gl'),
       bookId,
       src,
       dst,
+      aliases: normalizeAliases(it?.aliases, src),
+      type: GLOSSARY_TYPES.includes(rawType) ? rawType : 'term',
       note: String(it?.note || '').trim(),
+      status: it?.status === 'auto' ? 'auto' : 'locked',
+      pinned: Boolean(it?.pinned),
       caseSensitive: Boolean(it?.caseSensitive)
     });
   }
@@ -286,6 +589,14 @@ function downloadText(content, fileName, mime) {
 }
 
 /* ---- Sheet UI Controller (`#reader-glossary-sheet`) ---- */
+
+const TYPE_LABELS = {
+  character: 'Nhân vật',
+  place: 'Địa danh',
+  term: 'Thuật ngữ',
+  skill: 'Kỹ năng',
+  title: 'Danh hiệu'
+};
 
 export function createGlossaryController({ getActiveBook, onOpenBackdrop, onCloseBackdrop, onToast, onGlossaryChange }) {
   const sheetEl = document.getElementById('reader-glossary-sheet');
@@ -305,8 +616,11 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   const formEl = document.getElementById('gl-form');
   const srcInput = document.getElementById('gl-src');
   const dstInput = document.getElementById('gl-dst');
+  const typeInput = document.getElementById('gl-type');
+  const aliasesInput = document.getElementById('gl-aliases');
   const noteInput = document.getElementById('gl-note');
   const caseInput = document.getElementById('gl-case');
+  const pinnedInput = document.getElementById('gl-pinned');
   const submitBtn = document.getElementById('btn-gl-save');
   const cancelEditBtn = document.getElementById('btn-gl-cancel-edit');
   const listEl = document.getElementById('gl-list');
@@ -363,7 +677,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
         return (
           String(it.src || '').toLowerCase().includes(q) ||
           String(it.dst || '').toLowerCase().includes(q) ||
-          String(it.note || '').toLowerCase().includes(q)
+          String(it.note || '').toLowerCase().includes(q) ||
+          (Array.isArray(it.aliases) ? it.aliases.join(' ').toLowerCase().includes(q) : false)
         );
       });
 
@@ -397,10 +712,32 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       pair.append(srcSpan, arrow, dstSpan);
       main.append(pair);
 
-      if (it.note || it.caseSensitive) {
+      const badges = document.createElement('div');
+      badges.className = 'gl-badges';
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'gl-badge gl-badge--type';
+      typeBadge.textContent = TYPE_LABELS[it.type] || TYPE_LABELS.term;
+      badges.append(typeBadge);
+      const isAuto = it.status === 'auto';
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `gl-badge ${isAuto ? 'gl-badge--auto' : 'gl-badge--locked'}`;
+      statusBadge.textContent = isAuto ? 'AI tự học' : 'Đã khóa';
+      badges.append(statusBadge);
+      if (it.pinned) {
+        const pinBadge = document.createElement('span');
+        pinBadge.className = 'gl-badge gl-badge--pin';
+        pinBadge.textContent = 'Ghim';
+        badges.append(pinBadge);
+      }
+      main.append(badges);
+
+      const aliasText = Array.isArray(it.aliases) && it.aliases.length
+        ? `Biến thể: ${it.aliases.join(', ')}`
+        : '';
+      if (it.note || it.caseSensitive || aliasText) {
         const meta = document.createElement('div');
         meta.className = 'gl-item-meta';
-        meta.textContent = [it.caseSensitive ? 'Phân biệt hoa/thường' : '', it.note || '']
+        meta.textContent = [aliasText, it.caseSensitive ? 'Phân biệt hoa/thường' : '', it.note || '']
           .filter(Boolean)
           .join(' · ');
         main.append(meta);
@@ -408,6 +745,28 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
 
       const actions = document.createElement('div');
       actions.className = 'gl-item-actions';
+
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'btn-mini';
+      lockBtn.textContent = isAuto ? 'Khóa' : 'Mở khóa';
+      lockBtn.addEventListener('click', async () => {
+        const nextStatus = isAuto ? 'locked' : 'auto';
+        await putGlossaryItem({ ...it, status: nextStatus });
+        await loadAll();
+        onToast?.(nextStatus === 'locked' ? `Đã khóa "${it.src}"` : `Đã chuyển "${it.src}" sang tự học`);
+      });
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'btn-mini';
+      pinBtn.textContent = it.pinned ? 'Bỏ ghim' : 'Ghim';
+      pinBtn.addEventListener('click', async () => {
+        const nextPinned = !it.pinned;
+        await putGlossaryItem({ ...it, pinned: nextPinned });
+        await loadAll();
+        onToast?.(nextPinned ? `Đã ghim "${it.src}" (luôn gửi kèm)` : `Đã bỏ ghim "${it.src}"`);
+      });
 
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
@@ -426,7 +785,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
         onToast?.(`Đã xóa "${it.src}"`);
       });
 
-      actions.append(editBtn, delBtn);
+      actions.append(lockBtn, pinBtn, editBtn, delBtn);
       li.append(main, actions);
       listEl.append(li);
     }
@@ -436,8 +795,11 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     editingId = null;
     if (srcInput) srcInput.value = '';
     if (dstInput) dstInput.value = '';
+    if (typeInput) typeInput.value = 'term';
+    if (aliasesInput) aliasesInput.value = '';
     if (noteInput) noteInput.value = '';
     if (caseInput) caseInput.checked = false;
+    if (pinnedInput) pinnedInput.checked = false;
     if (submitBtn) submitBtn.textContent = 'Thêm thuật ngữ';
     if (cancelEditBtn) cancelEditBtn.hidden = true;
   }
@@ -448,8 +810,11 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     syncTabs();
     if (srcInput) srcInput.value = item.src || '';
     if (dstInput) dstInput.value = item.dst || '';
+    if (typeInput) typeInput.value = GLOSSARY_TYPES.includes(item.type) ? item.type : 'term';
+    if (aliasesInput) aliasesInput.value = Array.isArray(item.aliases) ? item.aliases.join(', ') : '';
     if (noteInput) noteInput.value = item.note || '';
     if (caseInput) caseInput.checked = Boolean(item.caseSensitive);
+    if (pinnedInput) pinnedInput.checked = Boolean(item.pinned);
     if (submitBtn) submitBtn.textContent = 'Lưu thay đổi';
     if (cancelEditBtn) cancelEditBtn.hidden = false;
     srcInput?.focus();
@@ -475,8 +840,11 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     editingId = null;
     if (srcInput) srcInput.value = prefillSrc;
     if (dstInput) dstInput.value = prefillDst;
+    if (typeInput) typeInput.value = 'term';
+    if (aliasesInput) aliasesInput.value = '';
     if (noteInput) noteInput.value = '';
     if (caseInput) caseInput.checked = false;
+    if (pinnedInput) pinnedInput.checked = false;
     if (cancelEditBtn) cancelEditBtn.hidden = true;
     syncTabs();
     onOpenBackdrop?.();
@@ -509,14 +877,26 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       ? allItems.find((it) => it.bookId === bookId && normKey(it.src, false) === normKey(src, false))
       : null;
 
+    const prev = editingId ? allItems.find((it) => it.id === editingId) : dup;
+    const rawAliases = aliasesInput ? aliasesInput.value : '';
+    const nextAliases = aliasesInput
+      ? normalizeAliases(rawAliases, src)
+      : (prev?.aliases || []);
+    const nextType = typeInput && GLOSSARY_TYPES.includes(typeInput.value)
+      ? typeInput.value
+      : (prev?.type || 'term');
     await putGlossaryItem({
       id: editingId || dup?.id || uid('gl'),
       bookId,
       src,
       dst,
+      aliases: nextAliases,
+      type: nextType,
       note: (noteInput?.value || '').trim(),
+      status: 'locked',
+      pinned: pinnedInput ? Boolean(pinnedInput.checked) : Boolean(prev?.pinned),
       caseSensitive: Boolean(caseInput?.checked),
-      createdAt: dup?.createdAt
+      createdAt: prev?.createdAt
     });
 
     resetForm();

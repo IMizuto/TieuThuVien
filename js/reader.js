@@ -162,8 +162,9 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', paral
     h1, h2, h3, h4 { color: ${pal.ink} !important; font-family: "Lora", Georgia, serif !important; }
     img, svg { max-width: 100% !important; height: auto !important; }
     .ttv-bi-dst {
+      position: relative !important;
       margin: -0.35em 0 1.15em !important;
-      padding: 6px 0 6px 14px !important;
+      padding: 6px 28px 6px 14px !important;
       border-left: 2.5px solid ${pal.accent} !important;
       font-size: 0.92em !important;
       line-height: ${Math.max(1.5, lh - 0.1).toFixed(2)} !important;
@@ -171,8 +172,31 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', paral
       white-space: pre-wrap !important;
       overflow-wrap: break-word !important;
     }
+    .ttv-bi-dst.is-manual { border-left-color: #B85A3A !important; }
+    .ttv-bi-text { display: inline !important; }
+    .ttv-bi-edit {
+      position: absolute !important;
+      top: 4px !important;
+      right: 2px !important;
+      width: 24px !important;
+      height: 24px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      border-radius: 6px !important;
+      background: transparent !important;
+      color: ${pal.muted} !important;
+      font-size: 13px !important;
+      line-height: 24px !important;
+      opacity: 0.42 !important;
+      cursor: pointer !important;
+    }
+    .ttv-bi-dst:hover .ttv-bi-edit,
+    .ttv-bi-edit:hover,
+    .ttv-bi-edit:focus-visible { opacity: 1 !important; color: ${pal.accent} !important; }
+    .ttv-bi-dst.is-loading .ttv-bi-edit,
+    .ttv-bi-dst.is-err .ttv-bi-edit { display: none !important; }
     .ttv-bi-dst.is-loading { opacity: 0.65 !important; font-style: italic !important; }
-    .ttv-bi-dst.is-err { color: #E5484D !important; border-left-color: #E5484D !important; font-family: -apple-system, sans-serif !important; font-size: 0.8em !important; cursor: pointer !important; }
+    .ttv-bi-dst.is-err { color: #E5484D !important; border-left-color: #E5484D !important; font-family: -apple-system, sans-serif !important; font-size: 0.8em !important; cursor: pointer !important; padding-right: 6px !important; }
     .ttv-bi-row { display: block; }
     @media (min-width: 768px) {
       .ttv-bi-row {
@@ -183,7 +207,7 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', paral
         margin: 0 0 1.15em !important;
       }
       .ttv-bi-row > :first-child { margin: 0 !important; }
-      .ttv-bi-row > .ttv-bi-dst { margin: 0 !important; padding: 2px 0 2px 14px !important; }
+      .ttv-bi-row > .ttv-bi-dst { margin: 0 !important; padding: 2px 28px 2px 14px !important; }
     }
     mark.ttv-hl {
       background-color: ${theme === 'dark' ? 'rgba(143, 191, 159, 0.28)' : theme === 'sepia' ? 'rgba(220, 124, 41, 0.24)' : '#D7E3D2'} !important;
@@ -498,7 +522,7 @@ export function createReader({
     targetDoc.addEventListener('pointerup', (e) => {
       if (Date.now() - downTime > 320) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) return;
-      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .tts-player, .reader-ocr-banner, .reader-hud-top, .reader-hud-bottom');
+      const interactive = e.target?.closest?.('a, button, input, textarea, select, summary, .ttv-bi-edit, .ttv-bi-dst.is-err, .u012, .u336-sheet, .u275-drawer, .u220-tip, .u220-card, .tts-player, .reader-ocr-banner, .reader-hud-top, .reader-hud-bottom');
       if (interactive) return;
       const sel = targetDoc.getSelection?.() || window.getSelection?.();
       if (sel && sel.toString().trim().length > 0) return;
@@ -1061,7 +1085,7 @@ export function createReader({
     };
     updateFlowButtonUI('scrolled');
     active.currentDocCtx = { root: stageEl, isIframe: false };
-    bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
+    bilingual?.attachDocument(stageEl, { bookId: meta.id, chapterId: 'txt:0', isIframe: false });
 
     const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
     requestAnimationFrame(() => {
@@ -1097,16 +1121,17 @@ export function createReader({
     active.view = view;
 
     view.addEventListener('load', ({ detail }) => {
+      const secIdx = typeof detail?.index === 'number' ? detail.index : (active.sectionIndex ?? 0);
+      active.sectionIndex = secIdx;
       if (detail?.doc) {
         attachTapToggle(detail.doc);
         attachFoliateGate(detail.doc);
         let iframeEl = null;
         try { iframeEl = detail.doc.defaultView?.frameElement || null; } catch (_) {}
         active.currentDocCtx = { root: detail.doc, isIframe: true, iframe: iframeEl };
-        bilingual?.attachDocument(detail.doc, { bookId: meta.id, isIframe: true, iframe: iframeEl });
+        bilingual?.attachDocument(detail.doc, { bookId: meta.id, chapterId: `sec:${secIdx}`, isIframe: true, iframe: iframeEl });
         tts?.onChapterChanged();
       }
-      if (typeof detail?.index === 'number') active.sectionIndex = detail.index;
     });
 
     view.addEventListener('relocate', (e) => {
@@ -1296,7 +1321,7 @@ export function createReader({
       active.currentDocCtx = { root: stageEl, isIframe: false };
       updateFlowButtonUI('scrolled');
       updateProgressUI(active.currentFraction, active.currentChapter);
-      bilingual?.attachDocument(stageEl, { bookId: meta.id, isIframe: false });
+      bilingual?.attachDocument(stageEl, { bookId: meta.id, chapterId: `docx:${clamped}`, isIframe: false });
       tts?.onChapterChanged();
       scheduleSave(clamped, active.currentFraction);
       emitBookmarkUI();
@@ -1882,6 +1907,9 @@ export function createReader({
       glossary?.open(opts || {});
     },
     getGlossaryCount: () => glossary?.getActiveCount?.() || 0,
+    onGlossaryUpdated: () => {
+      glossary?.refreshCount?.();
+    },
     onSaveHighlight: async ({ text, note }) => {
       if (!active) return;
       const pct = Math.round((active.currentFraction || 0) * 100);

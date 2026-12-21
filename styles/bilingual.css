@@ -5,8 +5,9 @@
 
 /* ---- Interleaved paragraph translation (TXT / MD / HTML main document) ---- */
 .ttv-bi-dst {
+  position: relative;
   margin: -0.4em 0 1.25em;
-  padding: 6px 0 6px 14px;
+  padding: 6px 30px 6px 14px;
   border-left: 2.5px solid var(--accent);
   font-family: var(--font-serif);
   font-size: 0.92em;
@@ -15,6 +16,71 @@
   white-space: pre-wrap;
   overflow-wrap: break-word;
   transition: opacity var(--dur-base) var(--ease-standard), border-color var(--dur-base) var(--ease-standard);
+}
+
+.ttv-bi-text {
+  display: inline;
+}
+
+.ttv-bi-edit {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 13px;
+  line-height: 24px;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+}
+
+.ttv-bi-dst:hover .ttv-bi-edit,
+.ttv-bi-edit:hover,
+.ttv-bi-edit:focus-visible {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ttv-bi-edit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ttv-bi-dst.is-loading .ttv-bi-edit,
+.ttv-bi-dst.is-err .ttv-bi-edit {
+  display: none;
+}
+
+.ttv-bi-dst.is-manual {
+  border-left-color: var(--backdrop-ochre);
+}
+
+.ttv-bi-dst.is-manual::after {
+  content: "Đã sửa tay";
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--backdrop-ochre) 16%, transparent);
+  color: var(--backdrop-ochre);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+@media (hover: none) {
+  .ttv-bi-edit {
+    opacity: 0.72;
+  }
 }
 
 .ttv-bi-dst.is-loading {
@@ -28,11 +94,77 @@
   border-left-color: var(--flag);
   font-family: var(--font-sans);
   font-size: 0.8em;
+  padding-right: 6px;
   cursor: pointer;
 }
 
 .ttv-bi-dst.is-cache {
   border-left-color: var(--accent);
+}
+
+.ttv-bi-dst.is-cache.is-manual {
+  border-left-color: var(--backdrop-ochre);
+}
+
+.tr-retranslate-confirm {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-inner, 10px);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-well);
+}
+
+.tr-retranslate-confirm[hidden] {
+  display: none;
+}
+
+.tr-retranslate-confirm p {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.tr-retranslate-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ttv-manual-src {
+  max-height: 110px;
+  overflow: auto;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-left: 2.5px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-well);
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.ttv-manual-textarea {
+  min-height: 110px;
+  resize: vertical;
+  font-family: var(--font-serif);
+  line-height: 1.55;
+}
+
+.ttv-manual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ttv-bi-dst,
+  .ttv-bi-edit {
+    transition: none;
+  }
 }
 
 /* ---- Parallel 2-column reading (row-synced CSS Grid >=768px, auto-collapses <768px) ---- */
@@ -649,11 +781,57 @@ mark.ttv-hl {
   gap: 6px;
 }
 
+.gl-form-row--checks {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.gl-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.gl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  background: var(--bg-page);
+  color: var(--ink-secondary);
+}
+
+.gl-badge--auto {
+  border-color: color-mix(in srgb, var(--backdrop-ochre) 45%, transparent);
+  background: color-mix(in srgb, var(--backdrop-ochre) 14%, transparent);
+  color: var(--backdrop-ochre);
+}
+
+.gl-badge--locked {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.gl-badge--pin {
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
 .gl-item {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 8px 10px;
   border-radius: 12px;
   background: var(--bg-well);
@@ -661,8 +839,8 @@ mark.ttv-hl {
 }
 
 .gl-item-main {
-  min-width: 0;
-  flex: 1 1 auto;
+  min-width: 140px;
+  flex: 1 1 160px;
 }
 
 .gl-item-pair {
@@ -695,12 +873,19 @@ mark.ttv-hl {
   margin-top: 2px;
   font-size: 11.5px;
   color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .gl-item-actions {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.gl-item-actions .btn-mini {
+  padding: 4px 8px;
+  font-size: 11.5px;
 }
 
 .gl-btn-del {
