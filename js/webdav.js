@@ -362,7 +362,7 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
     };
 
     onProgress?.(0.1);
-    let counts = { books: 0, bookmarks: 0, translations: 0, ocrCache: 0, glossary: 0, dictCache: 0 };
+    let counts = { books: 0, bookmarks: 0, translations: 0, ocrCache: 0, glossary: 0, dictCache: 0, shelves: 0, series: 0 };
     let remoteExists = false;
     let via = 'proxy';
     let exportedAt = '';

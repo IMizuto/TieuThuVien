@@ -1,0 +1,2044 @@
+/* Tiểu Thư Viện — Phase 6 Step 6.2: vBook-density Library, Shelves, Bulk Dock & Settings Accordion
+ * Built strictly on Warm Folio tokens (styles/tokens.css) — zero hardcoded hex colors.
+ * Lucian UX/UI Prompt patterns adapted: #041, #048, #242, #027, #308, #317, #092, #178, #019, #044.
+ * MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/
+ */
+
+/* Space for notched bottom tab bar (#041) */
+.app-shell {
+  padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+}
+
+/* =========================================================
+   1. Compact Hero "Continue Reading" & Drop Zone
+   ========================================================= */
+.folio-stage {
+  margin: var(--space-1) 0 var(--space-4);
+}
+
+.folio-stage.is-compact {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  background: transparent;
+  border-radius: var(--radius-card);
+}
+
+.folio-stage.is-compact .folio-stack {
+  padding-bottom: 0;
+}
+
+.folio-stage.is-compact .folio-sheet,
+.folio-stage.is-compact .folio-ribbon {
+  display: none;
+}
+
+.folio-stage.is-compact .folio-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line-hairline);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.folio-stage.is-compact .hero-resume {
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.folio-stage.is-compact .hero-cover {
+  width: 52px;
+  border-radius: var(--radius-thumb);
+  box-shadow: 0 6px 14px -8px var(--ux-shadow-strong);
+}
+
+.folio-stage.is-compact .hero-cover-fallback {
+  padding: 6px 5px 6px 8px;
+}
+
+.folio-stage.is-compact .hero-cover-fmt {
+  font-size: 7.5px;
+}
+
+.folio-stage.is-compact .hero-cover-title {
+  font-size: 8.5px;
+  -webkit-line-clamp: 3;
+}
+
+.folio-stage.is-compact .hero-resume-info {
+  padding-right: 0;
+}
+
+.folio-stage.is-compact .hero-resume-info .eyebrow {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.folio-stage.is-compact .hero-resume-title {
+  margin: 2px 0 1px;
+  font-size: 16px;
+  line-height: 1.25;
+  -webkit-line-clamp: 1;
+}
+
+.folio-stage.is-compact .hero-resume-meta {
+  font-size: 11.5px;
+}
+
+.folio-stage.is-compact .hero-resume-chap {
+  display: none;
+}
+
+.folio-stage.is-compact .hero-progress {
+  margin-top: 6px;
+  gap: 8px;
+}
+
+.folio-stage.is-compact .hero-progress-track {
+  height: 4px;
+}
+
+.folio-stage.is-compact .hero-progress-pct {
+  font-size: 11px;
+}
+
+.folio-stage.is-compact .folio-actions {
+  margin-top: 0;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.folio-stage.is-compact .btn-primary {
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  flex: 1 1 auto;
+}
+
+.folio-stage.is-compact .u010 {
+  flex: 0 0 auto;
+}
+
+.folio-stage.is-compact .u010-grp {
+  min-height: 40px;
+}
+
+.folio-stage.is-compact .u010-main {
+  padding: 0 10px 0 12px;
+  font-size: 13px;
+}
+
+/* Drop zone compact when library already has books */
+.drop-zone.is-compact {
+  margin: 0 0 var(--space-3);
+  padding: 9px 14px;
+  border-radius: var(--radius-cover);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.drop-zone.is-compact .drop-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.drop-zone.is-compact .drop-sub {
+  margin: 0;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-zone.is-drag {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+#view-library.is-drag-over::after {
+  content: "Thả tệp sách vào đây để thêm vào tủ";
+  position: fixed;
+  inset: 14px;
+  z-index: 40;
+  border-radius: var(--radius-page);
+  border: 2px dashed var(--accent);
+  background: var(--bg-glass);
+  color: var(--accent);
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+/* =========================================================
+   2. Sticky Shelf Tabs (#242 + #048) & Library Toolbar
+   ========================================================= */
+.lib-sticky-bar {
+  position: sticky;
+  top: var(--topbar-h, 64px);
+  z-index: 9;
+  margin: 0 calc(var(--space-2) * -1) var(--space-3);
+  padding: 6px var(--space-2) 8px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid transparent;
+  transition: border-color 180ms var(--ease-standard);
+}
+
+.lib-sticky-bar.is-stuck {
+  border-bottom-color: var(--line-hairline);
+}
+
+.u048-tw {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line-hairline);
+}
+
+.u048-scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.u048-scroller::before,
+.u048-scroller::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  z-index: 2;
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-standard);
+}
+
+.u048-scroller::before {
+  left: 0;
+  background: linear-gradient(90deg, var(--bg-canvas), transparent);
+  opacity: var(--fl, 0);
+}
+
+.u048-scroller::after {
+  right: 0;
+  background: linear-gradient(-90deg, var(--bg-canvas), transparent);
+  opacity: var(--fr, 0);
+}
+
+.u048-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.u048-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.u048-tab {
+  position: relative;
+  flex: none;
+  height: 38px;
+  padding: 0 11px;
+  border: 0;
+  background: none;
+  color: var(--ink-tertiary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color 180ms var(--ease-standard);
+}
+
+.u048-tab[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.u048-tab-cnt {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 5px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+}
+
+.u048-tab[aria-selected="true"] .u048-tab-cnt {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.u048-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100px;
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  transform-origin: 0 50%;
+  transform: translateX(0) scaleX(0);
+  transition: transform 240ms var(--ease-standard);
+  pointer-events: none;
+}
+
+.shelf-add-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform 120ms var(--ease-standard), background-color 160ms var(--ease-standard);
+}
+
+.shelf-add-btn:active {
+  transform: scale(0.95);
+}
+
+/* Toolbar row: #027 expanding search + #317 sort + #308 grid/list + Select */
+.lib-toolbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  min-height: 36px;
+}
+
+.u027-box {
+  position: relative;
+  flex: 0 0 36px;
+  height: 36px;
+  z-index: 3;
+}
+
+.u027-box.is-open {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  width: 100%;
+}
+
+.u027-field {
+  position: relative;
+  width: 100%;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  transition: border-color 180ms var(--ease-standard), background-color 180ms var(--ease-standard);
+}
+
+.u027-box.is-open .u027-field {
+  border-color: var(--accent);
+}
+
+.u027-go {
+  flex: 0 0 34px;
+  height: 34px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+}
+
+.u027-go svg,
+.u027-x svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.u027-in {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  padding: 0 4px;
+  background: none;
+  color: var(--ink);
+  font-size: 13.5px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms var(--ease-standard);
+}
+
+.u027-in::placeholder {
+  color: var(--ink-tertiary);
+}
+
+.u027-box.is-open .u027-in {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.u027-x {
+  flex: 0 0 32px;
+  height: 32px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.95);
+  transition: opacity 160ms var(--ease-standard), transform 180ms var(--ease-standard);
+}
+
+.u027-box.is-open .u027-x {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+.lib-toolbar-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  transition: opacity 160ms var(--ease-standard);
+}
+
+.lib-toolbar.is-search-open .lib-toolbar-controls {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* #317 Sort pills */
+.u317-ss {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.u317-ss::-webkit-scrollbar {
+  display: none;
+}
+
+.u317-s {
+  flex: none;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  transition: background-color 160ms var(--ease-standard), color 160ms var(--ease-standard);
+}
+
+.u317-s[aria-pressed="true"] {
+  background: var(--bg-page);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px var(--ux-shadow);
+}
+
+.u317-s svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: transform 200ms var(--ease-standard), opacity 160ms var(--ease-standard);
+}
+
+.u317-s[aria-pressed="true"] svg {
+  opacity: 1;
+}
+
+.u317-s.is-desc svg {
+  transform: rotate(180deg);
+}
+
+.lib-toolbar-right {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* #308 Grid / List view toggle */
+.u308-vs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+}
+
+.u308-v {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: none;
+  color: var(--ink-tertiary);
+  transition: background-color 160ms var(--ease-standard), color 160ms var(--ease-standard);
+}
+
+.u308-v[aria-pressed="true"] {
+  background: var(--bg-page);
+  color: var(--ink);
+  box-shadow: 0 1px 3px var(--ux-shadow);
+}
+
+.u308-v svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+}
+
+.lib-select-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-hairline);
+  background: var(--bg-page);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 160ms var(--ease-standard), color 160ms var(--ease-standard), border-color 160ms var(--ease-standard);
+}
+
+.lib-select-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.lib-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.lib-summary-hint {
+  font-size: 11px;
+  color: var(--ink-tertiary);
+}
+
+/* =========================================================
+   3. vBook 3-Col Cover Grid (2:3) & List Morph (#308/#317)
+   ========================================================= */
+.lib-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 10px;
+}
+
+@media (min-width: 600px) {
+  .lib-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px 14px;
+  }
+}
+
+.lib-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-radius: var(--radius-cover);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 140ms var(--ease-standard);
+}
+
+.lib-card:active {
+  transform: scale(0.98);
+}
+
+.lib-cover-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  border-radius: var(--radius-cover);
+  border: 1px solid var(--line-hairline);
+  background: var(--backdrop-moss);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  text-align: left;
+}
+
+.lib-card.is-selected .lib-cover-btn {
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.lib-cover-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lib-cover-fb {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: 10px 8px 24px 11px;
+  color: var(--bg-page);
+  background: linear-gradient(160deg, var(--backdrop-moss), color-mix(in srgb, var(--backdrop-moss) 65%, var(--ink)));
+}
+
+.lib-cover-fb::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--bg-page) 22%, transparent);
+}
+
+.lib-cover-fb.is-ochre {
+  background: linear-gradient(160deg, var(--backdrop-ochre), color-mix(in srgb, var(--backdrop-ochre) 62%, var(--ink)));
+}
+
+.lib-cover-fb.is-navy {
+  background: linear-gradient(160deg, var(--backdrop-navy), color-mix(in srgb, var(--backdrop-navy) 62%, var(--ink)));
+}
+
+.lib-cover-fb-fmt {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  opacity: 0.85;
+}
+
+.lib-cover-fb-title {
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lib-badge-top {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: var(--bg-glass);
+  color: var(--ink);
+  border: 1px solid var(--line-hairline);
+  pointer-events: none;
+}
+
+.lib-badge-top.is-series {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.lib-fav-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-glass);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px var(--ux-shadow);
+  transition: transform 140ms var(--ease-standard), color 160ms var(--ease-standard), background-color 160ms var(--ease-standard);
+}
+
+.lib-fav-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.lib-fav-btn[aria-pressed="true"] {
+  color: var(--flag);
+}
+
+.lib-fav-btn[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.lib-sel-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-page);
+  background: var(--bg-glass);
+  color: transparent;
+  display: none;
+  place-items: center;
+  box-shadow: 0 2px 6px var(--ux-shadow-strong);
+}
+
+.lib-sel-check svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lib-grid.is-selecting .lib-sel-check {
+  display: grid;
+}
+
+.lib-grid.is-selecting .lib-fav-btn {
+  display: none;
+}
+
+.lib-card.is-selected .lib-sel-check {
+  background: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
+}
+
+.lib-cover-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 14px 6px 5px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--ink) 78%, transparent), transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.lib-pct-pill {
+  align-self: flex-start;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--bg-page);
+}
+
+.lib-cover-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--bg-page) 30%, transparent);
+  overflow: hidden;
+}
+
+.lib-cover-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent-soft);
+  border-radius: inherit;
+}
+
+.lib-info-btn {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lib-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lib-sub {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-list-actions {
+  display: none;
+}
+
+.lib-list-progress {
+  display: none;
+}
+
+/* List mode (#308) */
+.lib-grid.is-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.lib-grid.is-list .lib-card {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+}
+
+.lib-grid.is-list .lib-card.is-selected {
+  border: 2px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.lib-grid.is-list .lib-cover-btn {
+  width: 46px;
+  border-radius: var(--radius-thumb);
+  box-shadow: none;
+}
+
+.lib-grid.is-list .lib-cover-fb {
+  padding: 6px 4px;
+}
+
+.lib-grid.is-list .lib-cover-fb-title,
+.lib-grid.is-list .lib-cover-foot,
+.lib-grid.is-list .lib-cover-btn .lib-fav-btn {
+  display: none;
+}
+
+.lib-grid.is-list .lib-badge-top {
+  top: auto;
+  bottom: 3px;
+  left: 3px;
+  right: 3px;
+  padding: 1px 2px;
+  font-size: 8px;
+  text-align: center;
+}
+
+.lib-grid.is-list .lib-title {
+  font-size: 14.5px;
+  -webkit-line-clamp: 1;
+}
+
+.lib-grid.is-list .lib-sub {
+  font-size: 12px;
+}
+
+.lib-grid.is-list .lib-list-progress {
+  display: block;
+  margin-top: 5px;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-well);
+  overflow: hidden;
+}
+
+.lib-grid.is-list .lib-list-progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+}
+
+.lib-grid.is-list .lib-list-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lib-grid.is-list .lib-list-fav {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+}
+
+.lib-grid.is-list .lib-list-fav svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.lib-grid.is-list .lib-list-fav[aria-pressed="true"] {
+  color: var(--flag);
+}
+
+.lib-grid.is-list .lib-list-fav[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.lib-grid.is-list.is-selecting .lib-list-actions {
+  display: none;
+}
+
+.lib-grid.is-list .lib-sel-check {
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+}
+
+/* =========================================================
+   4. Empty Search that Loosens Filters (#092)
+   ========================================================= */
+.u092-none {
+  margin: var(--space-3) 0;
+  padding: 20px 16px;
+  border-radius: var(--radius-card);
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-page);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.u092-none[hidden] {
+  display: none !important;
+}
+
+.u092-art {
+  width: 132px;
+  height: 78px;
+}
+
+.u092-art svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.u092-shelf {
+  stroke: var(--line-strong);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 2 9;
+}
+
+.u092-lens {
+  animation: u092-scan 3.6s ease-in-out infinite;
+}
+
+@keyframes u092-scan {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  30% { transform: translate(42px, 6px) rotate(6deg); }
+  65% { transform: translate(72px, -4px) rotate(-5deg); }
+}
+
+.u092-lens circle {
+  fill: var(--accent-soft);
+  fill-opacity: 0.55;
+  stroke: var(--ink);
+  stroke-width: 4.5;
+}
+
+.u092-lens path {
+  stroke: var(--ink);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.u092-nt {
+  margin: 8px 0 0;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.u092-ns {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.u092-sgs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.u092-sg {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-well);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: transform 140ms var(--ease-standard), background-color 160ms var(--ease-standard);
+}
+
+.u092-sg b {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.u092-sg:active {
+  transform: scale(0.96);
+}
+
+/* =========================================================
+   5. Bulk Selection Dock (#178)
+   ========================================================= */
+.u178-dock {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+  width: min(520px, calc(100vw - 20px));
+  padding: 10px 12px 12px;
+  border-radius: 20px;
+  background: var(--ink);
+  color: var(--bg-page);
+  box-shadow: var(--shadow-tab);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transform: translateX(-50%) translateY(18px);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 220ms var(--ease-standard), opacity 180ms var(--ease-standard);
+}
+
+.u178-dock.is-open {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.u178-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.u178-count {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.u178-top-btns {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.u178-link {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-page) 14%, transparent);
+  color: var(--bg-page);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.u178-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.u178-act {
+  min-height: 38px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg-page);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: transform 120ms var(--ease-standard);
+}
+
+.u178-act:active {
+  transform: scale(0.96);
+}
+
+.u178-act--danger {
+  background: var(--flag);
+  color: var(--bg-page);
+}
+
+body.is-bulk-selecting .tab-capsule.u041-nav {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(20px);
+}
+
+body.is-bulk-selecting .u450-top {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* =========================================================
+   6. Multi-select Shelf Chips (#019) & Modals
+   ========================================================= */
+.u019-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 var(--space-3);
+}
+
+.u019-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 180ms var(--ease-standard), color 180ms var(--ease-standard), border-color 180ms var(--ease-standard), transform 120ms var(--ease-standard);
+}
+
+.u019-chip:active {
+  transform: scale(0.95);
+}
+
+.u019-chip svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: none;
+}
+
+.u019-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.u019-chip[aria-pressed="true"] svg {
+  display: block;
+}
+
+.modal-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--space-3);
+}
+
+.modal-inline-row .modal-field {
+  margin-bottom: 0;
+  flex: 1 1 auto;
+}
+
+.modal-sub {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.modal-label {
+  display: block;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.shelf-manage-list {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.shelf-manage-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-hairline);
+}
+
+.shelf-manage-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* =========================================================
+   7. Notched Bottom Tab Bar (#041) — preserves .tab-capsule hook
+   ========================================================= */
+.tab-capsule.u041-nav {
+  --x: 58px;
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 20;
+  display: block;
+  width: min(350px, calc(100vw - 24px));
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  height: 64px;
+  padding: 0;
+  border-radius: 26px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: visible;
+  transition: transform 220ms var(--ease-standard), opacity 180ms var(--ease-standard);
+}
+
+.u041-shadow {
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  box-shadow: var(--shadow-tab);
+  pointer-events: none;
+}
+
+.u041-bar {
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  background: var(--bg-glass);
+  border: 1px solid var(--line-hairline);
+  -webkit-mask: radial-gradient(circle 34px at var(--x) -2px, transparent 96%, #000 100%);
+  mask: radial-gradient(circle 34px at var(--x) -2px, transparent 96%, #000 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.u041-bub {
+  position: absolute;
+  left: var(--x);
+  top: -22px;
+  width: 50px;
+  height: 50px;
+  margin-left: -25px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 10px 20px -8px var(--ux-shadow-strong);
+  pointer-events: none;
+}
+
+.u041-tabs {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  margin: 0;
+  padding: 0 10px;
+  list-style: none;
+}
+
+.u041-tabs > li {
+  flex: 1 1 0;
+  display: flex;
+}
+
+.tab-btn.u041-tab {
+  position: relative;
+  flex: 1 1 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: block;
+}
+
+.tab-btn.u041-tab[aria-selected="true"] {
+  background: transparent;
+  color: var(--accent);
+}
+
+.u041-ic {
+  position: absolute;
+  left: 50%;
+  top: 19px;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  display: grid;
+  place-items: center;
+  transition: transform 280ms var(--ease-spring), color 180ms var(--ease-standard);
+}
+
+.u041-ic svg {
+  width: 22px;
+  height: 22px;
+}
+
+.u041-lab {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink);
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 200ms var(--ease-standard), transform 260ms var(--ease-spring);
+}
+
+.tab-btn.u041-tab[aria-selected="true"] .u041-ic {
+  transform: translateY(-28px);
+  color: var(--accent-ink);
+}
+
+.tab-btn.u041-tab[aria-selected="true"] .u041-lab {
+  opacity: 1;
+  transform: none;
+}
+
+/* =========================================================
+   8. Settings Accordion (#044)
+   ========================================================= */
+.u044-acc {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.u044-it {
+  border-radius: var(--radius-card);
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  transition: border-color 200ms var(--ease-standard);
+}
+
+.u044-it.open {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.u044-q {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+
+.u044-n {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+.u044-it.open .u044-n {
+  color: var(--accent);
+}
+
+.u044-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.u044-title-wrap strong {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.u044-title-wrap small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.u044-pm {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--bg-well);
+  transition: background-color 200ms var(--ease-standard), transform 200ms var(--ease-standard);
+}
+
+.u044-pm::before,
+.u044-pm::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 1.8px;
+  margin: -0.9px 0 0 -5px;
+  border-radius: 2px;
+  background: var(--ink);
+  transition: transform 240ms var(--ease-spring), background-color 180ms var(--ease-standard);
+}
+
+.u044-pm::after {
+  transform: rotate(90deg);
+}
+
+.u044-it.open .u044-pm {
+  background: var(--accent);
+}
+
+.u044-it.open .u044-pm::before,
+.u044-it.open .u044-pm::after {
+  background: var(--accent-ink);
+}
+
+.u044-it.open .u044-pm::after {
+  transform: rotate(180deg);
+}
+
+.u044-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 260ms var(--ease-standard);
+}
+
+.u044-it.open .u044-body {
+  grid-template-rows: 1fr;
+}
+
+.u044-body > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.u044-inner {
+  padding: 0 14px 12px;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 200ms var(--ease-standard), transform 240ms var(--ease-standard);
+}
+
+.u044-it.open .u044-inner {
+  opacity: 1;
+  transform: none;
+}
+
+.u044-inner .settings-list {
+  border-top: 1px solid var(--line-hairline);
+}
+
+.u044-inner .settings-list > li:last-child {
+  border-bottom: 0;
+  padding-bottom: 6px;
+}
+
+.u044-inner .book-list {
+  margin-top: 8px;
+}
+
+/* =========================================================
+   9. Hover (fine pointer only) & Reduced Motion
+   ========================================================= */
+@media (hover: hover) and (pointer: fine) {
+  .lib-card:hover .lib-cover-btn {
+    transform: translateY(-2px);
+  }
+  .lib-cover-btn {
+    transition: transform 180ms var(--ease-standard);
+  }
+  .u048-tab:hover {
+    color: var(--ink-secondary);
+  }
+  .u044-q:hover .u044-pm {
+    transform: scale(1.06);
+  }
+  .tab-btn.u041-tab:hover .u041-ic {
+    color: var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u092-lens {
+    animation: none !important;
+  }
+  .u041-ic,
+  .u041-lab,
+  .u044-body,
+  .u044-inner,
+  .u044-pm::before,
+  .u044-pm::after,
+  .u048-line,
+  .u178-dock,
+  .tab-capsule.u041-nav,
+  .lib-card,
+  .lib-cover-btn {
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* =========================================================
+   10. Step 6.3 — Series Suggestion Banner, Detail Sheet (#336) & Reorder (#183)
+   ========================================================= */
+.series-suggest-bar {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  border-left: 3px solid var(--accent);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.series-suggest-bar[hidden] {
+  display: none !important;
+}
+
+.series-suggest-text {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.series-suggest-text strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.series-suggest-text small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-suggest-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.lib-more-btn {
+  position: absolute;
+  right: 5px;
+  bottom: 12px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-glass);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px var(--ux-shadow);
+}
+
+.lib-grid.is-selecting .lib-more-btn,
+.lib-grid.is-list .lib-cover-btn .lib-more-btn {
+  display: none;
+}
+
+.lib-more-btn--inline {
+  position: static;
+  width: 32px;
+  height: 32px;
+  background: var(--bg-well);
+  box-shadow: none;
+}
+
+/* Detail Sheet sits slightly below Reader Glossary sheet so Glossary opens cleanly on top */
+.detail-backdrop {
+  z-index: 42;
+}
+
+.detail-sheet {
+  z-index: 43;
+  overscroll-behavior: contain;
+}
+
+.detail-sheet [hidden] {
+  display: none !important;
+}
+
+.detail-hero {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  margin-bottom: 14px;
+}
+
+.detail-cover-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-cover-box {
+  position: relative;
+  width: 88px;
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  border-radius: var(--radius-cover);
+  border: 1px solid var(--line-hairline);
+  background: var(--backdrop-moss);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.detail-cover-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.detail-cover-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-cover-btns .btn-mini {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.detail-meta {
+  min-width: 0;
+}
+
+.detail-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.detail-author {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.detail-desc {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.detail-fav-btn {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-fav-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.detail-fav-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--flag);
+}
+
+.detail-fav-btn[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.detail-primary-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.detail-primary-actions .btn-primary {
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.detail-primary-actions .btn-mini {
+  min-height: 40px;
+  padding: 0 10px;
+}
+
+.detail-edit-form {
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-cover);
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-hairline);
+}
+
+.detail-edit-desc {
+  min-height: 62px;
+  resize: vertical;
+}
+
+.detail-volumes-section {
+  border-top: 1px solid var(--line-hairline);
+  padding-top: 12px;
+}
+
+.detail-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+
+/* Lucian #183 Ranked reorder list for series volumes */
+.u183-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.u183-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-hairline);
+}
+
+.u183-rank {
+  flex: none;
+  width: 22px;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.u183-vol-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  text-align: left;
+}
+
+.u183-vol-btn b {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.u183-vol-btn small {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.u183-ctrl {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.u183-move {
+  min-width: 34px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.u183-move:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.u183-detach {
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-hairline);
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.detail-foot-actions,
+.detail-book-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-hairline);
+}
+
+.detail-danger-btn {
+  color: var(--flag);
+  border-color: color-mix(in srgb, var(--flag) 35%, var(--line-hairline));
+}
+
+/* =========================================================
+   11. Step 6.4 — UI Audit Fixes (Focus, Touch, Overscroll, 375px)
+   ========================================================= */
+.shelf-manage-list,
+.modal-card {
+  overscroll-behavior: contain;
+}
+
+.lib-card,
+.u048-tab,
+.u317-s,
+.u308-v,
+.lib-select-btn,
+.u019-chip,
+.u178-act,
+.u178-link,
+.tab-btn.u041-tab,
+.u044-q,
+.u183-move,
+.u183-detach,
+.u092-sg,
+.shelf-add-btn,
+.lib-fav-btn,
+.lib-more-btn {
+  touch-action: manipulation;
+}
+
+.u048-tab:focus-visible,
+.shelf-add-btn:focus-visible,
+.u317-s:focus-visible,
+.u308-v:focus-visible,
+.lib-select-btn:focus-visible,
+.lib-cover-btn:focus-visible,
+.lib-info-btn:focus-visible,
+.lib-fav-btn:focus-visible,
+.lib-more-btn:focus-visible,
+.u092-sg:focus-visible,
+.u178-act:focus-visible,
+.u178-link:focus-visible,
+.u019-chip:focus-visible,
+.u183-vol-btn:focus-visible,
+.u183-move:focus-visible,
+.u183-detach:focus-visible,
+.detail-cover-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.u027-field:focus-within {
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+@media (max-width: 400px) {
+  .folio-stage.is-compact .folio-actions {
+    flex-wrap: wrap;
+  }
+  .detail-primary-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+  .detail-primary-actions #btn-detail-read {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-sheet,
+  .detail-backdrop {
+    transition-duration: 0.001ms !important;
+  }
+}

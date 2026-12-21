@@ -15,6 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles/tokens.css" />
   <link rel="stylesheet" href="./styles/app.css" />
+  <link rel="stylesheet" href="./styles/library.css" />
   <link rel="stylesheet" href="./styles/buttons.css" />
   <link rel="stylesheet" href="./styles/reader.css" />
   <link rel="stylesheet" href="./styles/bilingual.css" />
@@ -50,7 +51,7 @@
     <main>
       <!-- VIEW 1: THƯ VIỆN -->
       <section class="view is-active" id="view-library" aria-label="Thư viện sách">
-        <div class="folio-stage">
+        <div class="folio-stage" id="folio-stage">
           <div class="folio-stack">
             <div class="folio-sheet folio-sheet--back" aria-hidden="true"></div>
             <div class="folio-sheet folio-sheet--mid" aria-hidden="true"></div>
@@ -59,12 +60,12 @@
 
               <!-- Empty-library intro state -->
               <div id="hero-intro">
-                <p class="eyebrow">Đợt 1 MVP</p>
+                <p class="eyebrow">Local-First · Đọc &amp; Dịch AI</p>
                 <h2 class="folio-title">Góc đọc <em>song ngữ</em> của riêng bạn</h2>
                 <div class="hairline"></div>
                 <div class="spec-row">
                   <div class="spec-item">
-                    <span class="spec-value">7+</span>
+                    <span class="spec-value">10+</span>
                     <span class="spec-label">Định dạng</span>
                   </div>
                   <div class="spec-item">
@@ -78,7 +79,7 @@
                 </div>
                 <div class="hairline"></div>
                 <p class="folio-prose drop-cap">
-                  Mở truyện <span class="accent-mark">EPUB, MOBI, AZW3, FB2, TXT, HTML và PDF</span> trực tiếp tại máy, tự nhớ vị trí đọc trong IndexedDB và sẵn sàng dịch AI song ngữ &amp; nghe TTS.
+                  Mở truyện <span class="accent-mark">EPUB, MOBI, AZW3, FB2, CBZ/CBR, DOCX, PDF và TXT</span> trực tiếp tại máy, nhớ vị trí trong IndexedDB, dịch AI song ngữ &amp; nghe TTS.
                 </p>
               </div>
 
@@ -153,44 +154,81 @@
           <p class="drop-sub" id="picked-info">Lưu trực tiếp trong IndexedDB máy bạn — đọc offline 100%, không tải lên máy chủ.</p>
         </div>
 
-        <!-- Tủ sách cá nhân -->
-        <div class="section-head">
-          <h2>Tủ sách của bạn</h2>
-          <span id="library-count">0 cuốn</span>
-        </div>
-        <p class="shelf-empty" id="library-empty">Chưa có sách nào trên giá. Bấm <strong>Thêm sách vào tủ</strong> hoặc kéo thả tệp vào vùng phía trên.</p>
-        <ul class="book-list" id="library-list"></ul>
+        <!-- Thanh Kệ sách dính trên đầu (#242 + #048) & Công cụ (#027/#317/#308) -->
+        <div class="lib-sticky-bar" id="lib-sticky-bar">
+          <div class="u048-tw">
+            <div class="u048-scroller" id="shelf-tabs-wrap">
+              <div class="u048-tabs" id="shelf-tabs" role="tablist" aria-label="Kệ sách">
+                <span class="u048-line" id="shelf-tabs-line" aria-hidden="true"></span>
+              </div>
+            </div>
+            <button type="button" class="shelf-add-btn" id="btn-manage-shelves" aria-label="Quản lý và tạo kệ sách">+ Kệ</button>
+          </div>
 
-        <div class="section-head">
-          <h2>Trạng thái hệ thống</h2>
-          <span id="backend-mode">Đang kiểm tra…</span>
+          <div class="lib-toolbar" id="lib-toolbar">
+            <!-- Lucian #027 Expanding search -->
+            <div class="ux u027-box" id="lib-search-box">
+              <div class="u027-field">
+                <button class="u027-go" id="btn-lib-search-open" type="button" aria-label="Tìm sách trong tủ" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
+                </button>
+                <input class="u027-in" id="lib-search-input" type="search" placeholder="Tìm tên sách, bộ truyện, tác giả…" tabindex="-1" autocomplete="off" aria-label="Tìm kiếm trong tủ sách" />
+                <button class="u027-x" id="btn-lib-search-clear" type="button" aria-label="Xóa hoặc đóng tìm kiếm" tabindex="-1">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="lib-toolbar-controls">
+              <!-- Lucian #317 Sort pills -->
+              <div class="u317-ss" id="lib-sort-group" role="group" aria-label="Sắp xếp sách">
+                <button type="button" class="u317-s is-desc" data-sort="recent" aria-pressed="true">Mới đọc<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 8V2M2 5l3-3 3 3"/></svg></button>
+                <button type="button" class="u317-s" data-sort="title" aria-pressed="false">A–Z<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 8V2M2 5l3-3 3 3"/></svg></button>
+                <button type="button" class="u317-s" data-sort="progress" aria-pressed="false">Tiến độ<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 8V2M2 5l3-3 3 3"/></svg></button>
+              </div>
+
+              <div class="lib-toolbar-right">
+                <!-- Lucian #308 Grid / List morph toggle -->
+                <div class="u308-vs" id="lib-view-group" role="group" aria-label="Kiểu hiển thị tủ sách">
+                  <button type="button" class="u308-v" data-view="grid" aria-pressed="true" aria-label="Lưới bìa 3 cột">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+                  </button>
+                  <button type="button" class="u308-v" data-view="list" aria-pressed="false" aria-label="Danh sách gọn">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+                  </button>
+                </div>
+                <button type="button" class="lib-select-btn" id="btn-lib-select-mode" aria-pressed="false">Chọn</button>
+              </div>
+            </div>
+          </div>
         </div>
-        <ul class="book-list" id="health-list">
-          <li class="book-row">
-            <div class="book-thumb">PY</div>
-            <div class="book-meta">
-              <h3>Máy chủ cục bộ (server.py)</h3>
-              <p id="health-server">Đang kết nối /api/health…</p>
-            </div>
-            <span class="chip" id="chip-server">Chờ</span>
-          </li>
-          <li class="book-row">
-            <div class="book-thumb book-thumb--ochre">TTS</div>
-            <div class="book-meta">
-              <h3>Giọng đọc edge-tts &amp; Web Speech</h3>
-              <p id="health-tts">Tự dùng giọng neural nếu đã cài Python package</p>
-            </div>
-            <span class="chip" id="chip-tts">Chờ</span>
-          </li>
-          <li class="book-row">
-            <div class="book-thumb book-thumb--navy">OCR</div>
-            <div class="book-meta">
-              <h3>Đọc PDF scan (RapidOCR / Tesseract.js)</h3>
-              <p id="health-ocr">Nhận diện trang ảnh theo nhu cầu, nhẹ RAM 8 GB</p>
-            </div>
-            <span class="chip" id="chip-ocr">Chờ</span>
-          </li>
-        </ul>
+
+        <div class="series-suggest-bar" id="series-suggest-bar" hidden role="region" aria-label="Gợi ý gom bộ truyện"></div>
+
+        <div class="lib-summary-row">
+          <span id="library-count">0 cuốn</span>
+          <span class="lib-summary-hint">Nhấn giữ bìa để chọn nhiều</span>
+        </div>
+
+        <p class="shelf-empty" id="library-empty">Chưa có sách nào trên giá. Bấm <strong>Thêm sách vào tủ</strong> hoặc kéo thả tệp vào vùng phía trên.</p>
+
+        <!-- Lucian #092 Empty search/filter state -->
+        <div class="u092-none" id="library-filter-empty" hidden>
+          <div class="u092-art" aria-hidden="true">
+            <svg viewBox="0 0 150 92">
+              <path class="u092-shelf" d="M8 30h134M8 56h134M8 82h134"/>
+              <g class="u092-lens">
+                <circle cx="34" cy="38" r="20"/>
+                <path d="M48 52l14 14"/>
+              </g>
+            </svg>
+          </div>
+          <p class="u092-nt" id="lib-empty-title">Không tìm thấy sách khớp</p>
+          <p class="u092-ns" id="lib-empty-sub">Thử bỏ bớt bộ lọc để xem lại tủ sách.</p>
+          <div class="u092-sgs" id="lib-empty-suggestions"></div>
+        </div>
+
+        <ul class="lib-grid" id="library-list"></ul>
       </section>
 
       <!-- VIEW 2: ĐANG ĐỌC (Fullscreen Immersive Reader) -->
@@ -342,8 +380,7 @@
             </div>
           </footer>
 
-          <!-- Shared Backdrop for Sheets & Drawer -->
-          <div class="u336-backdrop" id="reader-backdrop"></div>
+          <!-- Shared Backdrop for Sheets & Drawer (moved to top-level body for Library + Reader access) -->
 
           <!-- #336 Bottom Sheet (Aa Appearance & Reading Controls) -->
           <aside class="ux u336-sheet" id="reader-aa-sheet" role="dialog" aria-label="Tùy chỉnh hiển thị đọc">
@@ -471,56 +508,7 @@
             <p class="tr-privacy-note">Chỉ gửi đoạn văn khi bạn bấm Dịch. Bản dịch được lưu cache cục bộ trong IndexedDB máy bạn.</p>
           </aside>
 
-          <!-- #336 Bottom Sheet (Two-tier Glossary Manager — Phase 2 Step 1) -->
-          <aside class="ux u336-sheet glossary-sheet" id="reader-glossary-sheet" role="dialog" aria-label="Quản lý Glossary tên riêng và thuật ngữ">
-            <div class="u336-handle" aria-hidden="true"></div>
-            <div class="u336-head">
-              <strong>Glossary tên riêng</strong>
-              <button type="button" class="btn-mini" id="btn-gl-close">Xong</button>
-            </div>
-            <div class="u336-pills" role="tablist" aria-label="Phạm vi Glossary">
-              <button type="button" class="u336-pill is-on" data-gl-scope="book" role="tab">Sách này (<span id="gl-count-book">0</span>)</button>
-              <button type="button" class="u336-pill" data-gl-scope="global" role="tab">Toàn thư viện (<span id="gl-count-global">0</span>)</button>
-            </div>
-            <form class="gl-form" id="gl-form" autocomplete="off">
-              <div class="gl-form-row">
-                <input type="text" class="field-input field-input--compact" id="gl-src" placeholder="Từ gốc (vd: 林凡)" aria-label="Từ gốc" required />
-                <span class="lang-arrow" aria-hidden="true">→</span>
-                <input type="text" class="field-input field-input--compact" id="gl-dst" placeholder="Bản quy ước (vd: Lâm Phàm)" aria-label="Bản dịch quy ước" required />
-              </div>
-              <div class="gl-form-row">
-                <select class="field-input field-input--compact" id="gl-type" aria-label="Loại thuật ngữ">
-                  <option value="term">Thuật ngữ</option>
-                  <option value="character">Nhân vật</option>
-                  <option value="place">Địa danh</option>
-                  <option value="skill">Kỹ năng</option>
-                  <option value="title">Danh hiệu</option>
-                </select>
-                <input type="text" class="field-input field-input--compact" id="gl-aliases" placeholder="Tên khác / biến thể (phẩy)" aria-label="Tên gọi khác" />
-              </div>
-              <div class="gl-form-row">
-                <input type="text" class="field-input field-input--compact" id="gl-note" placeholder="Ghi chú ngắn (tùy chọn)" aria-label="Ghi chú" />
-              </div>
-              <div class="gl-form-row gl-form-row--checks">
-                <label class="gl-check"><input type="checkbox" id="gl-case" /> Phân biệt hoa/thường</label>
-                <label class="gl-check"><input type="checkbox" id="gl-pinned" /> Ghim (luôn gửi)</label>
-              </div>
-              <div class="gl-form-actions">
-                <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách này</button>
-                <button type="button" class="btn-mini" id="btn-gl-cancel-edit" hidden>Hủy sửa</button>
-              </div>
-            </form>
-            <input type="search" class="field-input field-input--compact" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
-            <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
-            <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
-            <div class="gl-io-row">
-              <button type="button" class="btn-mini" id="btn-gl-import">Nhập JSON/CSV</button>
-              <button type="button" class="btn-mini" id="btn-gl-exp-json">Xuất JSON</button>
-              <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
-              <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
-            </div>
-            <p class="tr-privacy-note">Khi dịch AI (BYOK/Ollama), chỉ các mục xuất hiện trong đoạn đang dịch được gửi kèm để giữ nhất quán tên riêng và tiết kiệm token.</p>
-          </aside>
+          <!-- #336 Glossary Bottom Sheet moved to top-level body for Library + Reader access -->
 
           <!-- Lucian #220 Selection Popup Toolbar -->
           <div class="ux u220-tip" id="u220-tip" role="toolbar" aria-label="Công cụ dịch, tra từ và tô sáng câu">
@@ -697,269 +685,507 @@
           <h2>Thiết lập cục bộ</h2>
           <span>Chỉ lưu trên máy này</span>
         </div>
-        <ul class="settings-list">
-          <li class="settings-row">
-            <div>
-              <strong>Nguồn dịch AI mặc định</strong>
-              <small>Dùng nguồn miễn phí (Google GTX / MyMemory) hoặc điền khóa cá nhân (BYOK).</small>
-            </div>
-            <select class="field-input" id="pref-provider" aria-label="Chọn nguồn dịch">
-              <option value="free">Miễn phí (Google GTX / MyMemory)</option>
-              <option value="openrouter">OpenRouter (BYOK)</option>
-              <option value="gemini">Google Gemini (BYOK)</option>
-              <option value="deepseek">DeepSeek (BYOK)</option>
-              <option value="openai">OpenAI (BYOK)</option>
-              <option value="ollama">Ollama cục bộ</option>
-            </select>
-          </li>
 
-          <li class="settings-row settings-row--stack" id="byok-panel" hidden>
-            <div class="byok-field" id="byok-key-row">
-              <label for="pref-api-key"><strong>API Key (BYOK)</strong></label>
-              <div class="key-input-wrap">
-                <input type="password" class="field-input" id="pref-api-key" autocomplete="off" spellcheck="false" placeholder="Dán khóa API của bạn…" />
-                <button type="button" class="btn-mini" id="btn-toggle-key" aria-pressed="false">Hiện</button>
+        <!-- Lucian #044 Accordion groups -->
+        <div class="ux u044-acc" id="settings-accordion">
+          <!-- Group 01: AI Translation -->
+          <div class="u044-it open" data-section="ai">
+            <button type="button" class="u044-q" aria-expanded="true">
+              <span class="u044-n">01</span>
+              <span class="u044-title-wrap">
+                <strong>Dịch AI &amp; Ngôn ngữ</strong>
+                <small>Nguồn dịch miễn phí, BYOK, Fallback model &amp; Glossary tự học</small>
+              </span>
+              <span class="u044-pm" aria-hidden="true"></span>
+            </button>
+            <div class="u044-body" role="region"><div><div class="u044-inner">
+              <ul class="settings-list">
+                <li class="settings-row">
+                  <div>
+                    <strong>Nguồn dịch AI mặc định</strong>
+                    <small>Dùng nguồn miễn phí (Google GTX / MyMemory) hoặc điền khóa cá nhân (BYOK).</small>
+                  </div>
+                  <select class="field-input" id="pref-provider" aria-label="Chọn nguồn dịch">
+                    <option value="free">Miễn phí (Google GTX / MyMemory)</option>
+                    <option value="openrouter">OpenRouter (BYOK)</option>
+                    <option value="gemini">Google Gemini (BYOK)</option>
+                    <option value="deepseek">DeepSeek (BYOK)</option>
+                    <option value="openai">OpenAI (BYOK)</option>
+                    <option value="ollama">Ollama cục bộ</option>
+                  </select>
+                </li>
+
+                <li class="settings-row settings-row--stack" id="byok-panel" hidden>
+                  <div class="byok-field" id="byok-key-row">
+                    <label for="pref-api-key"><strong>API Key (BYOK)</strong></label>
+                    <div class="key-input-wrap">
+                      <input type="password" class="field-input" id="pref-api-key" autocomplete="off" spellcheck="false" placeholder="Dán khóa API của bạn…" />
+                      <button type="button" class="btn-mini" id="btn-toggle-key" aria-pressed="false">Hiện</button>
+                    </div>
+                    <small>Lưu riêng tại <code>localStorage['ttv.apiKeys']</code> trên máy bạn, không xuất kèm bản sao lưu mặc định.</small>
+                  </div>
+                  <div class="byok-field" id="byok-ollama-row" hidden>
+                    <label for="pref-ollama-url"><strong>Địa chỉ Ollama cục bộ</strong></label>
+                    <input type="url" class="field-input" id="pref-ollama-url" placeholder="http://127.0.0.1:11434" />
+                    <small>Nếu bị chặn CORS, chạy Ollama kèm <code>OLLAMA_ORIGINS="http://127.0.0.1:8787"</code>.</small>
+                  </div>
+                  <div class="byok-field" id="byok-model-row">
+                    <label for="pref-model"><strong>Model sử dụng</strong></label>
+                    <input type="text" class="field-input" id="pref-model" autocomplete="off" spellcheck="false" placeholder="Mặc định theo nguồn" />
+                    <small id="pref-model-hint">Để trống sẽ dùng model mặc định nhẹ &amp; tiết kiệm.</small>
+                  </div>
+                  <div class="byok-field" id="byok-fallback-row">
+                    <label for="pref-fallback-models"><strong>Chuỗi model dự phòng (Fallback)</strong></label>
+                    <input type="text" class="field-input" id="pref-fallback-models" autocomplete="off" spellcheck="false" placeholder="gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash-lite" />
+                    <small id="pref-fallback-hint">Ngăn cách bằng dấu phẩy; tự chuyển khi model chính gặp HTTP 503/429.</small>
+                  </div>
+                  <div class="byok-field" id="byok-batch-row">
+                    <label for="pref-batch-delay"><strong>Giãn cách giữa các lô (giây)</strong></label>
+                    <input type="number" class="field-input field-input--compact" id="pref-batch-delay" min="0" max="15" step="0.5" value="4.5" />
+                    <small>Khuyến nghị 4–6 giây cho Gemini Free tier để tránh chạm giới hạn RPM.</small>
+                  </div>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="pref-auto-glossary" checked />
+                    <span>AI tự học tên riêng mới vào Glossary (không ghi đè mục đã Khóa)</span>
+                  </label>
+                </li>
+
+                <li class="settings-row">
+                  <div>
+                    <strong>Ngôn ngữ dịch</strong>
+                    <small>Áp dụng cho dịch xen kẽ cả chương và dịch nhanh từng câu.</small>
+                  </div>
+                  <div class="lang-pair">
+                    <select class="field-input field-input--compact" id="pref-src-lang" aria-label="Ngôn ngữ nguồn">
+                      <option value="auto">Tự nhận diện</option>
+                      <option value="en">Tiếng Anh</option>
+                      <option value="zh">Tiếng Trung</option>
+                      <option value="ja">Tiếng Nhật</option>
+                      <option value="ko">Tiếng Hàn</option>
+                      <option value="fr">Tiếng Pháp</option>
+                      <option value="de">Tiếng Đức</option>
+                      <option value="ru">Tiếng Nga</option>
+                      <option value="es">Tiếng Tây Ban Nha</option>
+                      <option value="vi">Tiếng Việt</option>
+                    </select>
+                    <span class="lang-arrow" aria-hidden="true">→</span>
+                    <select class="field-input field-input--compact" id="pref-dst-lang" aria-label="Ngôn ngữ đích">
+                      <option value="vi" selected>Tiếng Việt</option>
+                      <option value="en">Tiếng Anh</option>
+                    </select>
+                  </div>
+                </li>
+
+                <li class="settings-row settings-row--stack">
+                  <div class="settings-inline-bar">
+                    <div>
+                      <strong>Kiểm tra kết nối dịch</strong>
+                      <small>Gửi 1 câu mẫu ngắn để kiểm tra nguồn dịch đang chọn (không lưu cache).</small>
+                    </div>
+                    <button type="button" class="btn-mini btn-mini--active" id="btn-test-translate">Kiểm tra nguồn dịch</button>
+                  </div>
+                  <p class="tr-test-result" id="tr-test-result" hidden aria-live="polite"></p>
+                </li>
+              </ul>
+            </div></div></div>
+          </div>
+
+          <!-- Group 02: Reading Display -->
+          <div class="u044-it" data-section="display">
+            <button type="button" class="u044-q" aria-expanded="false">
+              <span class="u044-n">02</span>
+              <span class="u044-title-wrap">
+                <strong>Hiển thị &amp; Trình đọc</strong>
+                <small>Cỡ chữ đọc truyện và bảng màu giấy Warm Folio</small>
+              </span>
+              <span class="u044-pm" aria-hidden="true"></span>
+            </button>
+            <div class="u044-body" role="region"><div><div class="u044-inner">
+              <ul class="settings-list">
+                <li class="settings-row">
+                  <div>
+                    <strong>Cỡ chữ đọc truyện</strong>
+                    <small>Áp dụng trực tiếp cho trình đọc TXT/MD/HTML, DOCX và EPUB/MOBI/FB2.</small>
+                  </div>
+                  <select class="field-input" id="pref-fontsize" aria-label="Cỡ chữ đọc truyện">
+                    <option value="16">Vừa (16px)</option>
+                    <option value="18" selected>Thoải mái (18px)</option>
+                    <option value="20">Lớn (20px)</option>
+                    <option value="22">Rất lớn (22px)</option>
+                  </select>
+                </li>
+                <li class="settings-row">
+                  <div>
+                    <strong>Chủ đề giấy Warm Folio</strong>
+                    <small>Đổi nhanh Sáng giấy ấm / Sepia / Tối OLED ở thanh trên cùng hoặc trong bảng Aa khi đọc.</small>
+                  </div>
+                  <span class="chip chip--ok">Warm Folio</span>
+                </li>
+              </ul>
+            </div></div></div>
+          </div>
+
+          <!-- Group 03: Backup & WebDAV -->
+          <div class="u044-it" data-section="sync">
+            <button type="button" class="u044-q" aria-expanded="false">
+              <span class="u044-n">03</span>
+              <span class="u044-title-wrap">
+                <strong>Sao lưu &amp; Đồng bộ WebDAV</strong>
+                <small>Xuất/nhập JSON v2 (kệ, bộ truyện, glossary) và đồng bộ E2EE</small>
+              </span>
+              <span class="u044-pm" aria-hidden="true"></span>
+            </button>
+            <div class="u044-body" role="region"><div><div class="u044-inner">
+              <ul class="settings-list">
+                <li class="settings-row settings-row--stack">
+                  <div>
+                    <strong>Sao lưu &amp; khôi phục JSON (v2)</strong>
+                    <small>Lưu tiến độ đọc, kệ sách, bộ truyện, dấu trang, tô sáng, glossary, cache dịch/OCR &amp; cài đặt. Mặc định <strong>không</strong> kèm API key BYOK.</small>
+                  </div>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="backup-include-dict" />
+                    <span>Kèm cache từ điển online (tùy chọn, mặc định tắt cho tệp gọn)</span>
+                  </label>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="backup-include-keys" />
+                    <span>Kèm API key BYOK (chỉ bật nếu tự lưu trên máy riêng)</span>
+                  </label>
+                  <div class="backup-actions-row">
+                    <!-- Lucian #004 Progress Download Button -->
+                    <div class="ux u004" id="btn-export-backup-wrap" data-state="idle">
+                      <button type="button" class="u004-btn" id="btn-export-backup" aria-label="Xuất bản sao lưu JSON">
+                        <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
+                        <span class="u004-idle">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
+                          <span>Xuất bản sao lưu</span>
+                        </span>
+                        <span class="u004-run" aria-hidden="true">
+                          <span>Đang đóng gói…</span>
+                          <b class="u004-pct">0%</b>
+                        </span>
+                        <span class="u004-ok" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                          <span>Đã xuất JSON</span>
+                        </span>
+                      </button>
+                    </div>
+                    <button type="button" class="btn-mini" id="btn-import-backup">Nhập JSON khôi phục</button>
+                    <input type="file" id="backup-file-input" accept=".json,application/json" hidden />
+                  </div>
+                </li>
+
+                <li class="settings-row settings-row--stack" id="webdav-settings-card">
+                  <div>
+                    <strong>Đồng bộ WebDAV (BYO-Server · Zero-PII)</strong>
+                    <small>Chỉ đồng bộ dữ liệu nhẹ (tiến độ đọc, kệ sách, bộ truyện, dấu trang, glossary, cài đặt &amp; tùy chọn cache dịch/OCR). <strong>Không</strong> đẩy tệp sách nặng, API key BYOK hay mật khẩu WebDAV.</small>
+                  </div>
+                  <div class="webdav-grid">
+                    <label class="field-group">
+                      <span class="field-label">URL gốc WebDAV</span>
+                      <input type="url" class="field-input field-input--compact" id="wd-url" placeholder="https://cloud.example.com/remote.php/dav/files/ban/" autocomplete="off" />
+                    </label>
+                    <label class="field-group">
+                      <span class="field-label">Tài khoản</span>
+                      <input type="text" class="field-input field-input--compact" id="wd-user" placeholder="Tên đăng nhập / email WebDAV" autocomplete="username" />
+                    </label>
+                    <label class="field-group">
+                      <span class="field-label">Mật khẩu ứng dụng (App Password)</span>
+                      <input type="password" class="field-input field-input--compact" id="wd-pass" placeholder="Chỉ lưu cục bộ trong trình duyệt" autocomplete="current-password" />
+                    </label>
+                    <label class="field-group">
+                      <span class="field-label">Đường dẫn tệp đồng bộ</span>
+                      <input type="text" class="field-input field-input--compact" id="wd-path" value="/TieuThuVien/sync-v1.json" placeholder="/TieuThuVien/sync-v1.json" autocomplete="off" />
+                    </label>
+                  </div>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="wd-e2ee" />
+                    <span>Mã hóa đầu-cuối E2EE (PBKDF2 + AES-256-GCM trước khi tải lên)</span>
+                  </label>
+                  <div class="wd-e2ee-pass-wrap" id="wd-e2ee-pass-wrap" hidden>
+                    <label class="field-group">
+                      <span class="field-label">Mật khẩu mã hóa E2EE</span>
+                      <input type="password" class="field-input field-input--compact" id="wd-e2ee-pass" placeholder="Tối thiểu 4 ký tự (nhớ kỹ để giải mã ở máy khác)" autocomplete="new-password" />
+                    </label>
+                  </div>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="wd-inc-tr" checked />
+                    <span>Kèm cache bản dịch</span>
+                  </label>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="wd-inc-ocr" checked />
+                    <span>Kèm cache OCR (PDF scan)</span>
+                  </label>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="wd-auto" />
+                    <span>Tự đồng bộ nhẹ khi mở ứng dụng hoặc rời trang đọc (tắt mặc định)</span>
+                  </label>
+                  <div class="webdav-actions">
+                    <div class="ux u004" id="btn-wd-sync-wrap" data-state="idle">
+                      <button type="button" class="u004-btn" id="btn-wd-sync" aria-label="Đồng bộ WebDAV ngay">
+                        <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
+                        <span class="u004-idle">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 9m0-5v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15m0 5v-5h5"/></svg>
+                          <span>Đồng bộ ngay</span>
+                        </span>
+                        <span class="u004-run" aria-hidden="true">
+                          <span>Đang đồng bộ…</span>
+                          <b class="u004-pct">0%</b>
+                        </span>
+                        <span class="u004-ok" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+                          <span>Đã đồng bộ</span>
+                        </span>
+                      </button>
+                    </div>
+                    <button type="button" class="btn-mini" id="btn-wd-test">Kiểm tra</button>
+                    <button type="button" class="btn-mini" id="btn-wd-push">Đẩy lên</button>
+                    <button type="button" class="btn-mini" id="btn-wd-pull">Kéo xuống</button>
+                    <button type="button" class="btn-mini" id="btn-wd-clear">Xóa cấu hình</button>
+                  </div>
+                  <p class="webdav-status" id="wd-status" aria-live="polite">Chưa đồng bộ lần nào.</p>
+                  <p class="webdav-privacy">Minh bạch dữ liệu (Luật 91/2025/QH15 — Điều 20 khoản 6 điểm c): Bạn tự chọn máy chủ WebDAV riêng. Proxy cục bộ trên <code>server.py</code> chỉ chuyển tiếp để vượt CORS, hoàn toàn stateless và không ghi log URL/mật khẩu/nội dung.</p>
+                </li>
+              </ul>
+            </div></div></div>
+          </div>
+
+          <!-- Group 04: Local Caches -->
+          <div class="u044-it" data-section="cache">
+            <button type="button" class="u044-q" aria-expanded="false">
+              <span class="u044-n">04</span>
+              <span class="u044-title-wrap">
+                <strong>Bộ nhớ đệm cục bộ</strong>
+                <small>Quản lý cache bản dịch, OCR PDF scan và từ điển online</small>
+              </span>
+              <span class="u044-pm" aria-hidden="true"></span>
+            </button>
+            <div class="u044-body" role="region"><div><div class="u044-inner">
+              <ul class="settings-list">
+                <li class="settings-row">
+                  <div>
+                    <strong>Bộ nhớ đệm bản dịch</strong>
+                    <small id="tr-cache-count">Đang kiểm tra IndexedDB…</small>
+                  </div>
+                  <button type="button" class="btn-mini" id="btn-clear-tr-cache">Xóa cache</button>
+                </li>
+                <li class="settings-row">
+                  <div>
+                    <strong>Bộ nhớ đệm OCR (PDF scan)</strong>
+                    <small id="ocr-cache-count">Đang kiểm tra IndexedDB…</small>
+                  </div>
+                  <button type="button" class="btn-mini" id="btn-clear-ocr-cache">Xóa OCR</button>
+                </li>
+                <li class="settings-row">
+                  <div>
+                    <strong>Bộ nhớ đệm từ điển online</strong>
+                    <small id="dict-cache-count">Đang kiểm tra…</small>
+                  </div>
+                  <button type="button" class="btn-mini" id="btn-clear-dict-cache">Xóa từ điển</button>
+                </li>
+              </ul>
+            </div></div></div>
+          </div>
+
+          <!-- Group 05: System Status, Android Updates & Privacy (moved from Library) -->
+          <div class="u044-it" data-section="system">
+            <button type="button" class="u044-q" aria-expanded="false">
+              <span class="u044-n">05</span>
+              <span class="u044-title-wrap">
+                <strong>Hệ thống, Cập nhật &amp; Quyền riêng tư</strong>
+                <small id="settings-sys-summary">Đang kiểm tra máy chủ, TTS &amp; OCR…</small>
+              </span>
+              <span class="u044-pm" aria-hidden="true"></span>
+            </button>
+            <div class="u044-body" role="region"><div><div class="u044-inner">
+              <div class="section-head">
+                <h2>Trạng thái hệ thống</h2>
+                <span id="backend-mode">Đang kiểm tra…</span>
               </div>
-              <small>Lưu riêng tại <code>localStorage['ttv.apiKeys']</code> trên máy bạn, không xuất kèm bản sao lưu mặc định.</small>
-            </div>
-            <div class="byok-field" id="byok-ollama-row" hidden>
-              <label for="pref-ollama-url"><strong>Địa chỉ Ollama cục bộ</strong></label>
-              <input type="url" class="field-input" id="pref-ollama-url" placeholder="http://127.0.0.1:11434" />
-              <small>Nếu bị chặn CORS, chạy Ollama kèm <code>OLLAMA_ORIGINS="http://127.0.0.1:8787"</code>.</small>
-            </div>
-            <div class="byok-field" id="byok-model-row">
-              <label for="pref-model"><strong>Model sử dụng</strong></label>
-              <input type="text" class="field-input" id="pref-model" autocomplete="off" spellcheck="false" placeholder="Mặc định theo nguồn" />
-              <small id="pref-model-hint">Để trống sẽ dùng model mặc định nhẹ &amp; tiết kiệm.</small>
-            </div>
-            <div class="byok-field" id="byok-fallback-row">
-              <label for="pref-fallback-models"><strong>Chuỗi model dự phòng (Fallback)</strong></label>
-              <input type="text" class="field-input" id="pref-fallback-models" autocomplete="off" spellcheck="false" placeholder="gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash-lite" />
-              <small id="pref-fallback-hint">Ngăn cách bằng dấu phẩy; tự chuyển khi model chính gặp HTTP 503/429.</small>
-            </div>
-            <div class="byok-field" id="byok-batch-row">
-              <label for="pref-batch-delay"><strong>Giãn cách giữa các lô (giây)</strong></label>
-              <input type="number" class="field-input field-input--compact" id="pref-batch-delay" min="0" max="15" step="0.5" value="4.5" />
-              <small>Khuyến nghị 4–6 giây cho Gemini Free tier để tránh chạm giới hạn RPM.</small>
-            </div>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="pref-auto-glossary" checked />
-              <span>AI tự học tên riêng mới vào Glossary (không ghi đè mục đã Khóa)</span>
-            </label>
-          </li>
+              <ul class="book-list" id="health-list">
+                <li class="book-row">
+                  <div class="book-thumb">PY</div>
+                  <div class="book-meta">
+                    <h3>Máy chủ cục bộ (server.py)</h3>
+                    <p id="health-server">Đang kết nối /api/health…</p>
+                  </div>
+                  <span class="chip" id="chip-server">Chờ</span>
+                </li>
+                <li class="book-row">
+                  <div class="book-thumb book-thumb--ochre">TTS</div>
+                  <div class="book-meta">
+                    <h3>Giọng đọc edge-tts &amp; Web Speech</h3>
+                    <p id="health-tts">Tự dùng giọng neural nếu đã cài Python package</p>
+                  </div>
+                  <span class="chip" id="chip-tts">Chờ</span>
+                </li>
+                <li class="book-row">
+                  <div class="book-thumb book-thumb--navy">OCR</div>
+                  <div class="book-meta">
+                    <h3>Đọc PDF scan (RapidOCR / Tesseract.js)</h3>
+                    <p id="health-ocr">Nhận diện trang ảnh theo nhu cầu, nhẹ RAM 8 GB</p>
+                  </div>
+                  <span class="chip" id="chip-ocr">Chờ</span>
+                </li>
+              </ul>
 
-          <li class="settings-row">
-            <div>
-              <strong>Ngôn ngữ dịch</strong>
-              <small>Áp dụng cho dịch xen kẽ cả chương và dịch nhanh từng câu.</small>
-            </div>
-            <div class="lang-pair">
-              <select class="field-input field-input--compact" id="pref-src-lang" aria-label="Ngôn ngữ nguồn">
-                <option value="auto">Tự nhận diện</option>
-                <option value="en">Tiếng Anh</option>
-                <option value="zh">Tiếng Trung</option>
-                <option value="ja">Tiếng Nhật</option>
-                <option value="ko">Tiếng Hàn</option>
-                <option value="fr">Tiếng Pháp</option>
-                <option value="de">Tiếng Đức</option>
-                <option value="ru">Tiếng Nga</option>
-                <option value="es">Tiếng Tây Ban Nha</option>
-                <option value="vi">Tiếng Việt</option>
-              </select>
-              <span class="lang-arrow" aria-hidden="true">→</span>
-              <select class="field-input field-input--compact" id="pref-dst-lang" aria-label="Ngôn ngữ đích">
-                <option value="vi" selected>Tiếng Việt</option>
-                <option value="en">Tiếng Anh</option>
-              </select>
-            </div>
-          </li>
+              <ul class="settings-list">
+                <li class="settings-row settings-row--stack" id="android-update-card" hidden>
+                  <div class="settings-inline-bar">
+                    <div>
+                      <strong>Ứng dụng Android &amp; Cập nhật</strong>
+                      <small>Kiểm tra, xác thực mã SHA-256 và cài đặt bản mới trực tiếp qua GitHub Releases (giữ nguyên 100% sách &amp; tiến độ).</small>
+                    </div>
+                    <span class="chip chip--ok" id="android-ver-chip">v1.0.0</span>
+                  </div>
+                  <p class="android-update-status" id="android-update-status" aria-live="polite">Sẵn sàng kiểm tra bản cập nhật.</p>
+                  <p class="android-update-notes" id="android-update-notes" hidden></p>
+                  <div class="android-update-bar" id="android-update-bar" hidden>
+                    <span id="android-update-fill"></span>
+                  </div>
+                  <div class="android-update-actions">
+                    <button type="button" class="btn-mini" id="btn-android-check-update">Kiểm tra cập nhật</button>
+                    <button type="button" class="btn-primary btn-primary--sm" id="btn-android-install-update" hidden>Tải &amp; cài đặt ngay</button>
+                  </div>
+                </li>
 
-          <li class="settings-row settings-row--stack">
-            <div class="settings-inline-bar">
-              <div>
-                <strong>Kiểm tra kết nối dịch</strong>
-                <small>Gửi 1 câu mẫu ngắn để kiểm tra nguồn dịch đang chọn (không lưu cache).</small>
-              </div>
-              <button type="button" class="btn-mini btn-mini--active" id="btn-test-translate">Kiểm tra nguồn dịch</button>
-            </div>
-            <p class="tr-test-result" id="tr-test-result" hidden aria-live="polite"></p>
-          </li>
-
-          <li class="settings-row">
-            <div>
-              <strong>Bộ nhớ đệm bản dịch</strong>
-              <small id="tr-cache-count">Đang kiểm tra IndexedDB…</small>
-            </div>
-            <button type="button" class="btn-mini" id="btn-clear-tr-cache">Xóa cache</button>
-          </li>
-
-          <li class="settings-row">
-            <div>
-              <strong>Bộ nhớ đệm OCR (PDF scan)</strong>
-              <small id="ocr-cache-count">Đang kiểm tra IndexedDB…</small>
-            </div>
-            <button type="button" class="btn-mini" id="btn-clear-ocr-cache">Xóa OCR</button>
-          </li>
-
-          <li class="settings-row">
-            <div>
-              <strong>Bộ nhớ đệm từ điển online</strong>
-              <small id="dict-cache-count">Đang kiểm tra…</small>
-            </div>
-            <button type="button" class="btn-mini" id="btn-clear-dict-cache">Xóa từ điển</button>
-          </li>
-
-          <li class="settings-row settings-row--stack">
-            <div>
-              <strong>Sao lưu &amp; khôi phục JSON (v2)</strong>
-              <small>Lưu tiến độ đọc, dấu trang, tô sáng, glossary tên riêng, cache dịch/OCR &amp; cài đặt. Mặc định <strong>không</strong> kèm API key BYOK.</small>
-            </div>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="backup-include-dict" />
-              <span>Kèm cache từ điển online (tùy chọn, mặc định tắt cho tệp gọn)</span>
-            </label>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="backup-include-keys" />
-              <span>Kèm API key BYOK (chỉ bật nếu tự lưu trên máy riêng)</span>
-            </label>
-            <div class="backup-actions-row">
-              <!-- Lucian #004 Progress Download Button -->
-              <div class="ux u004" id="btn-export-backup-wrap" data-state="idle">
-                <button type="button" class="u004-btn" id="btn-export-backup" aria-label="Xuất bản sao lưu JSON">
-                  <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
-                  <span class="u004-idle">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
-                    <span>Xuất bản sao lưu</span>
-                  </span>
-                  <span class="u004-run" aria-hidden="true">
-                    <span>Đang đóng gói…</span>
-                    <b class="u004-pct">0%</b>
-                  </span>
-                  <span class="u004-ok" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
-                    <span>Đã xuất JSON</span>
-                  </span>
-                </button>
-              </div>
-              <button type="button" class="btn-mini" id="btn-import-backup">Nhập JSON khôi phục</button>
-              <input type="file" id="backup-file-input" accept=".json,application/json" hidden />
-            </div>
-          </li>
-
-          <li class="settings-row settings-row--stack" id="webdav-settings-card">
-            <div>
-              <strong>Đồng bộ WebDAV (BYO-Server · Zero-PII)</strong>
-              <small>Chỉ đồng bộ dữ liệu nhẹ (tiến độ đọc, dấu trang, tô sáng, glossary, cài đặt &amp; tùy chọn cache dịch/OCR). <strong>Không</strong> đẩy tệp sách nặng, API key BYOK hay mật khẩu WebDAV.</small>
-            </div>
-            <div class="webdav-grid">
-              <label class="field-group">
-                <span class="field-label">URL gốc WebDAV</span>
-                <input type="url" class="field-input field-input--compact" id="wd-url" placeholder="https://cloud.example.com/remote.php/dav/files/ban/" autocomplete="off" />
-              </label>
-              <label class="field-group">
-                <span class="field-label">Tài khoản</span>
-                <input type="text" class="field-input field-input--compact" id="wd-user" placeholder="Tên đăng nhập / email WebDAV" autocomplete="username" />
-              </label>
-              <label class="field-group">
-                <span class="field-label">Mật khẩu ứng dụng (App Password)</span>
-                <input type="password" class="field-input field-input--compact" id="wd-pass" placeholder="Chỉ lưu cục bộ trong trình duyệt" autocomplete="current-password" />
-              </label>
-              <label class="field-group">
-                <span class="field-label">Đường dẫn tệp đồng bộ</span>
-                <input type="text" class="field-input field-input--compact" id="wd-path" value="/TieuThuVien/sync-v1.json" placeholder="/TieuThuVien/sync-v1.json" autocomplete="off" />
-              </label>
-            </div>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="wd-e2ee" />
-              <span>Mã hóa đầu-cuối E2EE (PBKDF2 + AES-256-GCM trước khi tải lên)</span>
-            </label>
-            <div class="wd-e2ee-pass-wrap" id="wd-e2ee-pass-wrap" hidden>
-              <label class="field-group">
-                <span class="field-label">Mật khẩu mã hóa E2EE</span>
-                <input type="password" class="field-input field-input--compact" id="wd-e2ee-pass" placeholder="Tối thiểu 4 ký tự (nhớ kỹ để giải mã ở máy khác)" autocomplete="new-password" />
-              </label>
-            </div>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="wd-inc-tr" checked />
-              <span>Kèm cache bản dịch</span>
-            </label>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="wd-inc-ocr" checked />
-              <span>Kèm cache OCR (PDF scan)</span>
-            </label>
-            <label class="backup-opt-label">
-              <input type="checkbox" id="wd-auto" />
-              <span>Tự đồng bộ nhẹ khi mở ứng dụng hoặc rời trang đọc (tắt mặc định)</span>
-            </label>
-            <div class="webdav-actions">
-              <div class="ux u004" id="btn-wd-sync-wrap" data-state="idle">
-                <button type="button" class="u004-btn" id="btn-wd-sync" aria-label="Đồng bộ WebDAV ngay">
-                  <span class="u004-track" aria-hidden="true"><span class="u004-bar"></span></span>
-                  <span class="u004-idle">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 9m0-5v5h-5M20 12a8 8 0 0 1-13.7 5.6L4 15m0 5v-5h5"/></svg>
-                    <span>Đồng bộ ngay</span>
-                  </span>
-                  <span class="u004-run" aria-hidden="true">
-                    <span>Đang đồng bộ…</span>
-                    <b class="u004-pct">0%</b>
-                  </span>
-                  <span class="u004-ok" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
-                    <span>Đã đồng bộ</span>
-                  </span>
-                </button>
-              </div>
-              <button type="button" class="btn-mini" id="btn-wd-test">Kiểm tra</button>
-              <button type="button" class="btn-mini" id="btn-wd-push">Đẩy lên</button>
-              <button type="button" class="btn-mini" id="btn-wd-pull">Kéo xuống</button>
-              <button type="button" class="btn-mini" id="btn-wd-clear">Xóa cấu hình</button>
-            </div>
-            <p class="webdav-status" id="wd-status" aria-live="polite">Chưa đồng bộ lần nào.</p>
-            <p class="webdav-privacy">Minh bạch dữ liệu (Luật 91/2025/QH15 — Điều 20 khoản 6 điểm c): Bạn tự chọn máy chủ WebDAV riêng. Proxy cục bộ trên <code>server.py</code> chỉ chuyển tiếp để vượt CORS, hoàn toàn stateless và không ghi log URL/mật khẩu/nội dung.</p>
-          </li>
-
-          <li class="settings-row">
-            <div>
-              <strong>Cỡ chữ đọc truyện</strong>
-              <small>Áp dụng trực tiếp cho trình đọc TXT/MD/HTML, DOCX và EPUB/MOBI/FB2.</small>
-            </div>
-            <select class="field-input" id="pref-fontsize" aria-label="Cỡ chữ đọc truyện">
-              <option value="16">Vừa (16px)</option>
-              <option value="18" selected>Thoải mái (18px)</option>
-              <option value="20">Lớn (20px)</option>
-              <option value="22">Rất lớn (22px)</option>
-            </select>
-          </li>
-          <li class="settings-row settings-row--stack" id="android-update-card" hidden>
-            <div class="settings-inline-bar">
-              <div>
-                <strong>Ứng dụng Android &amp; Cập nhật</strong>
-                <small>Kiểm tra, xác thực mã SHA-256 và cài đặt bản mới trực tiếp qua GitHub Releases (giữ nguyên 100% sách &amp; tiến độ).</small>
-              </div>
-              <span class="chip chip--ok" id="android-ver-chip">v1.0.0</span>
-            </div>
-            <p class="android-update-status" id="android-update-status" aria-live="polite">Sẵn sàng kiểm tra bản cập nhật.</p>
-            <p class="android-update-notes" id="android-update-notes" hidden></p>
-            <div class="android-update-bar" id="android-update-bar" hidden>
-              <span id="android-update-fill"></span>
-            </div>
-            <div class="android-update-actions">
-              <button type="button" class="btn-mini" id="btn-android-check-update">Kiểm tra cập nhật</button>
-              <button type="button" class="btn-primary btn-primary--sm" id="btn-android-install-update" hidden>Tải &amp; cài đặt ngay</button>
-            </div>
-          </li>
-
-          <li class="settings-row">
-            <div>
-              <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>
-              <small>Toàn bộ sách &amp; tiến độ nằm trong IndexedDB. Chỉ đoạn văn bạn chủ động chọn dịch mới được gửi tới nhà cung cấp đã chọn (stateless, có cache tại máy).</small>
-            </div>
-            <span class="chip chip--ok">Local-First</span>
-          </li>
-        </ul>
+                <li class="settings-row">
+                  <div>
+                    <strong>An toàn dữ liệu (Luật 91/2025/QH15)</strong>
+                    <small>Toàn bộ sách &amp; tiến độ nằm trong IndexedDB. Chỉ đoạn văn bạn chủ động chọn dịch mới được gửi tới nhà cung cấp đã chọn (stateless, có cache tại máy).</small>
+                  </div>
+                  <span class="chip chip--ok">Local-First</span>
+                </li>
+              </ul>
+            </div></div></div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
+
+  <!-- Book / Series Detail Sheet (#336 + #183 Reorder) -->
+  <div class="u336-backdrop detail-backdrop" id="detail-backdrop"></div>
+  <aside class="ux u336-sheet detail-sheet" id="detail-sheet" role="dialog" aria-modal="true" aria-labelledby="detail-sheet-heading">
+    <div class="u336-handle" aria-hidden="true"></div>
+    <div class="u336-head">
+      <strong id="detail-sheet-heading">Chi tiết</strong>
+      <button type="button" class="btn-mini" id="btn-detail-close">Đóng</button>
+    </div>
+
+    <div class="detail-hero">
+      <div class="detail-cover-wrap">
+        <button type="button" class="detail-cover-box" id="detail-cover-box" aria-label="Đổi ảnh bìa"></button>
+        <div class="detail-cover-btns">
+          <button type="button" class="btn-mini" id="btn-detail-cover-pick">Đổi bìa</button>
+          <button type="button" class="btn-mini" id="btn-detail-cover-clear" hidden>Gỡ bìa</button>
+        </div>
+        <input type="file" id="detail-cover-input" accept="image/*" hidden />
+      </div>
+      <div class="detail-meta">
+        <h3 class="detail-title" id="detail-title">—</h3>
+        <p class="detail-author" id="detail-author"></p>
+        <div class="detail-badges" id="detail-badges"></div>
+        <p class="detail-desc" id="detail-desc" hidden></p>
+        <button type="button" class="btn-mini detail-fav-btn" id="btn-detail-fav" aria-pressed="false">Yêu thích</button>
+      </div>
+    </div>
+
+    <div class="detail-primary-actions">
+      <button type="button" class="btn-primary" id="btn-detail-read">Đọc tiếp</button>
+      <button type="button" class="btn-mini" id="btn-detail-glossary">Glossary</button>
+      <button type="button" class="btn-mini" id="btn-detail-edit-toggle" aria-expanded="false" aria-controls="detail-edit-form">Sửa</button>
+    </div>
+
+    <form class="detail-edit-form" id="detail-edit-form" hidden>
+      <label class="modal-label" for="detail-edit-title">Tiêu đề</label>
+      <input type="text" class="modal-field" id="detail-edit-title" required />
+      <label class="modal-label" for="detail-edit-author">Tác giả</label>
+      <input type="text" class="modal-field" id="detail-edit-author" placeholder="Chưa rõ tác giả" />
+      <label class="modal-label" for="detail-edit-status">Trạng thái</label>
+      <select class="modal-field" id="detail-edit-status"></select>
+      <div id="detail-edit-desc-wrap" hidden>
+        <label class="modal-label" for="detail-edit-desc">Mô tả ngắn</label>
+        <textarea class="modal-field detail-edit-desc" id="detail-edit-desc" rows="2" placeholder="Ghi chú về bộ truyện…"></textarea>
+      </div>
+      <span class="modal-label">Kệ sách</span>
+      <div class="u019-list" id="detail-edit-shelves" role="group" aria-label="Chọn kệ sách"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="btn-detail-edit-cancel">Hủy</button>
+        <button type="submit" class="btn-primary btn-primary--sm" id="btn-detail-edit-save">Lưu thay đổi</button>
+      </div>
+    </form>
+
+    <!-- Series volumes list (Lucian #183 reorder) -->
+    <div class="detail-volumes-section" id="detail-volumes-section" hidden>
+      <div class="detail-sec-head">
+        <strong>Danh sách tập (<span id="detail-volumes-count">0</span>)</strong>
+        <button type="button" class="btn-mini" id="btn-detail-add-vol">+ Thêm tập</button>
+      </div>
+      <ul class="u183-list" id="detail-volumes-list"></ul>
+      <div class="detail-foot-actions">
+        <button type="button" class="btn-mini detail-danger-btn" id="btn-detail-ungroup-series">Giải tán bộ (giữ nguyên sách)</button>
+      </div>
+    </div>
+
+    <!-- Standalone book actions -->
+    <div class="detail-book-actions" id="detail-book-actions" hidden>
+      <button type="button" class="btn-mini" id="btn-detail-book-series">Gom vào Bộ truyện</button>
+      <button type="button" class="btn-mini detail-danger-btn" id="btn-detail-book-delete">Xóa sách</button>
+    </div>
+  </aside>
+
+  <!-- Shared Backdrop & 3-tier Glossary Bottom Sheet (usable from both Reader & Library Detail) -->
+  <div class="u336-backdrop" id="reader-backdrop"></div>
+  <aside class="ux u336-sheet glossary-sheet" id="reader-glossary-sheet" role="dialog" aria-label="Quản lý Glossary tên riêng và thuật ngữ">
+    <div class="u336-handle" aria-hidden="true"></div>
+    <div class="u336-head">
+      <strong>Glossary tên riêng</strong>
+      <button type="button" class="btn-mini" id="btn-gl-close">Xong</button>
+    </div>
+    <div class="u336-pills" role="tablist" aria-label="Phạm vi Glossary">
+      <button type="button" class="u336-pill is-on" data-gl-scope="book" role="tab">Sách này (<span id="gl-count-book">0</span>)</button>
+      <button type="button" class="u336-pill" data-gl-scope="series" role="tab">Bộ truyện (<span id="gl-count-series">0</span>)</button>
+      <button type="button" class="u336-pill" data-gl-scope="global" role="tab">Toàn thư viện (<span id="gl-count-global">0</span>)</button>
+    </div>
+    <form class="gl-form" id="gl-form" autocomplete="off">
+      <div class="gl-form-row">
+        <input type="text" class="field-input field-input--compact" id="gl-src" placeholder="Từ gốc (vd: 林凡)" aria-label="Từ gốc" required />
+        <span class="lang-arrow" aria-hidden="true">→</span>
+        <input type="text" class="field-input field-input--compact" id="gl-dst" placeholder="Bản quy ước (vd: Lâm Phàm)" aria-label="Bản dịch quy ước" required />
+      </div>
+      <div class="gl-form-row">
+        <select class="field-input field-input--compact" id="gl-type" aria-label="Loại thuật ngữ">
+          <option value="term">Thuật ngữ</option>
+          <option value="character">Nhân vật</option>
+          <option value="place">Địa danh</option>
+          <option value="skill">Kỹ năng</option>
+          <option value="title">Danh hiệu</option>
+        </select>
+        <input type="text" class="field-input field-input--compact" id="gl-aliases" placeholder="Tên khác / biến thể (phẩy)" aria-label="Tên gọi khác" />
+      </div>
+      <div class="gl-form-row">
+        <input type="text" class="field-input field-input--compact" id="gl-note" placeholder="Ghi chú ngắn (tùy chọn)" aria-label="Ghi chú" />
+      </div>
+      <div class="gl-form-row gl-form-row--checks">
+        <label class="gl-check"><input type="checkbox" id="gl-case" /> Phân biệt hoa/thường</label>
+        <label class="gl-check"><input type="checkbox" id="gl-pinned" /> Ghim (luôn gửi)</label>
+      </div>
+      <div class="gl-form-actions">
+        <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách này</button>
+        <button type="button" class="btn-mini" id="btn-gl-cancel-edit" hidden>Hủy sửa</button>
+      </div>
+    </form>
+    <input type="search" class="field-input field-input--compact" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
+    <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
+    <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
+    <div class="gl-io-row">
+      <button type="button" class="btn-mini" id="btn-gl-import">Nhập JSON/CSV</button>
+      <button type="button" class="btn-mini" id="btn-gl-exp-json">Xuất JSON</button>
+      <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
+      <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
+    </div>
+    <p class="tr-privacy-note">Khi dịch AI (BYOK/Ollama), chỉ các mục xuất hiện trong đoạn đang dịch được gửi kèm để giữ nhất quán tên riêng và tiết kiệm token.</p>
+  </aside>
 
   <!-- Quick Paste Dialog -->
   <div class="modal-backdrop" id="paste-modal" hidden>
@@ -974,6 +1200,74 @@
     </div>
   </div>
 
+  <!-- Shelf Assign Modal (Lucian #019 multi-select chips) -->
+  <div class="modal-backdrop" id="shelf-assign-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelf-assign-title">
+      <h3 id="shelf-assign-title">Chuyển vào kệ sách</h3>
+      <p class="modal-sub" id="shelf-assign-sub">Chọn một hoặc nhiều kệ cho sách đã chọn:</p>
+      <div class="u019-list" id="shelf-assign-chips" role="group" aria-label="Danh sách kệ sách"></div>
+      <div class="modal-inline-row">
+        <input type="text" class="modal-field" id="shelf-quick-name" placeholder="Tạo kệ mới nhanh…" />
+        <button type="button" class="btn-mini btn-mini--active" id="btn-shelf-quick-add">Thêm</button>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="btn-shelf-assign-cancel">Hủy</button>
+        <button type="button" class="btn-primary" id="btn-shelf-assign-save">Lưu kệ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Series Group Modal -->
+  <div class="modal-backdrop" id="series-group-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="series-group-title">
+      <h3 id="series-group-title">Gom vào Bộ truyện</h3>
+      <p class="modal-sub" id="series-group-sub">Các tập cùng bộ sẽ dùng chung bảng Glossary dịch thuật.</p>
+      <label class="modal-label" for="series-pick-select">Chọn bộ truyện</label>
+      <select class="modal-field" id="series-pick-select"></select>
+      <label class="modal-label" for="series-new-title">Tên bộ mới (nếu tạo mới)</label>
+      <input type="text" class="modal-field" id="series-new-title" placeholder="Ví dụ: Overlord, Đấu Phá…" />
+      <label class="modal-label" for="series-new-author">Tác giả (tùy chọn)</label>
+      <input type="text" class="modal-field" id="series-new-author" placeholder="Tên tác giả" />
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="btn-series-group-cancel">Hủy</button>
+        <button type="button" class="btn-primary" id="btn-series-group-save">Xác nhận</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shelf Management Modal -->
+  <div class="modal-backdrop" id="shelf-manage-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelf-manage-title">
+      <h3 id="shelf-manage-title">Quản lý kệ sách</h3>
+      <p class="modal-sub">Xóa kệ sẽ không làm mất sách bên trong.</p>
+      <div class="modal-inline-row">
+        <input type="text" class="modal-field" id="shelf-manage-name" placeholder="Tên kệ mới (vd: Tiên hiệp, Đang dịch…)" />
+        <button type="button" class="btn-primary btn-primary--sm" id="btn-shelf-manage-add">Tạo</button>
+      </div>
+      <ul class="shelf-manage-list" id="shelf-manage-list"></ul>
+      <div class="modal-actions">
+        <button type="button" class="btn-mini" id="btn-shelf-manage-close">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lucian #178 Bulk Selection Dock -->
+  <div class="u178-dock" id="bulk-dock" role="region" aria-label="Tác vụ hàng loạt">
+    <div class="u178-top">
+      <span class="u178-count" id="bulk-count" aria-live="polite">Đã chọn 0 cuốn</span>
+      <div class="u178-top-btns">
+        <button type="button" class="u178-link" id="btn-bulk-all">Chọn hết</button>
+        <button type="button" class="u178-link" id="btn-bulk-cancel">Đóng</button>
+      </div>
+    </div>
+    <div class="u178-actions">
+      <button type="button" class="u178-act" id="btn-bulk-series">Gom bộ</button>
+      <button type="button" class="u178-act" id="btn-bulk-shelf">Chuyển kệ</button>
+      <button type="button" class="u178-act" id="btn-bulk-fav">Yêu thích</button>
+      <button type="button" class="u178-act u178-act--danger" id="btn-bulk-delete">Xóa</button>
+    </div>
+  </div>
+
   <!-- Lucian #450 Back to top with reading progress ring -->
   <button type="button" class="ux u450-top is-hide" id="btn-back-top" aria-label="Lên đầu trang">
     <svg class="rg" viewBox="0 0 44 44" aria-hidden="true">
@@ -985,29 +1279,46 @@
     </svg>
   </button>
 
-  <!-- Floating Tab Capsule -->
-  <nav class="tab-capsule" role="tablist" aria-label="Điều hướng chính">
-    <button type="button" class="tab-btn" role="tab" aria-selected="true" data-tab="library">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-      </svg>
-      <span>Thư viện</span>
-    </button>
-    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="reader">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-      </svg>
-      <span>Đang đọc</span>
-    </button>
-    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="3"></circle>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-      </svg>
-      <span>Cài đặt</span>
-    </button>
+  <!-- Lucian #041 Notched Bottom Tab Bar (preserves .tab-capsule hook) -->
+  <nav class="tab-capsule ux u041-nav" id="tab-capsule" aria-label="Điều hướng chính">
+    <span class="u041-shadow" aria-hidden="true"></span>
+    <div class="u041-bar" aria-hidden="true"></div>
+    <span class="u041-bub" aria-hidden="true"></span>
+    <ul class="u041-tabs" role="tablist" aria-label="Chuyển màn hình">
+      <li role="none">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="true" data-tab="library">
+          <span class="u041-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+          </span>
+          <span class="u041-lab">Thư viện</span>
+        </button>
+      </li>
+      <li role="none">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="reader">
+          <span class="u041-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+            </svg>
+          </span>
+          <span class="u041-lab">Đang đọc</span>
+        </button>
+      </li>
+      <li role="none">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="settings">
+          <span class="u041-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </span>
+          <span class="u041-lab">Cài đặt</span>
+        </button>
+      </li>
+    </ul>
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

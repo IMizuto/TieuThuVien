@@ -7,7 +7,10 @@ import {
   initJellySegmented,
   initSplitAction,
   initBookmarkRibbon,
-  initBackToTop
+  initBackToTop,
+  initNotchedTabBar,
+  initExpandingSearch,
+  initSettingsAccordion
 } from './js/ui-buttons.js';
 import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
@@ -99,6 +102,8 @@ function getPrefs() {
 
 let reader = null;
 let jellyTheme = null;
+let notchedTabs = null;
+let expandingSearch = null;
 let backToTop = null;
 let bookmarkRibbon = null;
 let currentTab = 'library';
@@ -154,6 +159,7 @@ function switchTab(tabId) {
   document.querySelectorAll('.tab-btn').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.tab === tabId));
   });
+  notchedTabs?.sync(tabId);
   if (tabId === 'library' && library) library.refresh().catch(() => {});
   if (tabId === 'settings') refreshTranslateCacheUI();
   updateBackToTopVisibility();
@@ -642,6 +648,8 @@ async function openBookInReader(meta, blob) {
   updateBackToTopVisibility();
 }
 
+const folioStageEl = document.getElementById('folio-stage');
+const dropZoneEl = document.getElementById('drop-zone');
 const heroIntroEl = document.getElementById('hero-intro');
 const heroResumeEl = document.getElementById('hero-resume');
 const heroCoverBtn = document.getElementById('hero-cover-btn');
@@ -658,6 +666,8 @@ let recentBookId = null;
 function renderHeroContinue(books = []) {
   const recent = books[0] || null;
   const hasBook = Boolean(recent);
+  if (folioStageEl) folioStageEl.classList.toggle('is-compact', hasBook);
+  if (dropZoneEl) dropZoneEl.classList.toggle('is-compact', hasBook);
   if (heroIntroEl) heroIntroEl.hidden = hasBook;
   if (heroResumeEl) heroResumeEl.hidden = !hasBook;
   if (btnHeroResume) btnHeroResume.hidden = !hasBook;
@@ -714,10 +724,26 @@ const library = createLibrary({
   listEl: document.getElementById('library-list'),
   countEl: document.getElementById('library-count'),
   emptyEl: document.getElementById('library-empty'),
+  shelfTabsEl: document.getElementById('shelf-tabs'),
+  shelfTabsWrapEl: document.getElementById('shelf-tabs-wrap'),
+  shelfLineEl: document.getElementById('shelf-tabs-line'),
+  stickyBarEl: document.getElementById('lib-sticky-bar'),
+  sortGroupEl: document.getElementById('lib-sort-group'),
+  viewGroupEl: document.getElementById('lib-view-group'),
+  selectModeBtn: document.getElementById('btn-lib-select-mode'),
+  filterEmptyEl: document.getElementById('library-filter-empty'),
+  emptyTitleEl: document.getElementById('lib-empty-title'),
+  emptySubEl: document.getElementById('lib-empty-sub'),
+  emptySuggestionsEl: document.getElementById('lib-empty-suggestions'),
+  bulkDockEl: document.getElementById('bulk-dock'),
+  bulkCountEl: document.getElementById('bulk-count'),
+  suggestBarEl: document.getElementById('series-suggest-bar'),
   onOpenBook: openBookInReader,
+  onOpenGlossary: (opts) => reader?.openGlossary(opts),
   onBooksChange: renderHeroContinue,
   onToast: showToast,
-  onToastUndo: showToastUndo
+  onToastUndo: showToastUndo,
+  onSearchSync: (q) => expandingSearch?.setValue(q, true)
 });
 
 document.getElementById('btn-reader-back')?.addEventListener('click', () => {
@@ -793,6 +819,34 @@ if (dropZone) {
   });
 }
 
+// Allow dropping files anywhere over Library view when drop-zone is compacted
+const libViewEl = document.getElementById('view-library');
+if (libViewEl) {
+  let dragDepth = 0;
+  libViewEl.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    libViewEl.classList.add('is-drag-over');
+  });
+  libViewEl.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+  });
+  libViewEl.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) libViewEl.classList.remove('is-drag-over');
+  });
+  libViewEl.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    libViewEl.classList.remove('is-drag-over');
+    if (e.target.closest?.('#drop-zone')) return;
+    handleFiles(e.dataTransfer.files);
+  });
+}
+
 document.getElementById('paste-cancel')?.addEventListener('click', () => {
   if (pasteModal) pasteModal.hidden = true;
 });
@@ -826,12 +880,15 @@ function setChip(id, text, ok) {
 
 async function checkHealth() {
   const mode = document.getElementById('backend-mode');
+  const sysSummary = document.getElementById('settings-sys-summary');
   const hServer = document.getElementById('health-server');
   const hTts = document.getElementById('health-tts');
   const hOcr = document.getElementById('health-ocr');
   if (isAndroidApp()) {
     const ver = getAndroidVersion();
-    if (mode) mode.textContent = `Android v${ver?.versionName || '1.0.0'}`;
+    const label = `Android v${ver?.versionName || '1.0.0'}`;
+    if (mode) mode.textContent = label;
+    if (sysSummary) sysSummary.textContent = `${label} · Offline-First`;
     if (hServer) hServer.textContent = 'Ứng dụng Android (Offline-First · Lưu file SAF & WebDAV gốc)';
     setChip('chip-server', 'Android', true);
     if (hTts) hTts.textContent = 'Android TextToSpeech (giọng đọc offline trên máy)';
@@ -845,6 +902,7 @@ async function checkHealth() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (mode) mode.textContent = `Python ${data.python}`;
+    if (sysSummary) sysSummary.textContent = `Online · Python ${data.python} · ${data.edge_tts ? 'edge-tts' : 'Web Speech'} · ${data.rapidocr ? 'RapidOCR' : 'Tesseract'}`;
     const cbrNote = data.cbr_tool ? ` · CBR (${data.cbr_tool})` : ' · thiếu tool CBR';
     if (hServer) hServer.textContent = `Sẵn sàng tại ${location.host}${cbrNote}`;
     setChip('chip-server', 'Online', true);
@@ -854,6 +912,7 @@ async function checkHealth() {
     setChip('chip-ocr', data.rapidocr ? 'ONNX' : 'Browser', data.rapidocr);
   } catch (_) {
     if (mode) mode.textContent = 'Chế độ tĩnh';
+    if (sysSummary) sysSummary.textContent = 'Chế độ tĩnh (offline) · Web Speech & Tesseract';
     if (hServer) hServer.textContent = 'Chưa bật server.py (vẫn đọc offline bình thường)';
     setChip('chip-server', 'Tĩnh', false);
     setChip('chip-tts', 'Web Speech', false);
@@ -871,13 +930,30 @@ jellyTheme = initJellySegmented(document.getElementById('theme-seg'), (theme, bt
 });
 jellyTheme.sync(savedTheme, true);
 
-document.querySelectorAll('[data-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+notchedTabs = initNotchedTabBar(document.getElementById('tab-capsule'), (tabId) => {
+  switchTab(tabId);
 });
+notchedTabs.sync(currentTab, true);
+
+expandingSearch = initExpandingSearch(document.getElementById('lib-search-box'), {
+  onQueryChange: (q) => library.setQuery(q)
+});
+
+initSettingsAccordion(document.getElementById('settings-accordion'));
+
 document.querySelectorAll('[data-tab-jump]').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tabJump));
 });
+function syncTopbarHeightVar() {
+  const tb = document.querySelector('.topbar');
+  if (tb) {
+    document.documentElement.style.setProperty('--topbar-h', `${Math.ceil(tb.getBoundingClientRect().height)}px`);
+  }
+}
+
 window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
+window.addEventListener('resize', syncTopbarHeightVar, { passive: true });
+requestAnimationFrame(syncTopbarHeightVar);
 
 initPrefs();
 initAndroidUpdaterUI();

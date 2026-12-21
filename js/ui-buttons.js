@@ -304,3 +304,217 @@ export function initBackToTop(btn, onScrollTop) {
   setVisible(false);
   return { setProgress, setVisible };
 }
+
+/** #041 — Notched bottom tab bar with spring-sliding bubble & mask cutout. */
+export function initNotchedTabBar(navEl, onSelect) {
+  if (!navEl) return { sync: () => {} };
+  const tabs = Array.from(navEl.querySelectorAll('.u041-tab'));
+  if (!tabs.length) return { sync: () => {} };
+
+  let x = 0;
+  let v = 0;
+  let target = 0;
+  let raf = 0;
+  let currentIndex = Math.max(0, tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+
+  function centerOf(btn) {
+    const li = btn.parentElement || btn;
+    return li.offsetLeft + li.offsetWidth / 2;
+  }
+
+  function applyX(val) {
+    navEl.style.setProperty('--x', `${val.toFixed(2)}px`);
+  }
+
+  function step() {
+    const a = (target - x) * 0.18 - v * 0.44;
+    v += a;
+    x += v;
+    applyX(x);
+    if (Math.abs(target - x) > 0.3 || Math.abs(v) > 0.3) {
+      raf = requestAnimationFrame(step);
+    } else {
+      x = target;
+      v = 0;
+      applyX(x);
+      raf = 0;
+    }
+  }
+
+  function moveToIndex(idx, instant = false) {
+    if (idx < 0 || idx >= tabs.length) return;
+    currentIndex = idx;
+    tabs.forEach((t, k) => {
+      t.setAttribute('aria-selected', String(k === idx));
+      t.tabIndex = k === idx ? 0 : -1;
+    });
+    target = centerOf(tabs[idx]);
+    if (instant || isReducedMotion() || !target) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      x = target;
+      v = 0;
+      applyX(x || 58);
+      return;
+    }
+    if (!raf) raf = requestAnimationFrame(step);
+  }
+
+  function sync(tabId, instant = false) {
+    const idx = tabs.findIndex((t) => t.dataset.tab === tabId);
+    if (idx >= 0) moveToIndex(idx, instant);
+  }
+
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => {
+      moveToIndex(i, false);
+      onSelect?.(t.dataset.tab);
+    });
+    t.addEventListener('keydown', (e) => {
+      let d = 0;
+      if (e.key === 'ArrowRight') d = 1;
+      else if (e.key === 'ArrowLeft') d = -1;
+      else if (e.key === 'Home') { e.preventDefault(); moveToIndex(0, false); tabs[0].focus(); onSelect?.(tabs[0].dataset.tab); return; }
+      else if (e.key === 'End') { e.preventDefault(); moveToIndex(tabs.length - 1, false); tabs[tabs.length - 1].focus(); onSelect?.(tabs[tabs.length - 1].dataset.tab); return; }
+      if (!d) return;
+      e.preventDefault();
+      const next = (i + d + tabs.length) % tabs.length;
+      moveToIndex(next, false);
+      tabs[next].focus();
+      onSelect?.(tabs[next].dataset.tab);
+    });
+  });
+
+  const recalc = () => moveToIndex(currentIndex, true);
+  window.addEventListener('resize', recalc, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(recalc).observe(navEl);
+  }
+  requestAnimationFrame(recalc);
+
+  return { sync };
+}
+
+/** #027 — Expanding search box inside the library toolbar. */
+export function initExpandingSearch(rootEl, { onQueryChange, onOpenChange } = {}) {
+  if (!rootEl) return { open: () => {}, close: () => {}, setValue: () => {}, getValue: () => '' };
+  const goBtn = rootEl.querySelector('.u027-go');
+  const input = rootEl.querySelector('.u027-in');
+  const clearBtn = rootEl.querySelector('.u027-x');
+  const toolbar = rootEl.closest('.lib-toolbar');
+  let debounceTimer = null;
+
+  function setOpen(isOpen, focus = true) {
+    rootEl.classList.toggle('is-open', isOpen);
+    toolbar?.classList.toggle('is-search-open', isOpen);
+    goBtn?.setAttribute('aria-expanded', String(isOpen));
+    if (input) input.tabIndex = isOpen ? 0 : -1;
+    if (clearBtn) clearBtn.tabIndex = isOpen ? 0 : -1;
+    onOpenChange?.(isOpen);
+    if (isOpen && focus && input) {
+      setTimeout(() => input.focus({ preventScroll: true }), 40);
+    }
+  }
+
+  function emit(val) {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => onQueryChange?.(val), 110);
+  }
+
+  function setValue(val, silent = false) {
+    if (!input) return;
+    input.value = String(val || '');
+    if (!silent) {
+      clearTimeout(debounceTimer);
+      onQueryChange?.(input.value);
+    }
+    if (!input.value && rootEl.classList.contains('is-open')) {
+      setOpen(false, false);
+    }
+  }
+
+  goBtn?.addEventListener('click', () => {
+    if (rootEl.classList.contains('is-open')) input?.focus();
+    else setOpen(true, true);
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    if (!input) return;
+    if (input.value) {
+      input.value = '';
+      clearTimeout(debounceTimer);
+      onQueryChange?.('');
+      input.focus();
+    } else {
+      setOpen(false, false);
+      goBtn?.focus();
+    }
+  });
+
+  input?.addEventListener('input', () => emit(input.value));
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      input.value = '';
+      clearTimeout(debounceTimer);
+      onQueryChange?.('');
+      setOpen(false, false);
+      goBtn?.focus();
+    }
+  });
+
+  return {
+    open: () => setOpen(true, true),
+    close: () => setOpen(false, false),
+    setValue,
+    getValue: () => input?.value || ''
+  };
+}
+
+/** #044 — Settings accordion with independent collapsible groups & keyboard navigation. */
+export function initSettingsAccordion(rootEl) {
+  if (!rootEl) return { openSection: () => {} };
+  const items = Array.from(rootEl.querySelectorAll('.u044-it'));
+  const btns = items.map((it) => it.querySelector('.u044-q')).filter(Boolean);
+
+  function setItem(it, open) {
+    it.classList.toggle('open', open);
+    const btn = it.querySelector('.u044-q');
+    btn?.setAttribute('aria-expanded', String(open));
+  }
+
+  items.forEach((it, i) => {
+    const q = it.querySelector('.u044-q');
+    const body = it.querySelector('.u044-body');
+    if (q && body) {
+      const qid = q.id || `u044-q-${i}`;
+      const bid = body.id || `u044-a-${i}`;
+      q.id = qid;
+      body.id = bid;
+      q.setAttribute('aria-controls', bid);
+      body.setAttribute('aria-labelledby', qid);
+    }
+    setItem(it, it.classList.contains('open'));
+    q?.addEventListener('click', () => {
+      setItem(it, !it.classList.contains('open'));
+    });
+    q?.addEventListener('keydown', (e) => {
+      let n = -1;
+      if (e.key === 'ArrowDown') n = (i + 1) % btns.length;
+      else if (e.key === 'ArrowUp') n = (i - 1 + btns.length) % btns.length;
+      else if (e.key === 'Home') n = 0;
+      else if (e.key === 'End') n = btns.length - 1;
+      if (n < 0) return;
+      e.preventDefault();
+      btns[n]?.focus();
+    });
+  });
+
+  return {
+    openSection(idOrIndex) {
+      const idx = typeof idOrIndex === 'number'
+        ? idOrIndex
+        : items.findIndex((it) => it.dataset.section === idOrIndex);
+      if (idx >= 0 && items[idx]) setItem(items[idx], true);
+    }
+  };
+}

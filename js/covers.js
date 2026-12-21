@@ -133,3 +133,19 @@ export function bindCoverSpotlightTilt(el) {
   el.addEventListener('pointerleave', reset);
   el.addEventListener('pointercancel', reset);
 }
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+const MAX_COVER_INPUT_BYTES = 12 * 1024 * 1024;
+
+/** Convert a user-selected image File into a lightweight compressed JPEG cover data URL. */
+export async function imageFileToCoverDataUrl(file) {
+  if (!file) throw new Error('Chưa chọn tệp ảnh bìa');
+  const isImage = (file.type && file.type.startsWith('image/')) || IMAGE_EXT_RE.test(file.name || '');
+  if (!isImage) throw new Error('Chỉ hỗ trợ tệp ảnh (JPG, PNG, WebP, GIF)');
+  if (file.size > MAX_COVER_INPUT_BYTES) {
+    throw new Error('Ảnh bìa quá lớn (tối đa 12 MB)');
+  }
+  const url = await blobToCoverDataUrl(file);
+  if (!url) throw new Error('Không đọc được ảnh bìa này');
+  return url;
+}

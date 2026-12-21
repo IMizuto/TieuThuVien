@@ -1,7 +1,7 @@
-/* Tiểu Thư Viện — Two-Tier Glossary & Terminology Manager (Phase 2 · Step 1)
+/* Tiểu Thư Viện — Three-Tier Glossary & Terminology Manager (Phase 2 · Phase 6)
  *
  * Features:
- *  - Two tiers: book-specific (`bookId`) overrides global (`'*'`) on duplicate `src`.
+ *  - Three tiers: book-specific (`bookId`) overrides series (`series:<id>`) overrides global (`'*'`).
  *  - Pure token-saving matcher `matchGlossaryForText()` injects only terms present in the text.
  *  - Word-boundary safe for Latin/Vietnamese terms; exact substring for CJK (zh/ja/ko).
  *  - Import/Export JSON & CSV (RFC 4180) with merge or overwrite modes.
@@ -11,14 +11,17 @@
 import {
   uid,
   GLOSSARY_TYPES,
+  getBook,
   listGlossary,
   putGlossaryItem,
   putGlossaryBatch,
-  deleteGlossaryItem
+  deleteGlossaryItem,
+  seriesGlossaryScope,
+  parseSeriesGlossaryScope
 } from './db.js';
 import { saveTextFile } from './android-bridge.js';
 
-export { GLOSSARY_TYPES };
+export { GLOSSARY_TYPES, seriesGlossaryScope, parseSeriesGlossaryScope };
 export const GLOBAL_BOOK_ID = '*';
 const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
@@ -110,11 +113,12 @@ export function normalizeCharacterBase(raw = '') {
 }
 
 /**
- * Merge global (`'*'`) and book-specific (`bookId`) glossary entries.
- * Book-specific entries override global entries with the same normalized `src`.
+ * Merge global (`'*'`), optional series (`series:<seriesId>`), and book-specific (`bookId`) glossary entries.
+ * Precedence: Book > Series > Global on duplicate normalized `src`.
  */
-export function resolveEffectiveGlossary(items = [], bookId = null) {
+export function resolveEffectiveGlossary(items = [], bookId = null, seriesId = null) {
   const map = new Map();
+  const serScope = seriesGlossaryScope(seriesId);
   // 1) Seed global entries first
   for (const it of items) {
     if (!it || it.bookId !== GLOBAL_BOOK_ID) continue;
@@ -122,8 +126,17 @@ export function resolveEffectiveGlossary(items = [], bookId = null) {
     if (!norm) continue;
     map.set(normKey(norm.src, false), norm);
   }
-  // 2) Override with book-specific entries
-  if (bookId && bookId !== GLOBAL_BOOK_ID) {
+  // 2) Override with series-level entries
+  if (serScope) {
+    for (const it of items) {
+      if (!it || it.bookId !== serScope) continue;
+      const norm = normalizeEntryShape(it);
+      if (!norm) continue;
+      map.set(normKey(norm.src, false), norm);
+    }
+  }
+  // 3) Override with book-specific entries
+  if (bookId && bookId !== GLOBAL_BOOK_ID && bookId !== serScope) {
     for (const it of items) {
       if (!it || it.bookId !== bookId) continue;
       const norm = normalizeEntryShape(it);
@@ -242,14 +255,25 @@ export function filterRelevantGlossary(text, activeItems = [], maxItems = 50) {
 }
 
 /**
- * Pure, safe merge for AI-discovered `new_terms`.
- *  - Never overwrites entries with `status !== 'auto'` (locked or legacy entries).
+ * Pure, safe merge for AI-discovered `new_terms` (3-tier: Global '*', Series 'series:<id>', Book '<bookId>').
+ *  - When a book belongs to a series (or `targetScope` is passed), new auto terms are saved to `series:<id>`.
+ *  - Never overwrites entries with `status !== 'auto'` (locked or legacy entries) in any tier.
  *  - Deduplicates characters across JA/ZH/EN honorifics and merges variants into `aliases`.
  */
-export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now = Date.now() } = {}) {
-  const targetBookId = bookId && bookId !== GLOBAL_BOOK_ID ? bookId : GLOBAL_BOOK_ID;
+export function mergeNewTerms({ bookId, seriesId = null, targetScope = null, existingItems = [], newTerms = [], now = Date.now() } = {}) {
+  const serScope = seriesGlossaryScope(seriesId);
+  const cleanBookId = (bookId && bookId !== GLOBAL_BOOK_ID) ? bookId : null;
+  const targetScopeId = targetScope || serScope || cleanBookId || GLOBAL_BOOK_ID;
   const stats = { added: 0, mergedAlias: 0, skippedLocked: 0, skippedDup: 0, skippedInvalid: 0 };
   if (!Array.isArray(newTerms) || !newTerms.length) return { toPut: [], stats };
+
+  const scopeRank = (bid) => {
+    if (cleanBookId && bid === cleanBookId && cleanBookId !== serScope) return 3;
+    if (serScope && bid === serScope) return 2;
+    if (bid === targetScopeId && bid !== GLOBAL_BOOK_ID) return 2;
+    if (bid === GLOBAL_BOOK_ID) return 1;
+    return 0;
+  };
 
   const exactMap = new Map();
   const charMap = new Map();
@@ -257,16 +281,16 @@ export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now =
 
   const indexEntry = (entry) => {
     if (!entry) return;
-    const isBook = entry.bookId === targetBookId;
+    const rank = scopeRank(entry.bookId);
     const registerExact = (key) => {
       if (!key) return;
       const cur = exactMap.get(key);
-      if (!cur || (isBook && cur.bookId !== targetBookId)) exactMap.set(key, entry);
+      if (!cur || rank >= scopeRank(cur.bookId)) exactMap.set(key, entry);
     };
     const registerChar = (key) => {
       if (!key) return;
       const cur = charMap.get(key);
-      if (!cur || (isBook && cur.bookId !== targetBookId)) charMap.set(key, entry);
+      if (!cur || rank >= scopeRank(cur.bookId)) charMap.set(key, entry);
     };
 
     registerExact(normKey(entry.src, false));
@@ -279,7 +303,7 @@ export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now =
 
   for (const rawItem of Array.isArray(existingItems) ? existingItems : []) {
     if (!rawItem) continue;
-    if (rawItem.bookId !== targetBookId && rawItem.bookId !== GLOBAL_BOOK_ID) continue;
+    if (scopeRank(rawItem.bookId) === 0) continue;
     const norm = normalizeEntryShape(rawItem);
     if (norm) indexEntry(norm);
   }
@@ -307,7 +331,7 @@ export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now =
         stats.skippedLocked++;
         continue;
       }
-      if (hit.bookId === targetBookId) {
+      if (hit.bookId === targetScopeId) {
         const curAliases = hit.aliases || [];
         const candidates = [raw, ...extraAliases];
         const mergedAliases = normalizeAliases([...curAliases, ...candidates], hit.src);
@@ -337,7 +361,7 @@ export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now =
     const aliases = normalizeAliases(useStripped ? [raw, ...extraAliases] : extraAliases, canonicalSrc);
     const created = {
       id: uid('gl'),
-      bookId: targetBookId,
+      bookId: targetScopeId,
       src: canonicalSrc,
       dst: vi,
       aliases,
@@ -357,13 +381,25 @@ export function mergeNewTerms({ bookId, existingItems = [], newTerms = [], now =
   return { toPut: Array.from(putMap.values()), stats };
 }
 
-/** Persist AI-discovered terms into IndexedDB safely (respecting `locked` entries). */
-export async function applyNewTermsToBook(bookId, newTerms = []) {
+/** Persist AI-discovered terms into IndexedDB safely (respecting `locked` entries across all 3 tiers). */
+export async function applyNewTermsToBook(bookId, newTerms = [], { seriesId } = {}) {
   if (!Array.isArray(newTerms) || !newTerms.length) {
     return { toPut: [], stats: { added: 0, mergedAlias: 0, skippedLocked: 0, skippedDup: 0, skippedInvalid: 0 } };
   }
-  const existingItems = await listGlossary(bookId || GLOBAL_BOOK_ID).catch(() => []);
-  const result = mergeNewTerms({ bookId, existingItems, newTerms });
+  let resolvedSeriesId = seriesId;
+  let queryBookId = bookId || GLOBAL_BOOK_ID;
+  if (resolvedSeriesId === undefined && queryBookId && queryBookId !== GLOBAL_BOOK_ID) {
+    const scopeSerId = parseSeriesGlossaryScope(queryBookId);
+    if (scopeSerId) {
+      resolvedSeriesId = scopeSerId;
+      queryBookId = GLOBAL_BOOK_ID;
+    } else {
+      const book = await getBook(queryBookId).catch(() => null);
+      resolvedSeriesId = book?.seriesId || null;
+    }
+  }
+  const existingItems = await listGlossary(queryBookId, resolvedSeriesId || null).catch(() => []);
+  const result = mergeNewTerms({ bookId: queryBookId, seriesId: resolvedSeriesId || null, existingItems, newTerms });
   if (result.toPut.length) {
     await putGlossaryBatch(result.toPut).catch(() => {});
   }
@@ -385,17 +421,35 @@ export function glossaryFingerprint(pairs = []) {
   return (h >>> 0).toString(36);
 }
 
-/** Load merged effective glossary (global + book) from IndexedDB. */
-export async function getEffectiveGlossaryForBook(bookId = null) {
+/** Load merged effective glossary (global + series + book) from IndexedDB. */
+export async function getEffectiveGlossaryForBook(bookId = null, seriesId = undefined) {
   try {
-    const items = await listGlossary(bookId || GLOBAL_BOOK_ID);
-    return resolveEffectiveGlossary(items, bookId);
+    let resolvedSeriesId = seriesId;
+    let queryBookId = bookId || GLOBAL_BOOK_ID;
+    if (resolvedSeriesId === undefined && queryBookId && queryBookId !== GLOBAL_BOOK_ID) {
+      const scopeSerId = parseSeriesGlossaryScope(queryBookId);
+      if (scopeSerId) {
+        resolvedSeriesId = scopeSerId;
+        queryBookId = GLOBAL_BOOK_ID;
+      } else {
+        const book = await getBook(queryBookId).catch(() => null);
+        resolvedSeriesId = book?.seriesId || null;
+      }
+    }
+    const items = await listGlossary(queryBookId, resolvedSeriesId || null);
+    return resolveEffectiveGlossary(items, queryBookId, resolvedSeriesId || null);
   } catch (_) {
     return [];
   }
 }
 
 /* ---- CSV / JSON Import & Export helpers (pure functions) ---- */
+
+function glossaryScopeLabel(bookId) {
+  if (bookId === GLOBAL_BOOK_ID) return 'global';
+  if (parseSeriesGlossaryScope(bookId)) return 'series';
+  return 'book';
+}
 
 function csvCell(val) {
   const s = String(val ?? '');
@@ -411,7 +465,7 @@ export function exportGlossaryCsv(items = []) {
       csvCell(norm.src),
       csvCell(norm.dst),
       csvCell(norm.note || ''),
-      csvCell(norm.bookId === GLOBAL_BOOK_ID ? 'global' : 'book'),
+      csvCell(glossaryScopeLabel(norm.bookId)),
       csvCell(norm.caseSensitive ? '1' : '0'),
       csvCell(norm.type || 'term'),
       csvCell(Array.isArray(norm.aliases) ? norm.aliases.join('|') : ''),
@@ -438,7 +492,7 @@ export function exportGlossaryJson(items = [], meta = {}) {
         note: String(norm.note || '').trim(),
         status: norm.status === 'auto' ? 'auto' : 'locked',
         pinned: Boolean(norm.pinned),
-        scope: norm.bookId === GLOBAL_BOOK_ID ? 'global' : 'book',
+        scope: glossaryScopeLabel(norm.bookId),
         caseSensitive: Boolean(norm.caseSensitive)
       };
     })
@@ -483,7 +537,7 @@ function parseCsvRows(text) {
   return rows;
 }
 
-export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
+export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID, seriesScopeId = null) {
   const rows = parseCsvRows(csvText);
   if (!rows.length) return [];
   let startIdx = 0;
@@ -520,6 +574,7 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
     colStatus = stIdx;
     colPinned = pinIdx;
   }
+  const serScope = seriesGlossaryScope(seriesScopeId);
   const out = [];
   for (let i = startIdx; i < rows.length; i++) {
     const r = rows[i];
@@ -527,7 +582,9 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
     const dst = String(r[colDst] || '').trim();
     if (!src || !dst) continue;
     const rawScope = colScope >= 0 ? String(r[colScope] || '').trim().toLowerCase() : '';
-    const bookId = rawScope === 'global' || rawScope === '*' ? GLOBAL_BOOK_ID : (defaultBookId || GLOBAL_BOOK_ID);
+    let bookId = defaultBookId || GLOBAL_BOOK_ID;
+    if (rawScope === 'global' || rawScope === '*') bookId = GLOBAL_BOOK_ID;
+    else if (rawScope === 'series' && serScope) bookId = serScope;
     const rawCase = colCase >= 0 ? String(r[colCase] || '').trim().toLowerCase() : '';
     const rawType = colType >= 0 ? String(r[colType] || '').trim().toLowerCase() : '';
     const rawAliases = colAliases >= 0 ? String(r[colAliases] || '').trim() : '';
@@ -549,7 +606,7 @@ export function parseGlossaryCsv(csvText, defaultBookId = GLOBAL_BOOK_ID) {
   return out;
 }
 
-export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID) {
+export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID, seriesScopeId = null) {
   let parsed;
   try {
     parsed = JSON.parse(String(jsonText || '').replace(/^\uFEFF/, ''));
@@ -558,15 +615,17 @@ export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID) {
   }
   const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : null);
   if (!list) throw new Error('Không tìm thấy danh sách mục glossary trong JSON');
+  const serScope = seriesGlossaryScope(seriesScopeId);
   const out = [];
   for (const it of list) {
     const src = String(it?.src || it?.source || it?.raw || '').trim();
     const dst = String(it?.dst || it?.target || it?.vi || '').trim();
     if (!src || !dst) continue;
     const rawScope = String(it?.scope || '').trim().toLowerCase();
-    const bookId = rawScope === 'global' || it?.bookId === GLOBAL_BOOK_ID
-      ? GLOBAL_BOOK_ID
-      : (defaultBookId || GLOBAL_BOOK_ID);
+    let bookId = defaultBookId || GLOBAL_BOOK_ID;
+    if (rawScope === 'global' || it?.bookId === GLOBAL_BOOK_ID) bookId = GLOBAL_BOOK_ID;
+    else if (rawScope === 'series' && serScope) bookId = serScope;
+    else if (parseSeriesGlossaryScope(it?.bookId)) bookId = seriesGlossaryScope(it.bookId);
     const rawType = String(it?.type || '').trim().toLowerCase();
     out.push({
       id: uid('gl'),
@@ -626,38 +685,58 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   const listEl = document.getElementById('gl-list');
   const emptyEl = document.getElementById('gl-empty');
   const countBookEl = document.getElementById('gl-count-book');
+  const countSeriesEl = document.getElementById('gl-count-series');
   const countGlobalEl = document.getElementById('gl-count-global');
   const btnExpJson = document.getElementById('btn-gl-exp-json');
   const btnExpCsv = document.getElementById('btn-gl-exp-csv');
   const btnImport = document.getElementById('btn-gl-import');
   const fileInput = document.getElementById('gl-import-file');
 
-  let activeScope = 'book'; // 'book' | 'global'
+  let activeScope = 'book'; // 'book' | 'series' | 'global'
+  let overrideBookId = null;
+  let overrideSeriesId = null;
   let editingId = null;
   let allItems = [];
   let activeCount = 0;
 
   function activeBookId() {
-    return getActiveBook?.()?.meta?.id || null;
+    return overrideBookId || getActiveBook?.()?.meta?.id || null;
+  }
+
+  function activeSeriesId() {
+    return overrideSeriesId || getActiveBook?.()?.meta?.seriesId || null;
+  }
+
+  function hasSeriesTab() {
+    return tabBtns.some((b) => b.dataset.glScope === 'series');
+  }
+
+  function targetBookIdForScope(scope = activeScope) {
+    if (scope === 'global') return GLOBAL_BOOK_ID;
+    if (scope === 'series') return seriesGlossaryScope(activeSeriesId()) || null;
+    return activeBookId() || null;
   }
 
   function effectiveScopeBookId() {
-    if (activeScope === 'global') return GLOBAL_BOOK_ID;
-    return activeBookId() || GLOBAL_BOOK_ID;
+    return targetBookIdForScope(activeScope) || activeBookId() || seriesGlossaryScope(activeSeriesId()) || GLOBAL_BOOK_ID;
   }
 
   async function loadAll() {
     const bid = activeBookId();
+    const sid = activeSeriesId();
+    const serScope = seriesGlossaryScope(sid);
     try {
-      allItems = await listGlossary(bid || GLOBAL_BOOK_ID);
+      allItems = await listGlossary(bid || GLOBAL_BOOK_ID, sid || null);
     } catch (_) {
       allItems = [];
     }
     const bookItems = bid ? allItems.filter((it) => it.bookId === bid) : [];
+    const seriesItems = serScope ? allItems.filter((it) => it.bookId === serScope) : [];
     const globalItems = allItems.filter((it) => it.bookId === GLOBAL_BOOK_ID);
-    const effective = resolveEffectiveGlossary(allItems, bid);
+    const effective = resolveEffectiveGlossary(allItems, bid, sid);
     activeCount = effective.length;
     if (countBookEl) countBookEl.textContent = String(bookItems.length);
+    if (countSeriesEl) countSeriesEl.textContent = String(seriesItems.length);
     if (countGlobalEl) countGlobalEl.textContent = String(globalItems.length);
     renderList();
     onGlossaryChange?.(activeCount);
@@ -667,7 +746,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   function renderList() {
     if (!listEl) return;
     const bid = activeBookId();
-    const targetBookId = activeScope === 'book' ? bid : GLOBAL_BOOK_ID;
+    const sid = activeSeriesId();
+    const targetBookId = targetBookIdForScope(activeScope);
     const q = (searchInput?.value || '').trim().toLowerCase();
 
     const filtered = allItems
@@ -685,9 +765,13 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     listEl.replaceChildren();
     if (emptyEl) {
       emptyEl.hidden = filtered.length > 0;
-      emptyEl.textContent = activeScope === 'book' && !bid
-        ? 'Hãy mở một cuốn sách để thêm từ riêng cho sách.'
-        : (q ? 'Không tìm thấy mục nào khớp.' : 'Chưa có thuật ngữ nào. Thêm ở ô phía trên hoặc chọn nhanh từ popup #220.');
+      if (activeScope === 'book' && !bid) {
+        emptyEl.textContent = 'Hãy mở một cuốn sách để thêm từ riêng cho sách.';
+      } else if (activeScope === 'series' && !sid) {
+        emptyEl.textContent = 'Cuốn sách này chưa thuộc Bộ truyện nào.';
+      } else {
+        emptyEl.textContent = q ? 'Không tìm thấy mục nào khớp.' : 'Chưa có thuật ngữ nào. Thêm ở ô phía trên hoặc chọn nhanh từ popup #220.';
+      }
     }
 
     for (const it of filtered) {
@@ -806,7 +890,9 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
 
   function startEdit(item) {
     editingId = item.id;
-    activeScope = item.bookId === GLOBAL_BOOK_ID ? 'global' : 'book';
+    if (item.bookId === GLOBAL_BOOK_ID) activeScope = 'global';
+    else if (parseSeriesGlossaryScope(item.bookId) && hasSeriesTab()) activeScope = 'series';
+    else activeScope = 'book';
     syncTabs();
     if (srcInput) srcInput.value = item.src || '';
     if (dstInput) dstInput.value = item.dst || '';
@@ -823,20 +909,27 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
 
   function syncTabs() {
     const hasBook = Boolean(activeBookId());
-    if (!hasBook && activeScope === 'book') activeScope = 'global';
+    const hasSeries = Boolean(activeSeriesId());
+    if (activeScope === 'book' && !hasBook) activeScope = (hasSeries && hasSeriesTab()) ? 'series' : 'global';
+    if (activeScope === 'series' && (!hasSeries || !hasSeriesTab())) activeScope = hasBook ? 'book' : 'global';
     tabBtns.forEach((b) => {
       const s = b.dataset.glScope;
       b.classList.toggle('is-on', s === activeScope);
       if (s === 'book') b.disabled = !hasBook;
+      if (s === 'series') b.disabled = !hasSeries;
     });
     if (submitBtn && !editingId) {
-      submitBtn.textContent = activeScope === 'global' ? 'Thêm vào Toàn thư viện' : 'Thêm vào Sách này';
+      if (activeScope === 'global') submitBtn.textContent = 'Thêm vào Toàn thư viện';
+      else if (activeScope === 'series') submitBtn.textContent = 'Thêm vào Bộ truyện';
+      else submitBtn.textContent = 'Thêm vào Sách này';
     }
   }
 
-  async function open({ prefillSrc = '', prefillDst = '', scope = null } = {}) {
-    if (scope === 'global' || scope === 'book') activeScope = scope;
-    else activeScope = activeBookId() ? 'book' : 'global';
+  async function open({ prefillSrc = '', prefillDst = '', scope = null, bookId = null, seriesId = null } = {}) {
+    overrideBookId = bookId || null;
+    overrideSeriesId = seriesId || null;
+    if (scope === 'global' || scope === 'book' || (scope === 'series' && (hasSeriesTab() || seriesId))) activeScope = scope;
+    else activeScope = activeBookId() ? 'book' : (activeSeriesId() && hasSeriesTab() ? 'series' : 'global');
     editingId = null;
     if (srcInput) srcInput.value = prefillSrc;
     if (dstInput) dstInput.value = prefillDst;
@@ -855,6 +948,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   }
 
   function close() {
+    overrideBookId = null;
+    overrideSeriesId = null;
     sheetEl.classList.remove('is-open');
     onCloseBackdrop?.();
   }
@@ -906,14 +1001,13 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   }
 
   async function handleExport(fmt) {
-    const bid = activeBookId();
-    const targetBookId = activeScope === 'book' ? bid : GLOBAL_BOOK_ID;
+    const targetBookId = targetBookIdForScope(activeScope);
     const subset = allItems.filter((it) => targetBookId && it.bookId === targetBookId);
     if (!subset.length) {
       onToast?.('Không có mục nào trong thẻ hiện tại để xuất');
       return;
     }
-    const tag = activeScope === 'global' ? 'global' : 'book';
+    const tag = activeScope === 'global' ? 'global' : (activeScope === 'series' ? 'series' : 'book');
     const dateTag = new Date().toISOString().slice(0, 10);
     if (fmt === 'csv') {
       downloadText(exportGlossaryCsv(subset), `glossary-${tag}-${dateTag}.csv`, 'text/csv;charset=utf-8');
@@ -932,9 +1026,10 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     const text = await file.text();
     const isCsv = file.name.toLowerCase().endsWith('.csv');
     const targetBookId = effectiveScopeBookId();
+    const sid = activeSeriesId();
     let parsed;
     try {
-      parsed = isCsv ? parseGlossaryCsv(text, targetBookId) : parseGlossaryJson(text, targetBookId);
+      parsed = isCsv ? parseGlossaryCsv(text, targetBookId, sid) : parseGlossaryJson(text, targetBookId, sid);
     } catch (err) {
       onToast?.(err?.message || 'Không đọc được tệp glossary');
       return;
@@ -962,7 +1057,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
-      activeScope = btn.dataset.glScope === 'global' ? 'global' : 'book';
+      const sc = btn.dataset.glScope;
+      activeScope = (sc === 'global' || sc === 'series') ? sc : 'book';
       resetForm();
       syncTabs();
       renderList();

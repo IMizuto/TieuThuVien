@@ -1,15 +1,105 @@
-/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v3)
+/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v4)
  * Keeps book metadata separate from raw Blob files to stay light on 8 GB RAM.
  * v2 adds `glossary` (two-tier: bookId or '*') & `dictCache` stores without touching v1 data.
  * v3 adds `chapterKey` index on `translations` plus `manual`/dynamic-glossary fields (additive, lossless).
+ * v4 adds `shelves`, `series` stores and `seriesId` index on `books` for 2-layer shelves, series & 3-tier glossary (additive, lossless).
  */
 
 const DB_NAME = 'ttv-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const FP_CHUNK_BYTES = 65536;
 
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
+export const BOOK_STATUSES = ['unread', 'reading', 'completed', 'paused'];
+export const SERIES_STATUSES = ['ongoing', 'completed', 'paused'];
+export const SERIES_GLOSSARY_PREFIX = 'series:';
 const TRANSIENT_TR_RE = /^(Đang dịch|Đang thử lại|Lỗi dịch|Lỗi:)/i;
+
+export function seriesGlossaryScope(seriesId) {
+  if (!seriesId) return null;
+  const s = String(seriesId).trim();
+  if (!s) return null;
+  if (s.startsWith(SERIES_GLOSSARY_PREFIX)) {
+    const id = s.slice(SERIES_GLOSSARY_PREFIX.length).trim();
+    return id ? `${SERIES_GLOSSARY_PREFIX}${id}` : null;
+  }
+  return `${SERIES_GLOSSARY_PREFIX}${s}`;
+}
+
+export function parseSeriesGlossaryScope(scope) {
+  if (typeof scope !== 'string' || !scope.startsWith(SERIES_GLOSSARY_PREFIX)) return null;
+  const id = scope.slice(SERIES_GLOSSARY_PREFIX.length).trim();
+  return id || null;
+}
+
+function dedupeStringIds(arr) {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of arr) {
+    const id = String(raw ?? '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function inferBookStatus(progress = 0) {
+  const p = Number(progress) || 0;
+  if (p >= 0.98) return 'completed';
+  if (p > 0) return 'reading';
+  return 'unread';
+}
+
+export function normalizeBookMeta(meta, now = Date.now()) {
+  if (!meta || typeof meta !== 'object') return meta;
+  const hasVolOrder = meta.volumeOrder !== null && meta.volumeOrder !== undefined && meta.volumeOrder !== '';
+  const volNum = hasVolOrder ? Number(meta.volumeOrder) : NaN;
+  const seriesId = meta.seriesId ? String(meta.seriesId).trim() : null;
+  return {
+    ...meta,
+    shelfIds: dedupeStringIds(meta.shelfIds),
+    seriesId: seriesId || null,
+    volumeOrder: Number.isFinite(volNum) ? volNum : null,
+    favorite: Boolean(meta.favorite),
+    status: BOOK_STATUSES.includes(meta.status) ? meta.status : inferBookStatus(meta.progress),
+    updatedAt: meta.updatedAt || meta.lastOpenedAt || meta.addedAt || now
+  };
+}
+
+export function normalizeShelfRecord(shelf, now = Date.now()) {
+  if (!shelf || typeof shelf !== 'object') return null;
+  const name = String(shelf.name ?? '').trim();
+  if (!name) return null;
+  const orderNum = Number(shelf.order);
+  return {
+    id: shelf.id || uid('sh'),
+    name,
+    color: String(shelf.color || '').trim(),
+    order: Number.isFinite(orderNum) ? orderNum : 0,
+    createdAt: Number(shelf.createdAt) || Number(shelf.updatedAt) || now,
+    updatedAt: Number(shelf.updatedAt) || now
+  };
+}
+
+export function normalizeSeriesRecord(series, now = Date.now()) {
+  if (!series || typeof series !== 'object') return null;
+  const title = String(series.title ?? '').trim();
+  if (!title) return null;
+  return {
+    id: series.id || uid('ser'),
+    title,
+    author: String(series.author || '').trim(),
+    description: String(series.description || '').trim(),
+    coverDataUrl: String(series.coverDataUrl || ''),
+    status: SERIES_STATUSES.includes(series.status) ? series.status : 'ongoing',
+    favorite: Boolean(series.favorite),
+    shelfIds: dedupeStringIds(series.shelfIds),
+    createdAt: Number(series.createdAt) || Number(series.updatedAt) || now,
+    updatedAt: Number(series.updatedAt) || now
+  };
+}
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -133,6 +223,12 @@ function openDB() {
         const books = db.createObjectStore('books', { keyPath: 'id' });
         books.createIndex('lastOpenedAt', 'lastOpenedAt', { unique: false });
         books.createIndex('addedAt', 'addedAt', { unique: false });
+        books.createIndex('seriesId', 'seriesId', { unique: false });
+      } else if (req.transaction) {
+        const books = req.transaction.objectStore('books');
+        if (!books.indexNames.contains('seriesId')) {
+          books.createIndex('seriesId', 'seriesId', { unique: false });
+        }
       }
       if (!db.objectStoreNames.contains('files')) {
         db.createObjectStore('files', { keyPath: 'id' });
@@ -163,6 +259,15 @@ function openDB() {
       if (!db.objectStoreNames.contains('dictCache')) {
         const dc = db.createObjectStore('dictCache', { keyPath: 'key' });
         dc.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      // v4 stores (safe additive migration; preserves all v1-v3 data)
+      if (!db.objectStoreNames.contains('shelves')) {
+        const sh = db.createObjectStore('shelves', { keyPath: 'id' });
+        sh.createIndex('order', 'order', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('series')) {
+        const ser = db.createObjectStore('series', { keyPath: 'id' });
+        ser.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
     };
     req.onerror = () => {
@@ -208,10 +313,7 @@ export function uid(prefix = 'b') {
 /** Save a new book metadata record + binary Blob atomically. */
 export async function saveBook(meta, blob) {
   const db = await openDB();
-  const record = {
-    updatedAt: meta.updatedAt || meta.lastOpenedAt || meta.addedAt || Date.now(),
-    ...meta
-  };
+  const record = normalizeBookMeta(meta);
   const tx = db.transaction(['books', 'files'], 'readwrite');
   tx.objectStore('books').put(record);
   if (blob) {
@@ -226,13 +328,16 @@ export async function listBooks() {
   const db = await openDB();
   const tx = db.transaction('books', 'readonly');
   const items = await reqToPromise(tx.objectStore('books').getAll());
-  return items.sort((a, b) => (b.lastOpenedAt || b.addedAt || 0) - (a.lastOpenedAt || a.addedAt || 0));
+  return items
+    .map((b) => normalizeBookMeta(b))
+    .sort((a, b) => (b.lastOpenedAt || b.addedAt || 0) - (a.lastOpenedAt || a.addedAt || 0));
 }
 
 export async function getBook(id) {
   const db = await openDB();
   const tx = db.transaction('books', 'readonly');
-  return reqToPromise(tx.objectStore('books').get(id));
+  const item = await reqToPromise(tx.objectStore('books').get(id));
+  return item ? normalizeBookMeta(item) : item;
 }
 
 export async function getBookFile(id) {
@@ -242,13 +347,26 @@ export async function getBookFile(id) {
   return rec ? rec.blob : null;
 }
 
-export async function updateBook(id, patch) {
+export async function updateBook(id, patch = {}) {
   const db = await openDB();
   const tx = db.transaction('books', 'readwrite');
   const store = tx.objectStore('books');
   const existing = await reqToPromise(store.get(id));
   if (!existing) return null;
-  const updated = { ...existing, ...patch, updatedAt: patch.updatedAt ?? Date.now() };
+  let nextStatus = patch.status;
+  if (patch.progress !== undefined && nextStatus === undefined && existing.status !== 'paused') {
+    const p = Number(patch.progress) || 0;
+    if (p >= 0.98) nextStatus = 'completed';
+    else if (p > 0 && (!existing.status || existing.status === 'unread')) nextStatus = 'reading';
+    else nextStatus = existing.status;
+  }
+  const merged = {
+    ...existing,
+    ...patch,
+    ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+    updatedAt: patch.updatedAt ?? Date.now()
+  };
+  const updated = normalizeBookMeta(merged);
   store.put(updated);
   await txDone(tx);
   return updated;
@@ -584,24 +702,314 @@ export async function clearAllOcr() {
   await txDone(tx);
 }
 
-/* ---- Glossary CRUD (ttv-db v2 `glossary` store; bookId === '*' for global) ---- */
+/* ---- Shelves CRUD (ttv-db v4 `shelves` store) ---- */
 
-export async function listGlossary(bookId = null) {
+export async function listShelves() {
+  const db = await openDB();
+  const tx = db.transaction('shelves', 'readonly');
+  const items = await reqToPromise(tx.objectStore('shelves').getAll());
+  return items
+    .map((s) => normalizeShelfRecord(s))
+    .filter(Boolean)
+    .sort((a, b) => (a.order - b.order) || ((a.createdAt || 0) - (b.createdAt || 0)));
+}
+
+export async function getShelf(id) {
+  const db = await openDB();
+  const tx = db.transaction('shelves', 'readonly');
+  const item = await reqToPromise(tx.objectStore('shelves').get(id));
+  return item ? normalizeShelfRecord(item) : null;
+}
+
+export async function saveShelf(shelf) {
+  const now = Date.now();
+  const record = normalizeShelfRecord({ ...shelf, updatedAt: now }, now);
+  if (!record) return null;
+  const db = await openDB();
+  const tx = db.transaction('shelves', 'readwrite');
+  tx.objectStore('shelves').put(record);
+  await txDone(tx);
+  return record;
+}
+
+/** Delete a shelf and detach it from books/series without deleting any books. */
+export async function deleteShelf(id) {
+  if (!id) return false;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction(['shelves', 'books', 'series'], 'readwrite');
+  const shStore = tx.objectStore('shelves');
+  const bStore = tx.objectStore('books');
+  const serStore = tx.objectStore('series');
+
+  const [books, seriesList] = await Promise.all([
+    reqToPromise(bStore.getAll()),
+    reqToPromise(serStore.getAll())
+  ]);
+  shStore.delete(id);
+
+  for (const b of books) {
+    if (Array.isArray(b.shelfIds) && b.shelfIds.includes(id)) {
+      bStore.put(normalizeBookMeta({
+        ...b,
+        shelfIds: b.shelfIds.filter((sid) => sid !== id),
+        updatedAt: now
+      }, now));
+    }
+  }
+  for (const ser of seriesList) {
+    if (Array.isArray(ser.shelfIds) && ser.shelfIds.includes(id)) {
+      const updated = normalizeSeriesRecord({
+        ...ser,
+        shelfIds: ser.shelfIds.filter((sid) => sid !== id),
+        updatedAt: now
+      }, now);
+      if (updated) serStore.put(updated);
+    }
+  }
+  await txDone(tx);
+  return true;
+}
+
+/* ---- Series CRUD & Batch book operations (ttv-db v4 `series` store) ---- */
+
+export async function listSeries() {
+  const db = await openDB();
+  const tx = db.transaction('series', 'readonly');
+  const items = await reqToPromise(tx.objectStore('series').getAll());
+  return items
+    .map((s) => normalizeSeriesRecord(s))
+    .filter(Boolean)
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function getSeries(id) {
+  const db = await openDB();
+  const tx = db.transaction('series', 'readonly');
+  const item = await reqToPromise(tx.objectStore('series').get(id));
+  return item ? normalizeSeriesRecord(item) : null;
+}
+
+export async function saveSeries(series) {
+  const now = Date.now();
+  const record = normalizeSeriesRecord({ ...series, updatedAt: now }, now);
+  if (!record) return null;
+  const db = await openDB();
+  const tx = db.transaction('series', 'readwrite');
+  tx.objectStore('series').put(record);
+  await txDone(tx);
+  return record;
+}
+
+export async function updateSeries(id, patch = {}) {
+  const db = await openDB();
+  const tx = db.transaction('series', 'readwrite');
+  const store = tx.objectStore('series');
+  const existing = await reqToPromise(store.get(id));
+  if (!existing) return null;
+  const now = Date.now();
+  const updated = normalizeSeriesRecord({ ...existing, ...patch, id: existing.id, updatedAt: patch.updatedAt ?? now }, now);
+  if (!updated) return null;
+  store.put(updated);
+  await txDone(tx);
+  return updated;
+}
+
+/** Delete a series and detach its books (never deletes books). Optionally deletes series-scoped glossary. */
+export async function deleteSeries(id, { deleteGlossary = false } = {}) {
+  if (!id) return false;
+  const db = await openDB();
+  const now = Date.now();
+  const stores = ['series', 'books'];
+  if (deleteGlossary) stores.push('glossary');
+  const tx = db.transaction(stores, 'readwrite');
+  const serStore = tx.objectStore('series');
+  const bStore = tx.objectStore('books');
+
+  const books = await reqToPromise(bStore.index('seriesId').getAll(id));
+  serStore.delete(id);
+  for (const b of books) {
+    bStore.put(normalizeBookMeta({
+      ...b,
+      seriesId: null,
+      volumeOrder: null,
+      updatedAt: now
+    }, now));
+  }
+
+  if (deleteGlossary) {
+    const scope = seriesGlossaryScope(id);
+    if (scope) {
+      const glStore = tx.objectStore('glossary');
+      const glItems = await reqToPromise(glStore.index('bookId').getAll(scope));
+      glItems.forEach((g) => glStore.delete(g.id));
+    }
+  }
+  await txDone(tx);
+  return true;
+}
+
+export async function assignBooksToSeries(bookIds = [], seriesId = null, { startOrder = 1 } = {}) {
+  const ids = dedupeStringIds(bookIds);
+  if (!ids.length) return 0;
+  const cleanSeriesId = seriesId ? String(seriesId).trim() : null;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction(['books', 'series'], 'readwrite');
+  const bStore = tx.objectStore('books');
+  const serStore = tx.objectStore('series');
+
+  let nextOrder = Math.max(1, Number(startOrder) || 1);
+  if (cleanSeriesId) {
+    const existingInSeries = await reqToPromise(bStore.index('seriesId').getAll(cleanSeriesId));
+    let maxExisting = nextOrder - 1;
+    for (const b of existingInSeries) {
+      const vo = Number(b.volumeOrder);
+      if (Number.isFinite(vo) && vo > maxExisting) maxExisting = vo;
+    }
+    nextOrder = maxExisting + 1;
+  }
+
+  let updatedCount = 0;
+  for (const bid of ids) {
+    const book = await reqToPromise(bStore.get(bid));
+    if (!book) continue;
+    if (cleanSeriesId) {
+      const keepOrder = book.seriesId === cleanSeriesId && Number.isFinite(Number(book.volumeOrder)) && book.volumeOrder !== null;
+      const volumeOrder = keepOrder ? Number(book.volumeOrder) : nextOrder++;
+      bStore.put(normalizeBookMeta({
+        ...book,
+        seriesId: cleanSeriesId,
+        volumeOrder,
+        updatedAt: now
+      }, now));
+    } else {
+      bStore.put(normalizeBookMeta({
+        ...book,
+        seriesId: null,
+        volumeOrder: null,
+        updatedAt: now
+      }, now));
+    }
+    updatedCount++;
+  }
+
+  if (cleanSeriesId && updatedCount > 0) {
+    const ser = await reqToPromise(serStore.get(cleanSeriesId));
+    if (ser) {
+      const updatedSer = normalizeSeriesRecord({ ...ser, updatedAt: now }, now);
+      if (updatedSer) serStore.put(updatedSer);
+    }
+  }
+  await txDone(tx);
+  return updatedCount;
+}
+
+export async function reorderSeriesBooks(seriesId, orderedBookIds = []) {
+  const cleanSeriesId = seriesId ? String(seriesId).trim() : null;
+  const ids = dedupeStringIds(orderedBookIds);
+  if (!cleanSeriesId || !ids.length) return 0;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction(['books', 'series'], 'readwrite');
+  const bStore = tx.objectStore('books');
+  const serStore = tx.objectStore('series');
+
+  let updatedCount = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const book = await reqToPromise(bStore.get(ids[i]));
+    if (!book || book.seriesId !== cleanSeriesId) continue;
+    bStore.put(normalizeBookMeta({
+      ...book,
+      volumeOrder: i + 1,
+      updatedAt: now
+    }, now));
+    updatedCount++;
+  }
+  const ser = await reqToPromise(serStore.get(cleanSeriesId));
+  if (ser && updatedCount > 0) {
+    const updatedSer = normalizeSeriesRecord({ ...ser, updatedAt: now }, now);
+    if (updatedSer) serStore.put(updatedSer);
+  }
+  await txDone(tx);
+  return updatedCount;
+}
+
+export async function setBooksShelfMembership(bookIds = [], shelfId, present = true) {
+  const ids = dedupeStringIds(bookIds);
+  const sid = String(shelfId ?? '').trim();
+  if (!ids.length || !sid) return 0;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction('books', 'readwrite');
+  const bStore = tx.objectStore('books');
+
+  let updatedCount = 0;
+  for (const bid of ids) {
+    const book = await reqToPromise(bStore.get(bid));
+    if (!book) continue;
+    const cur = dedupeStringIds(book.shelfIds);
+    const next = present
+      ? dedupeStringIds([...cur, sid])
+      : cur.filter((x) => x !== sid);
+    if (next.length !== cur.length || present && !cur.includes(sid)) {
+      bStore.put(normalizeBookMeta({ ...book, shelfIds: next, updatedAt: now }, now));
+      updatedCount++;
+    }
+  }
+  await txDone(tx);
+  return updatedCount;
+}
+
+export async function batchUpdateBooks(bookIds = [], patchOrFn) {
+  const ids = dedupeStringIds(bookIds);
+  if (!ids.length) return 0;
+  const db = await openDB();
+  const now = Date.now();
+  const tx = db.transaction('books', 'readwrite');
+  const bStore = tx.objectStore('books');
+
+  let updatedCount = 0;
+  for (const bid of ids) {
+    const book = await reqToPromise(bStore.get(bid));
+    if (!book) continue;
+    const norm = normalizeBookMeta(book, now);
+    const patch = typeof patchOrFn === 'function' ? patchOrFn(norm) : patchOrFn;
+    if (!patch || typeof patch !== 'object') continue;
+    bStore.put(normalizeBookMeta({ ...norm, ...patch, id: norm.id, updatedAt: patch.updatedAt ?? now }, now));
+    updatedCount++;
+  }
+  await txDone(tx);
+  return updatedCount;
+}
+
+/* ---- Glossary CRUD (ttv-db v2/v4 `glossary` store; '*' global, 'series:<id>' series, '<bookId>' book) ---- */
+
+export async function listGlossary(bookId = null, seriesId = null) {
   const db = await openDB();
   const tx = db.transaction('glossary', 'readonly');
   const store = tx.objectStore('glossary');
-  if (bookId === null || bookId === undefined) {
+  if ((bookId === null || bookId === undefined) && (seriesId === null || seriesId === undefined)) {
     const all = await reqToPromise(store.getAll());
     await txDone(tx);
     return all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
   const idx = store.index('bookId');
-  const [globalItems, bookItems] = await Promise.all([
+  const seriesScope = seriesGlossaryScope(seriesId);
+  const queries = [
     reqToPromise(idx.getAll('*')),
-    bookId && bookId !== '*' ? reqToPromise(idx.getAll(bookId)) : Promise.resolve([])
-  ]);
+    seriesScope ? reqToPromise(idx.getAll(seriesScope)) : Promise.resolve([]),
+    (bookId && bookId !== '*' && bookId !== seriesScope)
+      ? reqToPromise(idx.getAll(bookId))
+      : Promise.resolve([])
+  ];
+  const [globalItems, seriesItems, bookItems] = await Promise.all(queries);
   await txDone(tx);
-  return [...bookItems, ...globalItems].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const byId = new Map();
+  for (const item of [...bookItems, ...seriesItems, ...globalItems]) {
+    if (item && item.id && !byId.has(item.id)) byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 export async function putGlossaryItem(item) {
@@ -692,11 +1100,11 @@ export async function clearDictCache() {
   await txDone(tx);
 }
 
-/* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache, glossary — no binary Blobs) ---- */
+/* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache, glossary, shelves, series — no binary Blobs) ---- */
 
 export async function dumpBackupData({ includeDictCache = false } = {}) {
   const db = await openDB();
-  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary'];
+  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series'];
   if (includeDictCache) stores.push('dictCache');
   const tx = db.transaction(stores, 'readonly');
   const reqs = [
@@ -704,19 +1112,23 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
     reqToPromise(tx.objectStore('bookmarks').getAll()),
     reqToPromise(tx.objectStore('translations').getAll()),
     reqToPromise(tx.objectStore('ocrCache').getAll()),
-    reqToPromise(tx.objectStore('glossary').getAll())
+    reqToPromise(tx.objectStore('glossary').getAll()),
+    reqToPromise(tx.objectStore('shelves').getAll()),
+    reqToPromise(tx.objectStore('series').getAll())
   ];
   if (includeDictCache) reqs.push(reqToPromise(tx.objectStore('dictCache').getAll()));
   const results = await Promise.all(reqs);
   await txDone(tx);
   const out = {
-    books: results[0],
+    books: results[0].map((b) => normalizeBookMeta(b)),
     bookmarks: results[1],
     translations: results[2],
     ocrCache: results[3],
-    glossary: results[4]
+    glossary: results[4],
+    shelves: results[5].map((s) => normalizeShelfRecord(s)).filter(Boolean),
+    series: results[6].map((s) => normalizeSeriesRecord(s)).filter(Boolean)
   };
-  if (includeDictCache) out.dictCache = results[5];
+  if (includeDictCache) out.dictCache = results[7];
   return out;
 }
 
@@ -772,7 +1184,111 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   const localOcr = Array.isArray(localState.ocrCache) ? localState.ocrCache : [];
   const localGlossary = Array.isArray(localState.glossary) ? localState.glossary : [];
   const localDict = Array.isArray(localState.dictCache) ? localState.dictCache : [];
+  const localShelves = Array.isArray(localState.shelves) ? localState.shelves : [];
+  const localSeries = Array.isArray(localState.series) ? localState.series : [];
 
+  // Step A: Merge shelves (by id or normalized name)
+  const shelfById = new Map();
+  const shelfByName = new Map();
+  const indexShelf = (sh) => {
+    if (!sh || !sh.id) return;
+    shelfById.set(sh.id, sh);
+    shelfByName.set(String(sh.name || '').trim().toLowerCase(), sh);
+  };
+  localShelves.forEach((s) => {
+    const norm = normalizeShelfRecord(s);
+    if (norm) indexShelf(norm);
+  });
+
+  const shelfIdMap = new Map();
+  const shelvesToPutMap = new Map();
+  for (const incRaw of Array.isArray(incomingState.shelves) ? incomingState.shelves : []) {
+    const inc = normalizeShelfRecord(incRaw);
+    if (!inc) continue;
+    const nameKey = inc.name.trim().toLowerCase();
+    const loc = shelfById.get(inc.id) || shelfByName.get(nameKey) || null;
+    if (loc) {
+      shelfIdMap.set(inc.id, loc.id);
+      const locTs = Number(loc.updatedAt || loc.createdAt || 0);
+      const incTs = Number(inc.updatedAt || inc.createdAt || 0);
+      if (incTs > locTs) {
+        const merged = normalizeShelfRecord({
+          ...loc,
+          ...inc,
+          id: loc.id,
+          createdAt: Math.min(loc.createdAt || inc.createdAt, inc.createdAt || loc.createdAt),
+          updatedAt: incTs
+        });
+        if (merged) {
+          indexShelf(merged);
+          shelvesToPutMap.set(merged.id, merged);
+        }
+      }
+    } else {
+      shelfIdMap.set(inc.id, inc.id);
+      indexShelf(inc);
+      shelvesToPutMap.set(inc.id, inc);
+    }
+  }
+  const remapShelfIds = (ids) => dedupeStringIds(
+    (Array.isArray(ids) ? ids : []).map((sid) => shelfIdMap.get(sid) || sid)
+  );
+
+  // Step B: Merge series (by id or normalized title|author)
+  const seriesById = new Map();
+  const seriesBySig = new Map();
+  const seriesSig = (s) => `${String(s?.title || '').trim().toLowerCase()}|${String(s?.author || '').trim().toLowerCase()}`;
+  const indexSeries = (ser) => {
+    if (!ser || !ser.id) return;
+    seriesById.set(ser.id, ser);
+    seriesBySig.set(seriesSig(ser), ser);
+  };
+  localSeries.forEach((s) => {
+    const norm = normalizeSeriesRecord(s);
+    if (norm) indexSeries(norm);
+  });
+
+  const seriesIdMap = new Map();
+  const seriesToPutMap = new Map();
+  for (const incRaw of Array.isArray(incomingState.series) ? incomingState.series : []) {
+    const incNorm = normalizeSeriesRecord(incRaw);
+    if (!incNorm) continue;
+    const inc = { ...incNorm, shelfIds: remapShelfIds(incNorm.shelfIds) };
+    const loc = seriesById.get(inc.id) || seriesBySig.get(seriesSig(inc)) || null;
+    if (loc) {
+      seriesIdMap.set(inc.id, loc.id);
+      const locTs = Number(loc.updatedAt || loc.createdAt || 0);
+      const incTs = Number(inc.updatedAt || inc.createdAt || 0);
+      const incWins = incTs > locTs;
+      const merged = normalizeSeriesRecord({
+        ...loc,
+        ...(incWins ? inc : {}),
+        id: loc.id,
+        title: incWins ? (inc.title || loc.title) : (loc.title || inc.title),
+        author: incWins ? (inc.author || loc.author) : (loc.author || inc.author),
+        description: incWins ? inc.description : (loc.description || inc.description),
+        status: incWins ? inc.status : loc.status,
+        favorite: incWins ? inc.favorite : loc.favorite,
+        shelfIds: incWins ? inc.shelfIds : loc.shelfIds,
+        coverDataUrl: (incWins ? inc.coverDataUrl : loc.coverDataUrl) || loc.coverDataUrl || inc.coverDataUrl || '',
+        createdAt: Math.min(loc.createdAt || inc.createdAt, inc.createdAt || loc.createdAt),
+        updatedAt: incWins ? incTs : locTs
+      });
+      if (merged && incWins) {
+        indexSeries(merged);
+        seriesToPutMap.set(merged.id, merged);
+      } else if (merged) {
+        indexSeries(merged);
+      }
+    } else {
+      seriesIdMap.set(inc.id, inc.id);
+      indexSeries(inc);
+      seriesToPutMap.set(inc.id, inc);
+    }
+  }
+  const remapSeriesId = (sid) => (sid && seriesIdMap.has(sid) ? seriesIdMap.get(sid) : sid);
+
+  // Step C: Merge books
   const byId = new Map();
   const byFp = new Map();
   const byLoose = new Map();
@@ -807,6 +1323,13 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
       }
     }
 
+    const hasIncShelves = Array.isArray(inc.shelfIds);
+    const hasIncSeries = Object.prototype.hasOwnProperty.call(inc, 'seriesId');
+    const hasIncFav = Object.prototype.hasOwnProperty.call(inc, 'favorite');
+    const hasIncStatus = BOOK_STATUSES.includes(inc.status);
+    const remappedIncShelves = hasIncShelves ? remapShelfIds(inc.shelfIds) : [];
+    const remappedIncSeriesId = inc.seriesId ? remapSeriesId(String(inc.seriesId).trim()) : null;
+
     if (loc) {
       idMap.set(inc.id, loc.id);
       if (matchedViaFp) booksMatchedByFingerprint++;
@@ -814,7 +1337,8 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
       const incTs = Number(inc.updatedAt || inc.lastOpenedAt || inc.addedAt || 0);
       const incWins = incTs > locTs || (incTs === locTs && (Number(inc.progress) || 0) > (Number(loc.progress) || 0));
       const now = Date.now();
-      const merged = {
+      const mergedProgress = incWins ? (inc.progress ?? loc.progress) : (loc.progress ?? inc.progress);
+      const merged = normalizeBookMeta({
         ...loc,
         ...(incWins ? inc : {}),
         id: loc.id,
@@ -823,20 +1347,28 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
         coverDataUrl: loc.coverDataUrl || inc.coverDataUrl || '',
         author: loc.author || inc.author || '',
         title: incWins ? (inc.title || loc.title) : (loc.title || inc.title),
-        progress: incWins ? (inc.progress ?? loc.progress) : (loc.progress ?? inc.progress),
+        progress: mergedProgress,
         location: incWins ? (inc.location ?? loc.location) : (loc.location ?? inc.location),
         lastOpenedAt: incWins ? (inc.lastOpenedAt ?? loc.lastOpenedAt) : (loc.lastOpenedAt ?? inc.lastOpenedAt),
+        shelfIds: (incWins && hasIncShelves) ? remappedIncShelves : (Array.isArray(loc.shelfIds) ? loc.shelfIds : []),
+        seriesId: (incWins && hasIncSeries) ? remappedIncSeriesId : (loc.seriesId ?? null),
+        volumeOrder: (incWins && hasIncSeries) ? (inc.volumeOrder ?? null) : (loc.volumeOrder ?? null),
+        favorite: (incWins && hasIncFav) ? Boolean(inc.favorite) : Boolean(loc.favorite),
+        status: (incWins && hasIncStatus) ? inc.status : (BOOK_STATUSES.includes(loc.status) ? loc.status : inferBookStatus(mergedProgress)),
         updatedAt: incWins ? (inc.updatedAt || inc.lastOpenedAt || inc.addedAt || locTs) : (loc.updatedAt || loc.lastOpenedAt || loc.addedAt || incTs)
-      };
+      }, now);
       indexBook(merged);
       booksToPutMap.set(merged.id, merged);
       booksMerged++;
     } else {
       idMap.set(inc.id, inc.id);
-      const added = {
+      const now = Date.now();
+      const added = normalizeBookMeta({
         ...inc,
-        updatedAt: inc.updatedAt || inc.lastOpenedAt || inc.addedAt || Date.now()
-      };
+        shelfIds: hasIncShelves ? remappedIncShelves : [],
+        seriesId: remappedIncSeriesId,
+        updatedAt: inc.updatedAt || inc.lastOpenedAt || inc.addedAt || now
+      }, now);
       indexBook(added);
       booksToPutMap.set(added.id, added);
       booksAdded++;
@@ -959,7 +1491,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     }
   }
 
-  // Glossary (two-tier + dynamic auto/locked protection)
+  // Step D: Glossary (3-tier: '*', 'series:<id>', '<bookId>' + dynamic auto/locked protection)
   const glById = new Map();
   const glBySig = new Map();
   const indexGl = (g) => {
@@ -970,7 +1502,12 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   localGlossary.forEach(indexGl);
   const glossaryToPutMap = new Map();
   for (const inc of Array.isArray(incomingState.glossary) ? incomingState.glossary : []) {
-    const newBookId = (inc?.bookId && inc.bookId !== '*') ? remapBookId(inc.bookId) : '*';
+    const rawBookId = inc?.bookId;
+    let newBookId = '*';
+    if (rawBookId && rawBookId !== '*') {
+      const serId = parseSeriesGlossaryScope(rawBookId);
+      newBookId = serId ? seriesGlossaryScope(remapSeriesId(serId)) : remapBookId(rawBookId);
+    }
     const candidate = normalizeGlossaryRecord({ ...inc, bookId: newBookId });
     if (!candidate) continue;
     const loc = glBySig.get(glSig(candidate)) || glById.get(candidate.id) || null;
@@ -1017,6 +1554,8 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   const ocrToPut = Array.from(ocrToPutMap.values());
   const glossaryToPut = Array.from(glossaryToPutMap.values());
   const dictToPut = Array.from(dictToPutMap.values());
+  const shelvesToPut = Array.from(shelvesToPutMap.values());
+  const seriesToPut = Array.from(seriesToPutMap.values());
 
   return {
     booksToPut,
@@ -1025,7 +1564,11 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     ocrToPut,
     glossaryToPut,
     dictToPut,
+    shelvesToPut,
+    seriesToPut,
     idMap,
+    shelfIdMap,
+    seriesIdMap,
     stats: {
       books: booksToPut.length,
       booksAdded,
@@ -1035,7 +1578,9 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
       translations: translationsToPut.length,
       ocrCache: ocrToPut.length,
       glossary: glossaryToPut.length,
-      dictCache: dictToPut.length
+      dictCache: dictToPut.length,
+      shelves: shelvesToPut.length,
+      series: seriesToPut.length
     }
   };
 }
@@ -1046,13 +1591,15 @@ export async function smartMergeSyncData(incomingData = {}) {
   const plan = planSmartMerge(localState, incomingData);
 
   const db = await openDB();
-  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache'], 'readwrite');
+  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache', 'shelves', 'series'], 'readwrite');
   const bStore = tx.objectStore('books');
   const bmStore = tx.objectStore('bookmarks');
   const trStore = tx.objectStore('translations');
   const oStore = tx.objectStore('ocrCache');
   const glStore = tx.objectStore('glossary');
   const dcStore = tx.objectStore('dictCache');
+  const shStore = tx.objectStore('shelves');
+  const serStore = tx.objectStore('series');
 
   plan.booksToPut.forEach((b) => bStore.put(b));
   plan.bookmarksToPut.forEach((bm) => bmStore.put(bm));
@@ -1060,6 +1607,8 @@ export async function smartMergeSyncData(incomingData = {}) {
   plan.ocrToPut.forEach((o) => oStore.put(o));
   plan.glossaryToPut.forEach((g) => glStore.put(g));
   plan.dictToPut.forEach((d) => dcStore.put(d));
+  plan.shelvesToPut.forEach((s) => shStore.put(s));
+  plan.seriesToPut.forEach((s) => serStore.put(s));
   await txDone(tx);
 
   return plan.stats;

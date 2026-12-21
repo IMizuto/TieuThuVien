@@ -2106,6 +2106,10 @@ export function createReader({
 
   // Escape closes overlay or exits HUD + desktop reading hotkeys
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && glossary?.isOpen?.()) {
+      closeOverlays();
+      return;
+    }
     if (!document.body.classList.contains('is-reading')) return;
     if (e.key === 'Escape') {
       if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open') || glossary?.isOpen?.()) closeOverlays();
@@ -2123,6 +2127,7 @@ export function createReader({
     setHudOpen,
     toggleBookmark,
     applyAppearance,
+    openGlossary: (opts) => glossary?.open(opts || {}),
     getActive: () => active,
     handleBack: () => {
       if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open') || glossary?.isOpen?.()) {

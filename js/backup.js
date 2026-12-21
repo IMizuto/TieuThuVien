@@ -19,7 +19,8 @@ const SAFE_LS_KEYS = [
   'ttv.readerFlow',
   'ttv.bilingualMode',
   'ttv.ttsPrefs',
-  'ttv.comicPrefs'
+  'ttv.comicPrefs',
+  'ttv.libraryPrefs'
 ];
 
 export async function buildBackupPayload({
