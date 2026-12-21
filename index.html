@@ -23,6 +23,22 @@
 </head>
 <body>
   <div class="app-shell">
+    <div class="file-protocol-banner" id="file-protocol-banner" hidden role="alert">
+      <p class="file-protocol-banner-title">Đang mở trực tiếp tệp bằng giao thức <code>file://</code></p>
+      <p class="file-protocol-banner-text">
+        Trình duyệt chặn JavaScript (ES Module) khi mở thẳng <code>index.html</code> nên các nút sẽ không thao tác được.
+        Hãy chạy tệp <code>Mo-TieuThuVien.bat</code> (hoặc <code>python server.py</code>) rồi mở qua địa chỉ máy chủ cục bộ bên dưới.
+      </p>
+      <div class="file-protocol-banner-actions">
+        <a class="btn-primary btn-primary--sm" href="http://127.0.0.1:8787/">Mở http://127.0.0.1:8787/</a>
+      </div>
+    </div>
+    <script>
+      if (window.location && window.location.protocol === 'file:') {
+        var fpBanner = document.getElementById('file-protocol-banner');
+        if (fpBanner) fpBanner.hidden = false;
+      }
+    </script>
     <header class="topbar">
       <div class="topbar-brand">
         <span class="brand-mark" aria-hidden="true">

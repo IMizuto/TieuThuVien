@@ -332,6 +332,8 @@
 .u027-box {
   position: relative;
   flex: 0 0 36px;
+  width: 36px;
+  min-width: 0;
   height: 36px;
   z-index: 3;
 }
@@ -383,12 +385,13 @@
 }
 
 .u027-in {
-  flex: 1 1 auto;
+  flex: 0 0 0;
+  width: 0;
   min-width: 0;
   height: 100%;
   border: 0;
   outline: none;
-  padding: 0 4px;
+  padding: 0;
   background: none;
   color: var(--ink);
   font-size: 13.5px;
@@ -402,15 +405,20 @@
 }
 
 .u027-box.is-open .u027-in {
+  flex: 1 1 0%;
+  width: auto;
+  padding: 0 4px;
   opacity: 1;
   pointer-events: auto;
 }
 
 .u027-x {
-  flex: 0 0 32px;
+  flex: 0 0 0;
+  width: 0;
   height: 32px;
   border: 0;
   padding: 0;
+  overflow: hidden;
   background: none;
   color: var(--ink-secondary);
   display: grid;
@@ -422,6 +430,8 @@
 }
 
 .u027-box.is-open .u027-x {
+  flex: 0 0 32px;
+  width: 32px;
   opacity: 1;
   pointer-events: auto;
   transform: none;
@@ -1299,7 +1309,7 @@ body.is-bulk-selecting .u450-top {
    7. Notched Bottom Tab Bar (#041) — preserves .tab-capsule hook
    ========================================================= */
 .tab-capsule.u041-nav {
-  --x: 58px;
+  --x: calc(10px + (100% - 20px) / 6);
   position: fixed;
   left: 50%;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
@@ -1594,7 +1604,7 @@ body.is-bulk-selecting .u450-top {
   .u044-q:hover .u044-pm {
     transform: scale(1.06);
   }
-  .tab-btn.u041-tab:hover .u041-ic {
+  .tab-btn.u041-tab:not([aria-selected="true"]):hover .u041-ic {
     color: var(--ink);
   }
 }
@@ -2041,4 +2051,54 @@ body.is-bulk-selecting .u450-top {
   .detail-backdrop {
     transition-duration: 0.001ms !important;
   }
+}
+
+/* =========================================================
+   12. Hotfix 6b — file:// protocol warning banner
+   ========================================================= */
+.file-protocol-banner {
+  margin: var(--space-3) 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line-hairline));
+  border-left: 4px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg-page));
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.file-protocol-banner[hidden] {
+  display: none !important;
+}
+
+.file-protocol-banner-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.file-protocol-banner-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.file-protocol-banner-text code {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.file-protocol-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }

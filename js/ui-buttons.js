@@ -349,11 +349,18 @@ export function initNotchedTabBar(navEl, onSelect) {
       t.tabIndex = k === idx ? 0 : -1;
     });
     target = centerOf(tabs[idx]);
-    if (instant || isReducedMotion() || !target) {
+    if (!target) {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      x = 0;
+      v = 0;
+      navEl.style.setProperty('--x', `calc(10px + (100% - 20px) * ${2 * idx + 1} / ${2 * tabs.length})`);
+      return;
+    }
+    if (instant || isReducedMotion()) {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       x = target;
       v = 0;
-      applyX(x || 58);
+      applyX(x);
       return;
     }
     if (!raf) raf = requestAnimationFrame(step);
