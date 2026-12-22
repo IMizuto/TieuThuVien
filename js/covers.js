@@ -4,6 +4,10 @@
  * Tilt effect adapted from Lucian UX/UI Prompt #050 · MIT License (c) 2026 Seokwoooo.
  */
 
+import { extractDocxCoverBlob } from './docx.js';
+import { sortComicEntries } from './comic.js';
+import { fetchExternalSourceImage } from './android-bridge.js';
+
 const MAX_WIDTH = 320;
 const JPEG_QUALITY = 0.78;
 
@@ -96,6 +100,131 @@ export async function extractFoliateCover(book) {
   } catch (_) {
     return null;
   }
+}
+
+/** Extract a compressed JPEG cover data URL from a `.docx` Blob. */
+export async function extractDocxCover(blob) {
+  if (!blob || !blob.size) return null;
+  try {
+    const coverBlob = await extractDocxCoverBlob(blob);
+    if (!coverBlob) return null;
+    return await blobToCoverDataUrl(coverBlob);
+  } catch (_) {
+    return null;
+  }
+}
+
+function guessComicMime(name = '') {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.jxl')) return 'image/jxl';
+  return 'image/jpeg';
+}
+
+/** Extract page 1 of a `.cbz` archive as a lightweight JPEG cover data URL. */
+export async function extractCbzCover(blob) {
+  if (!blob || !blob.size) return null;
+  let reader = null;
+  try {
+    const zipMod = await import('../vendor/foliate-js/vendor/zip.js');
+    reader = new zipMod.ZipReader(new zipMod.BlobReader(blob), { useWebWorkers: false });
+    const entries = await reader.getEntries();
+    const byName = new Map();
+    for (const e of entries) {
+      if (!e.directory) byName.set(e.filename, e);
+    }
+    const sorted = sortComicEntries(Array.from(byName.keys()));
+    if (!sorted.length) return null;
+    const first = byName.get(sorted[0]);
+    const imgBlob = await first.getData(new zipMod.BlobWriter(guessComicMime(sorted[0])));
+    return await blobToCoverDataUrl(imgBlob);
+  } catch (_) {
+    return null;
+  } finally {
+    if (reader) await reader.close().catch(() => {});
+  }
+}
+
+/** Fetch & compress a Web book cover URL safely via zero-log HTTPS-only local proxy. */
+export async function extractWebCover(coverUrl) {
+  if (!coverUrl || !/^https:\/\//i.test(String(coverUrl).trim())) return null;
+  try {
+    const imgBlob = await fetchExternalSourceImage({ url: String(coverUrl).trim() });
+    if (!imgBlob) return null;
+    return await blobToCoverDataUrl(imgBlob);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function extractFoliateCoverFromBlob(blob, fileName = 'book.epub') {
+  if (!blob || !blob.size) return null;
+  let book = null;
+  try {
+    const { makeBook } = await import('../vendor/foliate-js/view.js');
+    const file = blob instanceof File ? blob : new File([blob], fileName || 'book.epub', { type: blob.type || '' });
+    book = await makeBook(file);
+    return await extractFoliateCover(book);
+  } catch (_) {
+    return null;
+  } finally {
+    try { book?.destroy?.(); } catch (_) {}
+  }
+}
+
+async function extractPdfCoverFromBlob(blob) {
+  if (!blob || !blob.size) return null;
+  let loadingTask = null;
+  let pdfDoc = null;
+  try {
+    if (typeof Promise.withResolvers !== 'function') {
+      Promise.withResolvers = function () {
+        let resolve, reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+      };
+    }
+    if (!globalThis.pdfjsLib) {
+      const modUrl = new URL('../vendor/foliate-js/vendor/pdfjs/pdf.mjs', import.meta.url).toString();
+      const workerUrl = new URL('../vendor/foliate-js/vendor/pdfjs/pdf.worker.mjs', import.meta.url).toString();
+      await import(modUrl);
+      if (globalThis.pdfjsLib) globalThis.pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+    }
+    const lib = globalThis.pdfjsLib;
+    if (!lib) return null;
+    const data = new Uint8Array(await blob.arrayBuffer());
+    loadingTask = lib.getDocument({ data, verbosity: 0 });
+    pdfDoc = await loadingTask.promise;
+    const firstPage = await pdfDoc.getPage(1);
+    return await pdfPageToCoverDataUrl(firstPage);
+  } catch (_) {
+    return null;
+  } finally {
+    try { await pdfDoc?.destroy?.(); } catch (_) {}
+    try { await loadingTask?.destroy?.(); } catch (_) {}
+  }
+}
+
+export const COVER_SCAN_FORMATS = new Set([
+  'epub', 'mobi', 'azw3', 'kf8', 'fb2', 'fbz', 'pdf', 'docx', 'cbz', 'web'
+]);
+
+/** Unified best-effort cover extractor for import time & "Quét lại bìa". Never throws. */
+export async function extractCoverFromBookFile(blob, format = '', meta = null) {
+  const fmt = String(format || '').toLowerCase();
+  if (fmt === 'web') return await extractWebCover(meta?.webCoverUrl || '');
+  if (!blob || !blob.size) return null;
+  if (fmt === 'docx') return await extractDocxCover(blob);
+  if (fmt === 'cbz') return await extractCbzCover(blob);
+  if (fmt === 'pdf') return await extractPdfCoverFromBlob(blob);
+  if (['epub', 'mobi', 'azw3', 'kf8', 'fb2', 'fbz'].includes(fmt)) {
+    return await extractFoliateCoverFromBlob(blob, meta?.fileName || `book.${fmt}`);
+  }
+  return null;
 }
 
 /** Determine Warm Folio fallback cover palette class from format. */

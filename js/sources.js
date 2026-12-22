@@ -253,6 +253,7 @@ export function validateSourceDef(raw) {
       title: cleanSel(selRaw.title),
       author: cleanSel(selRaw.author),
       description: cleanSel(selRaw.description),
+      cover: cleanSel(selRaw.cover),
       content: cleanSel(selRaw.content),
       toc: cleanSel(selRaw.toc),
       tocTitle: cleanSel(selRaw.tocTitle),
@@ -568,6 +569,31 @@ function scoreReadabilityCandidate(el) {
   return score;
 }
 
+/** Extract a safe `https://` cover image URL from parsed HTML document. */
+export function extractCoverUrlFromDoc(doc, baseUrl = '', sourceDef = null) {
+  if (!doc) return '';
+  const candidates = [];
+  if (sourceDef?.selectors?.cover) {
+    const el = safeQueryFirst(doc, sourceDef.selectors.cover);
+    if (el) {
+      candidates.push(
+        el.tagName === 'META' ? el.getAttribute('content') : (el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('href'))
+      );
+    }
+  }
+  candidates.push(
+    doc.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+    doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content'),
+    doc.querySelector('meta[property="twitter:image"]')?.getAttribute('content'),
+    doc.querySelector('link[rel="image_src"]')?.getAttribute('href')
+  );
+  for (const raw of candidates) {
+    const safe = resolveSafeHttpsUrl(raw || '', baseUrl);
+    if (safe) return safe;
+  }
+  return '';
+}
+
 export function extractReadableFromHtml(html, baseUrl = '', sourceDef = null) {
   if (typeof DOMParser !== 'function') {
     const cleanText = stripRubyFromHtml(html);
@@ -622,6 +648,7 @@ export function extractReadableFromHtml(html, baseUrl = '', sourceDef = null) {
   const authorEl = sourceDef?.selectors?.author ? safeQueryFirst(doc, sourceDef.selectors.author) : null;
   const author = String(authorEl?.textContent || doc.querySelector('meta[name="author"]')?.getAttribute('content') || '')
     .replace(/\s+/g, ' ').trim();
+  const coverUrl = extractCoverUrlFromDoc(doc, baseUrl, sourceDef);
 
   // Select content container
   let targetEl = sourceDef?.selectors?.content ? safeQueryFirst(doc, sourceDef.selectors.content) : null;
@@ -657,6 +684,7 @@ export function extractReadableFromHtml(html, baseUrl = '', sourceDef = null) {
   return {
     title,
     author,
+    coverUrl,
     lang,
     html: sanitizedHtml,
     cleanText,
@@ -684,8 +712,7 @@ export function extractTocFromHtml(html, baseUrl = '', sourceDef = null) {
   const descEl = sourceDef?.selectors?.description ? safeQueryFirst(doc, sourceDef.selectors.description) : null;
   const description = String(descEl?.textContent || doc.querySelector('meta[property="og:description"]')?.getAttribute('content') || '')
     .replace(/\s+/g, ' ').trim().slice(0, 600);
-  const ogImg = doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
-  const coverUrl = resolveSafeHttpsUrl(ogImg, baseUrl);
+  const coverUrl = extractCoverUrlFromDoc(doc, baseUrl, sourceDef);
 
   const linkEls = sourceDef?.selectors?.toc ? safeQueryAll(doc, sourceDef.selectors.toc) : [];
   const baseHref = resolveSafeHttpsUrl(baseUrl);

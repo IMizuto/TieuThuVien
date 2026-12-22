@@ -18,7 +18,7 @@ import {
   splitPdfExportParagraphs,
   triggerEpubDownload
 } from './epub-export.js';
-import { extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
+import { blobToCoverDataUrl, extractCbzCover, extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
 import { createGlossaryController } from './glossary.js';
 import { createTtsController } from './tts.js';
@@ -1267,7 +1267,18 @@ export function createReader({
       metaPatch.author = docxData.metadata.author;
       if (metaEl) metaEl.textContent = `DOCX · ${meta.author}`;
     }
-    if (Object.keys(metaPatch).length) {
+    if (!meta.coverDataUrl && docxData.coverBlob) {
+      blobToCoverDataUrl(docxData.coverBlob).then((coverUrl) => {
+        if (coverUrl) {
+          meta.coverDataUrl = coverUrl;
+          updateBook(meta.id, { ...metaPatch, coverDataUrl: coverUrl }).catch(() => {});
+        } else if (Object.keys(metaPatch).length) {
+          updateBook(meta.id, metaPatch).catch(() => {});
+        }
+      }).catch(() => {
+        if (Object.keys(metaPatch).length) updateBook(meta.id, metaPatch).catch(() => {});
+      });
+    } else if (Object.keys(metaPatch).length) {
       updateBook(meta.id, metaPatch).catch(() => {});
     }
 
@@ -2084,6 +2095,14 @@ export function createReader({
         active.toc = ctrl.names.map((name, i) => ({ label: `Trang ${i + 1} · ${name}`, href: i + 1 }));
         active.toggleFlow = () => ctrl.toggleFlow();
         renderTocPanel();
+        if (!meta.coverDataUrl && ext === 'cbz') {
+          extractCbzCover(blob).then((coverUrl) => {
+            if (coverUrl) {
+              meta.coverDataUrl = coverUrl;
+              updateBook(meta.id, { coverDataUrl: coverUrl }).catch(() => {});
+            }
+          }).catch(() => {});
+        }
       } else await openFoliateBook(meta, blob);
       await updateBook(meta.id, { lastOpenedAt: Date.now() }).catch(() => {});
       glossary?.refreshCount?.();

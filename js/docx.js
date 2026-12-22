@@ -157,6 +157,12 @@ function isQuoteParagraph(pEl) {
   return /quote/i.test(sid);
 }
 
+const RASTER_COVER_EXT_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+export function isRasterDocxImage(path = '') {
+  return RASTER_COVER_EXT_RE.test(String(path || ''));
+}
+
 function guessImageMime(path = '') {
   const l = path.toLowerCase();
   if (l.endsWith('.png')) return 'image/png';
@@ -165,6 +171,74 @@ function guessImageMime(path = '') {
   if (l.endsWith('.svg')) return 'image/svg+xml';
   if (l.endsWith('.bmp')) return 'image/bmp';
   return 'image/jpeg';
+}
+
+function collectFirstEmbeddedImagePaths(xmlDoc, relsMap) {
+  const paths = [];
+  if (!xmlDoc?.documentElement || !relsMap?.size) return paths;
+  const walk = (node) => {
+    if (!node || node.nodeType !== 1) return;
+    const tag = localName(node);
+    if (tag === 'blip') {
+      const rId = getAttr(node, 'embed');
+      const rel = rId ? relsMap.get(rId) : null;
+      if (rel && !rel.external && rel.zipPath) paths.push(rel.zipPath);
+    } else if (tag === 'imagedata') {
+      const rId = getAttr(node, 'id');
+      const rel = rId ? relsMap.get(rId) : null;
+      if (rel && !rel.external && rel.zipPath) paths.push(rel.zipPath);
+    }
+    for (let i = 0; i < (node.childNodes?.length || 0); i++) {
+      walk(node.childNodes[i]);
+    }
+  };
+  walk(xmlDoc.documentElement);
+  return paths;
+}
+
+/**
+ * Pure helper: choose the best raster cover entry inside a `.docx` zip archive.
+ * Priority:
+ *  1) `docProps/thumbnail.(jpg|jpeg|png|webp|gif|bmp)`
+ *  2) First valid raster image referenced in `word/document.xml`
+ *  3) Largest raster image inside `word/media/*` (skips `.emf`/`.wmf`/`.svg`)
+ */
+export function pickDocxCoverEntryName({ entryNames = [], entrySizes = new Map(), documentXml = null, relsMap = new Map() } = {}) {
+  const names = Array.from(entryNames || []).filter(Boolean);
+  if (!names.length) return '';
+  const byLower = new Map(names.map((n) => [String(n).toLowerCase(), n]));
+
+  // 1) Package thumbnail
+  for (const [lower, original] of byLower.entries()) {
+    if (lower.startsWith('docprops/thumbnail.') && isRasterDocxImage(lower)) {
+      return original;
+    }
+  }
+
+  // 2) First referenced raster image in document body order
+  const embedded = collectFirstEmbeddedImagePaths(documentXml, relsMap);
+  for (const zipPath of embedded) {
+    const hit = byLower.get(String(zipPath).toLowerCase());
+    if (hit && isRasterDocxImage(hit)) return hit;
+  }
+
+  // 3) Largest raster image in word/media/*
+  const sizeOf = (name) => {
+    if (entrySizes instanceof Map) return Number(entrySizes.get(name)) || 0;
+    return Number(entrySizes?.[name]) || 0;
+  };
+  let bestName = '';
+  let bestSize = -1;
+  for (const name of names) {
+    const lower = name.toLowerCase();
+    if (!lower.startsWith('word/media/') || !isRasterDocxImage(lower)) continue;
+    const sz = sizeOf(name);
+    if (sz > bestSize) {
+      bestSize = sz;
+      bestName = name;
+    }
+  }
+  return bestName;
 }
 
 function parseDocxMeta(coreXmlDoc) {
@@ -414,6 +488,7 @@ export async function openDocxBlob(blob, fallbackTitle = 'Tài liệu DOCX') {
   try {
     const entries = await reader.getEntries();
     const byName = new Map(entries.filter((e) => !e.directory).map((e) => [e.filename, e]));
+    const entrySizes = new Map(entries.filter((e) => !e.directory).map((e) => [e.filename, Number(e.uncompressedSize) || 0]));
     const docEntry = byName.get('word/document.xml');
     if (!docEntry) {
       throw new Error('Tệp DOCX thiếu word/document.xml (có thể là định dạng .doc cũ hoặc tệp hỏng).');
@@ -433,16 +508,31 @@ export async function openDocxBlob(blob, fallbackTitle = 'Tài liệu DOCX') {
       readText('docProps/core.xml')
     ]);
 
+    const documentXml = parseXml(docStr);
+    const relsXml = parseXml(relsStr);
+    const relsMap = parseRelsXml(relsXml);
+    const coverName = pickDocxCoverEntryName({
+      entryNames: Array.from(byName.keys()),
+      entrySizes,
+      documentXml,
+      relsMap
+    });
+    let coverBlob = null;
+
     // Extract embedded images only if present in word/media/
     for (const [name, entry] of byName.entries()) {
       if (!name.startsWith('word/media/')) continue;
       const imgBlob = await entry.getData(new zipMod.BlobWriter(guessImageMime(name)));
+      if (name === coverName) coverBlob = imgBlob;
       mediaUrls.set(name, URL.createObjectURL(imgBlob));
+    }
+    if (!coverBlob && coverName && byName.has(coverName)) {
+      coverBlob = await byName.get(coverName).getData(new zipMod.BlobWriter(guessImageMime(coverName)));
     }
 
     const parsed = buildDocxChapters({
-      documentXml: parseXml(docStr),
-      relsXml: parseXml(relsStr),
+      documentXml,
+      relsXml,
       stylesXml: parseXml(stylesStr),
       footnotesXml: parseXml(fnStr),
       coreXml: parseXml(coreStr),
@@ -452,11 +542,48 @@ export async function openDocxBlob(blob, fallbackTitle = 'Tài liệu DOCX') {
 
     return {
       ...parsed,
+      coverBlob,
       destroy: () => {
         for (const url of mediaUrls.values()) URL.revokeObjectURL(url);
         mediaUrls.clear();
       }
     };
+  } finally {
+    await reader.close().catch(() => {});
+  }
+}
+
+/** Lightweight cover-only extractor for `.docx` (avoids creating Blob URLs for every embedded image). */
+export async function extractDocxCoverBlob(blob) {
+  if (!blob || !blob.size) return null;
+  const zipMod = await import('../vendor/foliate-js/vendor/zip.js');
+  const reader = new zipMod.ZipReader(new zipMod.BlobReader(blob), { useWebWorkers: false });
+  try {
+    const entries = await reader.getEntries();
+    const byName = new Map(entries.filter((e) => !e.directory).map((e) => [e.filename, e]));
+    const entrySizes = new Map(entries.filter((e) => !e.directory).map((e) => [e.filename, Number(e.uncompressedSize) || 0]));
+    const readText = async (name) => {
+      const e = byName.get(name);
+      if (!e) return '';
+      return e.getData(new zipMod.TextWriter());
+    };
+    const parser = new DOMParser();
+    const parseXml = (txt) => (txt ? parser.parseFromString(txt, 'application/xml') : null);
+    const [docStr, relsStr] = await Promise.all([
+      readText('word/document.xml'),
+      readText('word/_rels/document.xml.rels')
+    ]);
+    const relsMap = parseRelsXml(parseXml(relsStr));
+    const coverName = pickDocxCoverEntryName({
+      entryNames: Array.from(byName.keys()),
+      entrySizes,
+      documentXml: parseXml(docStr),
+      relsMap
+    });
+    if (!coverName || !byName.has(coverName)) return null;
+    return await byName.get(coverName).getData(new zipMod.BlobWriter(guessImageMime(coverName)));
+  } catch (_) {
+    return null;
   } finally {
     await reader.close().catch(() => {});
   }

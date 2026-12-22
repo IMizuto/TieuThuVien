@@ -1170,6 +1170,7 @@
         <button type="button" class="detail-cover-box" id="detail-cover-box" aria-label="Đổi ảnh bìa"></button>
         <div class="detail-cover-btns">
           <button type="button" class="btn-mini" id="btn-detail-cover-pick">Đổi bìa</button>
+          <button type="button" class="btn-mini" id="btn-detail-cover-rescan" hidden>Quét lại bìa</button>
           <button type="button" class="btn-mini" id="btn-detail-cover-clear" hidden>Gỡ bìa</button>
         </div>
         <input type="file" id="detail-cover-input" accept="image/*" hidden />
@@ -1231,16 +1232,19 @@
   <div class="u336-backdrop" id="reader-backdrop"></div>
   <aside class="ux u336-sheet glossary-sheet" id="reader-glossary-sheet" role="dialog" aria-label="Quản lý Glossary tên riêng và thuật ngữ">
     <div class="u336-handle" aria-hidden="true"></div>
-    <div class="u336-head">
+    <div class="u336-head gl-head">
       <strong>Glossary tên riêng</strong>
-      <button type="button" class="btn-mini" id="btn-gl-close">Xong</button>
+      <div class="gl-head-actions">
+        <button type="button" class="btn-mini btn-mini--active" id="btn-gl-toggle-form" aria-expanded="false" aria-controls="gl-form">+ Thêm</button>
+        <button type="button" class="btn-mini" id="btn-gl-close">Xong</button>
+      </div>
     </div>
-    <div class="u336-pills" role="tablist" aria-label="Phạm vi Glossary">
-      <button type="button" class="u336-pill is-on" data-gl-scope="book" role="tab">Sách này (<span id="gl-count-book">0</span>)</button>
-      <button type="button" class="u336-pill" data-gl-scope="series" role="tab">Bộ truyện (<span id="gl-count-series">0</span>)</button>
-      <button type="button" class="u336-pill" data-gl-scope="global" role="tab">Toàn thư viện (<span id="gl-count-global">0</span>)</button>
+    <div class="u336-pills gl-tabs" role="tablist" aria-label="Phạm vi Glossary">
+      <button type="button" class="u336-pill is-on" data-gl-scope="book" role="tab">Sách <span class="gl-tab-count" id="gl-count-book">0</span></button>
+      <button type="button" class="u336-pill" data-gl-scope="series" role="tab">Bộ <span class="gl-tab-count" id="gl-count-series">0</span></button>
+      <button type="button" class="u336-pill" data-gl-scope="global" role="tab">Chung <span class="gl-tab-count" id="gl-count-global">0</span></button>
     </div>
-    <form class="gl-form" id="gl-form" autocomplete="off">
+    <form class="gl-form" id="gl-form" autocomplete="off" hidden>
       <div class="gl-form-row">
         <input type="text" class="field-input field-input--compact" id="gl-src" placeholder="Từ gốc (vd: 林凡)" aria-label="Từ gốc" required />
         <span class="lang-arrow" aria-hidden="true">→</span>
@@ -1264,11 +1268,11 @@
         <label class="gl-check"><input type="checkbox" id="gl-pinned" /> Ghim (luôn gửi)</label>
       </div>
       <div class="gl-form-actions">
-        <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách này</button>
-        <button type="button" class="btn-mini" id="btn-gl-cancel-edit" hidden>Hủy sửa</button>
+        <button type="submit" class="btn-mini btn-mini--active" id="btn-gl-save">Thêm vào Sách</button>
+        <button type="button" class="btn-mini" id="btn-gl-cancel-edit">Hủy</button>
       </div>
     </form>
-    <input type="search" class="field-input field-input--compact" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
+    <input type="search" class="field-input field-input--compact gl-search" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
     <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
     <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
     <div class="gl-io-row">
@@ -1277,7 +1281,7 @@
       <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
       <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
     </div>
-    <p class="tr-privacy-note">Khi dịch AI (BYOK/Ollama), chỉ các mục xuất hiện trong đoạn đang dịch được gửi kèm để giữ nhất quán tên riêng và tiết kiệm token.</p>
+    <p class="tr-privacy-note gl-privacy-note">Chỉ gửi các mục xuất hiện trong đoạn đang dịch để giữ nhất quán tên riêng và tiết kiệm token.</p>
   </aside>
 
   <!-- Source JSON Editor Modal (Phase 7 · Step 7.3) -->

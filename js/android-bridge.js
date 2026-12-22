@@ -299,6 +299,39 @@ export async function fetchExternalSource({ url, charset = 'auto', accept, accep
   };
 }
 
+/**
+ * Fetch an external HTTPS cover image as a Blob through the zero-log SSRF-safe local proxy.
+ * Gracefully returns null on non-HTTPS URLs, Android (until native image endpoint exists), or offline.
+ */
+export async function fetchExternalSourceImage({ url, maxBytes = 2 * 1024 * 1024 } = {}) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl || !/^https:\/\//i.test(cleanUrl)) return null;
+  if (isAndroidApp()) return null;
+
+  const hasProxy = await isSourceProxyAvailable();
+  if (!hasProxy) return null;
+
+  try {
+    const res = await fetch('./api/source/image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: cleanUrl,
+        maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+      })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data?.ok || !data?.base64 || !data?.contentType) return null;
+    const bin = atob(data.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: String(data.contentType) });
+  } catch (_) {
+    return null;
+  }
+}
+
 export function getAndroidTtsVoices() {
   if (!isAndroidApp()) return [];
   try {

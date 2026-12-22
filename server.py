@@ -60,8 +60,10 @@ WEBDAV_ALLOWED_METHODS = {"PROPFIND", "MKCOL", "GET", "PUT", "HEAD", "OPTIONS"}
 WEBDAV_TIMEOUT_SEC = 20
 WEBDAV_ALLOW_LOOPBACK = os.environ.get("TTV_WEBDAV_ALLOW_LOOPBACK", "0") == "1"
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024
 SOURCE_TIMEOUT_SEC = 20
 SOURCE_MAX_REDIRECTS = 5
+ALLOWED_SOURCE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
 SOURCE_META_CHARSET_RE = re.compile(
     rb"""<meta[^>]*charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""",
@@ -714,6 +716,81 @@ def _fetch_external_source(
         }
 
 
+def _sniff_raster_image_mime(data: bytes) -> str:
+    """Verify actual image magic bytes (blocks SVG/HTML disguised as raster images)."""
+    if len(data) < 12:
+        return ""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _fetch_external_source_image(url_str: str, max_bytes: int = MAX_SOURCE_IMAGE_BYTES) -> dict:
+    """Stateless zero-log HTTPS image fetcher with SSRF/DNS-rebinding guard and magic-byte validation."""
+    capped = max(1024, min(int(max_bytes or MAX_SOURCE_IMAGE_BYTES), MAX_SOURCE_IMAGE_BYTES))
+    current_url = str(url_str or "").strip()
+    ctx = ssl.create_default_context()
+    redirects = 0
+
+    while True:
+        _, host, port, path = _validate_source_url(current_url)
+        pinned_ip = _resolve_public_source_ip(host, port)
+        conn = _PinnedHTTPSConnection(host, port, pinned_ip, SOURCE_TIMEOUT_SEC, ctx)
+        try:
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": "TieuThuVien/3.0 (Local-First Reader)",
+                    "Accept": "image/jpeg,image/png,image/webp,image/gif;q=0.9,*/*;q=0.1",
+                    "Accept-Encoding": "gzip, deflate, identity",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            status = resp.status
+            location = resp.getheader("Location") or ""
+            content_type = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+            content_encoding = resp.getheader("Content-Encoding") or ""
+
+            if status in (301, 302, 303, 307, 308) and location.strip():
+                if redirects >= SOURCE_MAX_REDIRECTS:
+                    raise RuntimeError("Ảnh bìa chuyển hướng quá nhiều lần")
+                next_url = urljoin(current_url, location.strip())
+                _validate_source_url(next_url)
+                current_url = next_url
+                redirects += 1
+                continue
+
+            if status != 200:
+                return {"ok": False, "status": status, "error": f"Không tải được ảnh bìa (HTTP {status})"}
+            raw_bytes = resp.read(capped + 1)
+            if len(raw_bytes) > capped:
+                raise OverflowError("Ảnh bìa vượt quá giới hạn 2 MB")
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        decompressed = _decompress_source_body(raw_bytes, content_encoding, capped)
+        sniffed = _sniff_raster_image_mime(decompressed)
+        if not sniffed or (content_type and content_type.startswith("image/") and content_type not in ALLOWED_SOURCE_IMAGE_MIMES and sniffed not in ALLOWED_SOURCE_IMAGE_MIMES):
+            raise ValueError("Phản hồi không phải ảnh bìa raster hợp lệ (chỉ hỗ trợ JPG/PNG/WebP/GIF)")
+        return {
+            "ok": True,
+            "contentType": sniffed,
+            "bytes": len(decompressed),
+            "base64": base64.b64encode(decompressed).decode("ascii"),
+        }
+
+
 def has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -1148,6 +1225,41 @@ class TTVHandler(SimpleHTTPRequestHandler):
             # Intentionally never echo target URL or sensitive details
             self._send_json(502, {"ok": False, "error": "Không thể tải nội dung từ nguồn truyện"})
 
+    def _handle_source_image_post(self) -> None:
+        """Stateless zero-log HTTPS image GET proxy on 127.0.0.1 for web book covers."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 8192:
+            self._send_json(400, {"ok": False, "error": "Kích thước yêu cầu không hợp lệ"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON yêu cầu không hợp lệ"})
+            return
+        if not isinstance(req, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+        try:
+            result = _fetch_external_source_image(
+                url_str=str(req.get("url") or ""),
+                max_bytes=req.get("maxBytes") if isinstance(req.get("maxBytes"), int) else MAX_SOURCE_IMAGE_BYTES,
+            )
+            code = 200 if result.get("ok") else 502
+            self._send_json(code, result)
+        except PermissionError as exc:
+            self._send_json(403, {"ok": False, "error": str(exc)})
+        except OverflowError as exc:
+            self._send_json(413, {"ok": False, "error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        except ssl.SSLError:
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi tải ảnh bìa"})
+        except (OSError, TimeoutError, http.client.HTTPException, RuntimeError):
+            self._send_json(502, {"ok": False, "error": "Không thể tải ảnh bìa từ nguồn truyện"})
+
     def do_POST(self) -> None:
         clean_path = self.path.split("?", 1)[0]
         if clean_path == "/api/webdav/proxy":
@@ -1155,6 +1267,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
         if clean_path == "/api/source/fetch":
             self._handle_source_fetch_post()
+            return
+        if clean_path == "/api/source/image":
+            self._handle_source_image_post()
             return
         if clean_path == "/api/ocr":
             self._handle_ocr_post()

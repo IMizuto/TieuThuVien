@@ -28,7 +28,11 @@ import {
   ensureBookFingerprints
 } from './db.js';
 import { bindHoldToDelete } from './ui-buttons.js';
-import { imageFileToCoverDataUrl } from './covers.js';
+import {
+  COVER_SCAN_FORMATS,
+  extractCoverFromBookFile,
+  imageFileToCoverDataUrl
+} from './covers.js';
 
 export const LIBRARY_PREFS_KEY = 'ttv.libraryPrefs';
 export const SYSTEM_SHELVES = [
@@ -818,6 +822,10 @@ export function createLibrary({
         }
       };
 
+      // Cover wrapper (prevents nested <button> inside <button>)
+      const coverWrap = document.createElement('div');
+      coverWrap.className = 'lib-cover-wrap';
+
       // Cover button (2:3)
       const coverBtn = document.createElement('button');
       coverBtn.type = 'button';
@@ -837,13 +845,13 @@ export function createLibrary({
       } else {
         const fb = document.createElement('span');
         fb.className = `lib-cover-fb ${coverToneMod(entry.format)}`;
-        const fmtSpan = document.createElement('span');
-        fmtSpan.className = 'lib-cover-fb-fmt';
-        fmtSpan.textContent = isSeries ? `${entry.books.length} TẬP` : fmtLabel;
         const titleSpan = document.createElement('span');
         titleSpan.className = 'lib-cover-fb-title';
         titleSpan.textContent = entry.title;
-        fb.append(fmtSpan, titleSpan);
+        const ruleSpan = document.createElement('span');
+        ruleSpan.className = 'lib-cover-fb-rule';
+        ruleSpan.setAttribute('aria-hidden', 'true');
+        fb.append(ruleSpan, titleSpan);
         coverBtn.append(fb);
       }
 
@@ -852,19 +860,6 @@ export function createLibrary({
       topBadge.className = `lib-badge-top${isSeries ? ' is-series' : ''}`;
       topBadge.textContent = isSeries ? `${entry.books.length} tập` : fmtLabel;
       coverBtn.append(topBadge);
-
-      // Top-right favorite quick toggle (Grid view)
-      const favBtn = document.createElement('button');
-      favBtn.type = 'button';
-      favBtn.className = 'lib-fav-btn';
-      favBtn.setAttribute('aria-pressed', String(Boolean(entry.favorite)));
-      favBtn.setAttribute('aria-label', entry.favorite ? `Bỏ yêu thích ${entry.title}` : `Yêu thích ${entry.title}`);
-      favBtn.append(makeSvg('0 0 24 24', 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21.2l7.8-7.8 1-1a5.5 5.5 0 0 0 0-7.8z'));
-      favBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleEntryFavorite(entry).catch(() => {});
-      });
-      coverBtn.append(favBtn);
 
       // Bottom cover progress bar (Grid view)
       const foot = document.createElement('span');
@@ -879,6 +874,20 @@ export function createLibrary({
       bar.append(fill);
       foot.append(pctPill, bar);
       coverBtn.append(foot);
+
+      // Top-right favorite quick toggle (sibling button — valid HTML)
+      const favBtn = document.createElement('button');
+      favBtn.type = 'button';
+      favBtn.className = 'lib-fav-btn';
+      favBtn.setAttribute('aria-pressed', String(Boolean(entry.favorite)));
+      favBtn.setAttribute('aria-label', entry.favorite ? `Bỏ yêu thích ${entry.title}` : `Yêu thích ${entry.title}`);
+      favBtn.append(makeSvg('0 0 24 24', 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21.2l7.8-7.8 1-1a5.5 5.5 0 0 0 0-7.8z'));
+      favBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleEntryFavorite(entry).catch(() => {});
+      });
+
+      coverWrap.append(coverBtn, favBtn);
 
       // Info block
       const infoBtn = document.createElement('button');
@@ -960,7 +969,7 @@ export function createLibrary({
         listActions.append(delBtn);
       }
 
-      // Grid-mode quick detail button ('⋯') for standalone books
+      // Grid-mode quick detail button ('⋯') — sibling button inside .lib-cover-wrap
       const gridMoreBtn = document.createElement('button');
       gridMoreBtn.type = 'button';
       gridMoreBtn.className = 'lib-more-btn';
@@ -971,7 +980,7 @@ export function createLibrary({
         if (isSeries) detailController?.openSeries(entry.seriesId);
         else detailController?.openBook(entry.bookId);
       });
-      coverBtn.append(gridMoreBtn);
+      coverWrap.append(gridMoreBtn);
 
       // Multi-select check circle
       const checkBadge = document.createElement('span');
@@ -980,7 +989,7 @@ export function createLibrary({
       checkBadge.append(makeSvg('0 0 16 16', 'M3.2 8.2l3 3 6.6-6.6'));
 
       bindLongPress(li, entry, openEntry);
-      li.append(coverBtn, infoBtn, listActions, checkBadge);
+      li.append(coverWrap, infoBtn, listActions, checkBadge);
       listEl.append(li);
     }
 
@@ -1133,6 +1142,15 @@ export function createLibrary({
     };
     await saveBook(meta, file);
     await refresh();
+    if (COVER_SCAN_FORMATS.has(fmt)) {
+      extractCoverFromBookFile(file, fmt, meta).then((coverUrl) => {
+        if (!coverUrl) return;
+        meta.coverDataUrl = coverUrl;
+        updateBook(meta.id, { coverDataUrl: coverUrl })
+          .then(() => refresh())
+          .catch(() => {});
+      }).catch(() => {});
+    }
     return meta;
   }
 
@@ -1495,6 +1513,7 @@ export function createLibrary({
     const closeBtn = document.getElementById('btn-detail-close');
     const coverBox = document.getElementById('detail-cover-box');
     const coverPickBtn = document.getElementById('btn-detail-cover-pick');
+    const coverRescanBtn = document.getElementById('btn-detail-cover-rescan');
     const coverClearBtn = document.getElementById('btn-detail-cover-clear');
     const coverInput = document.getElementById('detail-cover-input');
     const titleEl = document.getElementById('detail-title');
@@ -1620,6 +1639,14 @@ export function createLibrary({
         descEl.textContent = data.description;
       }
       if (coverClearBtn) coverClearBtn.hidden = !data.hasOwnCover;
+      if (coverRescanBtn) {
+        const fmtLower = String(data.format || '').toLowerCase();
+        const canRescan = !isSeries && (
+          (fmtLower === 'web' && Boolean(data.book?.webCoverUrl)) ||
+          (fmtLower !== 'web' && COVER_SCAN_FORMATS.has(fmtLower))
+        );
+        coverRescanBtn.hidden = !canRescan;
+      }
       if (coverBox) {
         coverBox.replaceChildren();
         if (data.coverDataUrl) {
@@ -1632,7 +1659,7 @@ export function createLibrary({
           coverBox.append(img);
         } else {
           const fb = document.createElement('span');
-          fb.className = `lib-cover-fb ${coverToneMod(data.format)}`;
+          fb.className = `lib-cover-fb lib-cover-fb--detail ${coverToneMod(data.format)}`;
           const f = document.createElement('span');
           f.className = 'lib-cover-fb-fmt';
           f.textContent = isSeries ? `${data.books.length} TẬP` : (data.format || 'TXT').toUpperCase();
@@ -1781,6 +1808,35 @@ export function createLibrary({
         onToast?.('Đã cập nhật ảnh bìa');
       } catch (err) {
         onToast?.(err?.message || 'Không đổi được ảnh bìa');
+      }
+    });
+    coverRescanBtn?.addEventListener('click', async () => {
+      const data = getEntryData();
+      if (!data || data.kind !== 'book' || !data.book) return;
+      const b = data.book;
+      const fmtLower = String(b.format || '').toLowerCase();
+      coverRescanBtn.disabled = true;
+      const prevLabel = coverRescanBtn.textContent;
+      coverRescanBtn.textContent = 'Đang quét…';
+      try {
+        const blob = fmtLower === 'web' ? null : await getBookFile(b.id).catch(() => null);
+        if (fmtLower !== 'web' && !blob) {
+          onToast?.('Sách chưa có tệp lưu tại máy để quét lại bìa');
+          return;
+        }
+        const coverUrl = await extractCoverFromBookFile(blob, fmtLower, b);
+        if (!coverUrl) {
+          onToast?.('Không tìm thấy ảnh bìa phù hợp trong sách này');
+          return;
+        }
+        await updateBook(b.id, { coverDataUrl: coverUrl });
+        await refresh();
+        onToast?.('Đã cập nhật ảnh bìa từ nội dung sách');
+      } catch (err) {
+        onToast?.(err?.message || 'Không quét lại được ảnh bìa');
+      } finally {
+        coverRescanBtn.disabled = false;
+        coverRescanBtn.textContent = prevLabel || 'Quét lại bìa';
       }
     });
     coverClearBtn?.addEventListener('click', async () => {

@@ -626,11 +626,17 @@
   transform: scale(0.98);
 }
 
+.lib-cover-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+}
+
 .lib-cover-btn {
   position: relative;
   display: block;
   width: 100%;
-  aspect-ratio: 2 / 3;
+  height: 100%;
   padding: 0;
   border-radius: var(--radius-cover);
   border: 1px solid var(--line-hairline);
@@ -638,6 +644,7 @@
   box-shadow: var(--shadow-card);
   overflow: hidden;
   text-align: left;
+  cursor: pointer;
 }
 
 .lib-card.is-selected .lib-cover-btn {
@@ -656,48 +663,77 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 7px;
   width: 100%;
   height: 100%;
-  padding: 10px 8px 24px 11px;
+  padding: 36px 12px 42px 17px;
   color: var(--bg-page);
-  background: linear-gradient(160deg, var(--backdrop-moss), color-mix(in srgb, var(--backdrop-moss) 65%, var(--ink)));
+  background: linear-gradient(155deg, var(--backdrop-moss), color-mix(in srgb, var(--backdrop-moss) 62%, var(--ink)));
 }
 
+/* Subtle book-spine groove on the left */
 .lib-cover-fb::before {
   content: "";
   position: absolute;
-  left: 5px;
+  left: 0;
   top: 0;
   bottom: 0;
-  width: 1px;
-  background: color-mix(in srgb, var(--bg-page) 22%, transparent);
+  width: 8px;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--bg-page) 22%, transparent);
+  pointer-events: none;
+}
+
+/* Editorial inner hairline frame */
+.lib-cover-fb::after {
+  content: "";
+  position: absolute;
+  inset: 6px 6px 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--bg-page) 15%, transparent);
+  border-radius: 4px;
+  pointer-events: none;
 }
 
 .lib-cover-fb.is-ochre {
-  background: linear-gradient(160deg, var(--backdrop-ochre), color-mix(in srgb, var(--backdrop-ochre) 62%, var(--ink)));
+  background: linear-gradient(155deg, var(--backdrop-ochre), color-mix(in srgb, var(--backdrop-ochre) 60%, var(--ink)));
 }
 
 .lib-cover-fb.is-navy {
-  background: linear-gradient(160deg, var(--backdrop-navy), color-mix(in srgb, var(--backdrop-navy) 62%, var(--ink)));
+  background: linear-gradient(155deg, var(--backdrop-navy), color-mix(in srgb, var(--backdrop-navy) 60%, var(--ink)));
+}
+
+.lib-cover-fb--detail {
+  justify-content: space-between;
+  padding: 12px 10px 14px 16px;
 }
 
 .lib-cover-fb-fmt {
   font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   opacity: 0.85;
+}
+
+.lib-cover-fb-rule {
+  width: 18px;
+  height: 2px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--bg-page) 55%, transparent);
 }
 
 .lib-cover-fb-title {
   font-family: var(--font-serif);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .lib-badge-top {
@@ -897,6 +933,10 @@
   background: var(--accent-soft);
 }
 
+.lib-grid.is-list .lib-cover-wrap {
+  width: 46px;
+}
+
 .lib-grid.is-list .lib-cover-btn {
   width: 46px;
   border-radius: var(--radius-thumb);
@@ -907,9 +947,11 @@
   padding: 6px 4px;
 }
 
+.lib-grid.is-list .lib-cover-fb::after,
+.lib-grid.is-list .lib-cover-fb-rule,
 .lib-grid.is-list .lib-cover-fb-title,
 .lib-grid.is-list .lib-cover-foot,
-.lib-grid.is-list .lib-cover-btn .lib-fav-btn {
+.lib-grid.is-list .lib-cover-wrap .lib-fav-btn {
   display: none;
 }
 
@@ -1592,10 +1634,10 @@ body.is-bulk-selecting .u450-top {
    9. Hover (fine pointer only) & Reduced Motion
    ========================================================= */
 @media (hover: hover) and (pointer: fine) {
-  .lib-card:hover .lib-cover-btn {
+  .lib-card:hover .lib-cover-wrap {
     transform: translateY(-2px);
   }
-  .lib-cover-btn {
+  .lib-cover-wrap {
     transition: transform 180ms var(--ease-standard);
   }
   .u048-tab:hover {
@@ -1623,6 +1665,7 @@ body.is-bulk-selecting .u450-top {
   .u178-dock,
   .tab-capsule.u041-nav,
   .lib-card,
+  .lib-cover-wrap,
   .lib-cover-btn {
     transition-duration: 0.001ms !important;
   }
@@ -1699,7 +1742,7 @@ body.is-bulk-selecting .u450-top {
 }
 
 .lib-grid.is-selecting .lib-more-btn,
-.lib-grid.is-list .lib-cover-btn .lib-more-btn {
+.lib-grid.is-list .lib-cover-wrap .lib-more-btn {
   display: none;
 }
 

@@ -16,7 +16,8 @@ import {
   listWebChapters,
   uid
 } from './db.js';
-import { fetchExternalSource } from './android-bridge.js';
+import { fetchExternalSource, saveTextFile } from './android-bridge.js';
+import { extractWebCover } from './covers.js';
 import {
   getAllSources,
   saveCustomSource,
@@ -28,7 +29,6 @@ import {
   importSourcesFromJson,
   resolveSafeHttpsUrl
 } from './sources.js';
-import { saveTextFile } from './android-bridge.js';
 
 export const POLITE_PREFETCH_DELAY_MS = 1200;
 
@@ -189,9 +189,10 @@ export async function prefetchWebChapters({
 /**
  * Find an existing `format: 'web'` book matching the given URL or origin TOC URL, or create a new one.
  */
-async function ensureWebBookRecord({ title, author, lang, charset, sourceId, originUrl, currentUrl, toc = [], description = '' }) {
+async function ensureWebBookRecord({ title, author, lang, charset, sourceId, originUrl, currentUrl, toc = [], description = '', coverUrl = '' }) {
   const existing = await listBooks().catch(() => []);
   const normOrigin = resolveSafeHttpsUrl(originUrl || currentUrl);
+  const safeCover = resolveSafeHttpsUrl(coverUrl || '');
   const hit = existing.find((b) =>
     String(b.format || '').toLowerCase() === 'web' &&
     (b.webOriginUrl === normOrigin || (normOrigin && b.webCurrentUrl === normOrigin))
@@ -203,6 +204,7 @@ async function ensureWebBookRecord({ title, author, lang, charset, sourceId, ori
       ...(sourceId ? { webSourceId: sourceId } : {}),
       ...(charset && charset !== 'auto' ? { webCharset: charset } : {}),
       ...(lang ? { webLang: lang } : {}),
+      ...(safeCover && !hit.webCoverUrl ? { webCoverUrl: safeCover } : {}),
       lastOpenedAt: Date.now()
     };
     return (await updateBook(hit.id, patch)) || { ...hit, ...patch };
@@ -229,10 +231,23 @@ async function ensureWebBookRecord({ title, author, lang, charset, sourceId, ori
     webSourceId: sourceId || '',
     webCharset: charset || 'auto',
     webLang: lang || '',
+    webCoverUrl: safeCover || '',
     webToc: Array.isArray(toc) ? toc.slice(0, 800) : []
   };
   await saveBook(meta, null);
   return meta;
+}
+
+function hydrateWebBookCoverAsync(meta, coverUrl, onLibraryChanged) {
+  const safe = resolveSafeHttpsUrl(coverUrl || meta?.webCoverUrl || '');
+  if (!meta?.id || meta.coverDataUrl || !safe) return;
+  extractWebCover(safe).then((dataUrl) => {
+    if (!dataUrl) return;
+    meta.coverDataUrl = dataUrl;
+    updateBook(meta.id, { coverDataUrl: dataUrl, webCoverUrl: safe })
+      .then(() => onLibraryChanged?.())
+      .catch(() => {});
+  }).catch(() => {});
 }
 
 function makeSourceTemplateJson() {
@@ -475,6 +490,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       const meta = await ensureWebBookRecord({
         title: extracted.title,
         author: extracted.author,
+        coverUrl: extracted.coverUrl || '',
         lang: extracted.lang,
         charset,
         sourceId: sourceDef?.id || '',
@@ -482,6 +498,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
         currentUrl: resp.finalUrl || safeUrl,
         toc: [{ index: 0, title: extracted.title || 'Chương 1', url: resp.finalUrl || safeUrl }]
       });
+      hydrateWebBookCoverAsync(meta, extracted.coverUrl, onLibraryChanged);
 
       const chId = makeWebChapterId(resp.finalUrl || safeUrl);
       await putWebChapter({
@@ -588,6 +605,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       title: tocData.title,
       author: tocData.author,
       description: tocData.description,
+      coverUrl: tocData.coverUrl || '',
       lang: sourceDef?.lang && sourceDef.lang !== 'auto' ? sourceDef.lang : '',
       charset,
       sourceId: sourceDef?.id || '',
@@ -595,6 +613,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       currentUrl: tocData.chapters[0]?.url || originUrl,
       toc: tocData.chapters
     });
+    hydrateWebBookCoverAsync(meta, tocData.coverUrl, onLibraryChanged);
     onLibraryChanged?.();
     return meta;
   }

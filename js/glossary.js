@@ -670,6 +670,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   }
 
   const closeBtn = document.getElementById('btn-gl-close');
+  const toggleFormBtn = document.getElementById('btn-gl-toggle-form');
   const tabBtns = Array.from(sheetEl.querySelectorAll('[data-gl-scope]'));
   const searchInput = document.getElementById('gl-search');
   const formEl = document.getElementById('gl-form');
@@ -770,7 +771,9 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       } else if (activeScope === 'series' && !sid) {
         emptyEl.textContent = 'Cuốn sách này chưa thuộc Bộ truyện nào.';
       } else {
-        emptyEl.textContent = q ? 'Không tìm thấy mục nào khớp.' : 'Chưa có thuật ngữ nào. Thêm ở ô phía trên hoặc chọn nhanh từ popup #220.';
+        emptyEl.textContent = q
+          ? 'Không tìm thấy mục nào khớp.'
+          : 'Chưa có thuật ngữ nào. Bấm "+ Thêm" ở góc trên hoặc chọn nhanh từ popup dịch.';
       }
     }
 
@@ -875,7 +878,21 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     }
   }
 
-  function resetForm() {
+  function setFormOpen(nextOpen, { focus = false } = {}) {
+    const isOpenNow = Boolean(nextOpen);
+    if (formEl) formEl.hidden = !isOpenNow;
+    sheetEl.classList.toggle('is-form-open', isOpenNow);
+    if (toggleFormBtn) {
+      toggleFormBtn.setAttribute('aria-expanded', isOpenNow ? 'true' : 'false');
+      toggleFormBtn.textContent = isOpenNow ? 'Thu gọn' : '+ Thêm';
+    }
+    if (isOpenNow && focus) {
+      if ((srcInput?.value || '').trim() && !(dstInput?.value || '').trim()) dstInput?.focus();
+      else srcInput?.focus();
+    }
+  }
+
+  function resetForm({ collapse = false } = {}) {
     editingId = null;
     if (srcInput) srcInput.value = '';
     if (dstInput) dstInput.value = '';
@@ -885,7 +902,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     if (caseInput) caseInput.checked = false;
     if (pinnedInput) pinnedInput.checked = false;
     if (submitBtn) submitBtn.textContent = 'Thêm thuật ngữ';
-    if (cancelEditBtn) cancelEditBtn.hidden = true;
+    if (cancelEditBtn) cancelEditBtn.textContent = 'Hủy';
+    if (collapse) setFormOpen(false);
   }
 
   function startEdit(item) {
@@ -902,8 +920,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     if (caseInput) caseInput.checked = Boolean(item.caseSensitive);
     if (pinnedInput) pinnedInput.checked = Boolean(item.pinned);
     if (submitBtn) submitBtn.textContent = 'Lưu thay đổi';
-    if (cancelEditBtn) cancelEditBtn.hidden = false;
-    srcInput?.focus();
+    if (cancelEditBtn) cancelEditBtn.textContent = 'Hủy sửa';
+    setFormOpen(true, { focus: true });
     renderList();
   }
 
@@ -915,13 +933,14 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     tabBtns.forEach((b) => {
       const s = b.dataset.glScope;
       b.classList.toggle('is-on', s === activeScope);
+      b.setAttribute('aria-selected', s === activeScope ? 'true' : 'false');
       if (s === 'book') b.disabled = !hasBook;
       if (s === 'series') b.disabled = !hasSeries;
     });
     if (submitBtn && !editingId) {
-      if (activeScope === 'global') submitBtn.textContent = 'Thêm vào Toàn thư viện';
-      else if (activeScope === 'series') submitBtn.textContent = 'Thêm vào Bộ truyện';
-      else submitBtn.textContent = 'Thêm vào Sách này';
+      if (activeScope === 'global') submitBtn.textContent = 'Thêm vào Chung';
+      else if (activeScope === 'series') submitBtn.textContent = 'Thêm vào Bộ';
+      else submitBtn.textContent = 'Thêm vào Sách';
     }
   }
 
@@ -930,26 +949,25 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     overrideSeriesId = seriesId || null;
     if (scope === 'global' || scope === 'book' || (scope === 'series' && (hasSeriesTab() || seriesId))) activeScope = scope;
     else activeScope = activeBookId() ? 'book' : (activeSeriesId() && hasSeriesTab() ? 'series' : 'global');
-    editingId = null;
+    resetForm();
     if (srcInput) srcInput.value = prefillSrc;
     if (dstInput) dstInput.value = prefillDst;
-    if (typeInput) typeInput.value = 'term';
-    if (aliasesInput) aliasesInput.value = '';
-    if (noteInput) noteInput.value = '';
-    if (caseInput) caseInput.checked = false;
-    if (pinnedInput) pinnedInput.checked = false;
-    if (cancelEditBtn) cancelEditBtn.hidden = true;
+    const shouldExpand = Boolean((prefillSrc || '').trim() || (prefillDst || '').trim());
+    setFormOpen(shouldExpand);
     syncTabs();
     onOpenBackdrop?.();
     sheetEl.classList.add('is-open');
     await loadAll();
-    if (prefillSrc && !prefillDst) dstInput?.focus();
-    else srcInput?.focus();
+    if (shouldExpand) {
+      if (prefillSrc && !prefillDst) dstInput?.focus();
+      else srcInput?.focus();
+    }
   }
 
   function close() {
     overrideBookId = null;
     overrideSeriesId = null;
+    setFormOpen(false);
     sheetEl.classList.remove('is-open');
     onCloseBackdrop?.();
   }
@@ -994,7 +1012,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       createdAt: prev?.createdAt
     });
 
-    resetForm();
+    resetForm({ collapse: true });
     syncTabs();
     await loadAll();
     onToast?.(dup ? `Đã cập nhật "${src}" → "${dst}"` : `Đã lưu "${src}" → "${dst}"`);
@@ -1054,19 +1072,30 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
 
   // Event bindings
   closeBtn?.addEventListener('click', close);
+  toggleFormBtn?.addEventListener('click', () => {
+    const currentlyOpen = formEl ? !formEl.hidden : false;
+    if (currentlyOpen) {
+      resetForm({ collapse: true });
+      syncTabs();
+    } else {
+      resetForm();
+      syncTabs();
+      setFormOpen(true, { focus: true });
+    }
+  });
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
       const sc = btn.dataset.glScope;
       activeScope = (sc === 'global' || sc === 'series') ? sc : 'book';
-      resetForm();
+      resetForm({ collapse: true });
       syncTabs();
       renderList();
     });
   });
   searchInput?.addEventListener('input', renderList);
   formEl?.addEventListener('submit', handleSave);
-  cancelEditBtn?.addEventListener('click', () => { resetForm(); syncTabs(); });
+  cancelEditBtn?.addEventListener('click', () => { resetForm({ collapse: true }); syncTabs(); });
   btnExpJson?.addEventListener('click', () => handleExport('json'));
   btnExpCsv?.addEventListener('click', () => handleExport('csv'));
   btnImport?.addEventListener('click', () => fileInput?.click());
