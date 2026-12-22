@@ -805,6 +805,7 @@
                     <option value="gemini">Google Gemini (BYOK)</option>
                     <option value="deepseek">DeepSeek (BYOK)</option>
                     <option value="openai">OpenAI (BYOK)</option>
+                    <option value="custom">Custom OpenAI-compatible (BYOK)</option>
                     <option value="ollama">Ollama cục bộ</option>
                   </select>
                 </li>
@@ -814,6 +815,18 @@
                     <label for="pref-ollama-url"><strong>Địa chỉ Ollama cục bộ</strong></label>
                     <input type="url" class="field-input" id="pref-ollama-url" placeholder="http://127.0.0.1:11434" />
                     <small>Nếu bị chặn CORS, chạy Ollama kèm <code>OLLAMA_ORIGINS="http://127.0.0.1:8787"</code>.</small>
+                  </div>
+                  <div class="byok-field" id="byok-custom-row" hidden>
+                    <label for="pref-custom-url"><strong>Địa chỉ API (Base URL)</strong></label>
+                    <input type="url" class="field-input" id="pref-custom-url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://api.groq.com/openai/v1" aria-describedby="pref-custom-url-msg" aria-invalid="false" />
+                    <div class="custom-preset-chips" role="group" aria-label="Điền nhanh nhà cung cấp API">
+                      <button type="button" class="custom-preset-chip" data-custom-preset="groq" aria-pressed="false">Groq</button>
+                      <button type="button" class="custom-preset-chip" data-custom-preset="cerebras" aria-pressed="false">Cerebras</button>
+                      <button type="button" class="custom-preset-chip" data-custom-preset="mistral" aria-pressed="false">Mistral</button>
+                      <button type="button" class="custom-preset-chip" data-custom-preset="nvidia" aria-pressed="false">NVIDIA NIM</button>
+                      <button type="button" class="custom-preset-chip" data-custom-preset="siliconflow" aria-pressed="false">SiliconFlow</button>
+                    </div>
+                    <small id="pref-custom-url-msg" class="byok-url-msg" role="alert" hidden></small>
                   </div>
                   <div class="byok-field" id="byok-model-row">
                     <label for="pref-model"><strong>Model sử dụng</strong></label>
@@ -833,6 +846,14 @@
                   <label class="backup-opt-label">
                     <input type="checkbox" id="pref-auto-glossary" checked />
                     <span>AI tự học tên riêng mới vào Glossary (không ghi đè mục đã Khóa)</span>
+                  </label>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="pref-disable-new-terms" />
+                    <span>Tắt trích xuất new_terms (mượt hơn cho model nhẹ/free)</span>
+                  </label>
+                  <label class="backup-opt-label">
+                    <input type="checkbox" id="pref-auto-update-summary" checked />
+                    <span>Tự cập nhật tóm tắt bối cảnh ở lô cuối chương</span>
                   </label>
                 </li>
 
@@ -911,6 +932,24 @@
                         <button type="button" class="btn-mini" data-key-toggle="openai" aria-pressed="false">Hiện</button>
                         <button type="button" class="btn-mini" data-key-test="openai">Thử</button>
                         <button type="button" class="btn-mini byok-key-del" data-key-clear="openai">Xóa</button>
+                      </div>
+                    </div>
+
+                    <div class="byok-key-card" data-key-provider="custom">
+                      <div class="byok-key-head">
+                        <label for="pref-api-key-custom"><strong>Custom OpenAI-compatible</strong></label>
+                        <div class="byok-key-badges">
+                          <span class="byok-key-default" data-key-default="custom" hidden>Mặc định</span>
+                          <span class="byok-key-badge" data-key-status="custom">Chưa có</span>
+                        </div>
+                      </div>
+                      <div class="key-input-wrap">
+                        <input type="password" class="field-input" id="pref-api-key-custom" data-api-key-input="custom" autocomplete="off" spellcheck="false" placeholder="API key của nhà cung cấp…" />
+                      </div>
+                      <div class="byok-key-actions">
+                        <button type="button" class="btn-mini" data-key-toggle="custom" aria-pressed="false">Hiện</button>
+                        <button type="button" class="btn-mini" data-key-test="custom">Thử</button>
+                        <button type="button" class="btn-mini byok-key-del" data-key-clear="custom">Xóa</button>
                       </div>
                     </div>
                   </div>
@@ -1399,7 +1438,39 @@
         </div>
         <textarea class="field-input tr-profile-style" id="tr-profile-style" rows="3" maxlength="300" placeholder="Ví dụ: Giữ xưng hô ta/ngươi, không dịch tên chiêu thức sang tiếng Anh…"></textarea>
       </div>
-      <p class="tr-privacy-note">Chỉ lưu thiết lập văn phong/model phi bí mật. Khóa API luôn ở <code>localStorage['ttv.apiKeys']</code> trên máy bạn. Không xóa cache bản dịch cũ.</p>
+      <div class="tr-profile-field">
+        <label for="tr-profile-narrator"><strong>Ngôi kể / tự xưng mặc định</strong></label>
+        <input type="text" class="field-input" id="tr-profile-narrator" maxlength="40" placeholder="VD: tôi, ta, hắn, mình…" autocomplete="off" aria-describedby="tr-profile-narrator-hint" />
+        <small id="tr-profile-narrator-hint" hidden></small>
+      </div>
+
+      <details class="tr-profile-details">
+        <summary>Bảng xưng hô (A → B: xưng / gọi) <span class="tr-profile-count" id="tr-profile-pronouns-count">0/30</span></summary>
+        <div class="tr-profile-field">
+          <small id="tr-profile-pronouns-inherit" hidden></small>
+          <ul class="tr-pronoun-list" id="tr-profile-pronouns-list" aria-label="Các cặp xưng hô riêng"></ul>
+          <div class="tr-pronoun-add-grid" role="group" aria-label="Thêm cặp xưng hô">
+            <input type="text" class="field-input" id="tr-pr-from" placeholder="Ai nói" aria-label="Ai nói" autocomplete="off" />
+            <input type="text" class="field-input" id="tr-pr-to" placeholder="Nói với / *" aria-label="Nói với, để trống để áp dụng cho mọi người" autocomplete="off" />
+            <input type="text" class="field-input" id="tr-pr-self" placeholder="Xưng" aria-label="Xưng" autocomplete="off" />
+            <input type="text" class="field-input" id="tr-pr-call" placeholder="Gọi" aria-label="Gọi" autocomplete="off" />
+            <button type="button" class="btn-mini" id="btn-tr-pr-add">+ Thêm</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="tr-profile-details">
+        <summary>Tóm tắt mạch truyện <span class="tr-profile-count" id="tr-profile-summary-count">0/500</span></summary>
+        <div class="tr-profile-field">
+          <textarea class="field-input tr-profile-style" id="tr-profile-summary" rows="3" maxlength="500" placeholder="Tự cập nhật khi dịch hết chương (nếu bật trong Cài đặt), hoặc tự ghi/sửa tay…" aria-label="Tóm tắt mạch truyện" aria-describedby="tr-profile-summary-hint"></textarea>
+          <div class="tr-profile-summary-bar">
+            <small id="tr-profile-summary-hint" hidden></small>
+            <button type="button" class="btn-mini" id="btn-tr-summary-clear">Xóa tóm tắt</button>
+          </div>
+        </div>
+      </details>
+
+      <p class="tr-privacy-note">Cấu hình dịch gồm cả ngôi kể, bảng xưng hô và tóm tắt mạch truyện. Khóa API luôn ở <code>localStorage['ttv.apiKeys']</code> trên máy bạn. Không xóa cache bản dịch cũ.</p>
       <div class="tr-profile-actions">
         <button type="button" class="btn-mini" id="btn-tr-profile-reset">Đặt lại về kế thừa</button>
         <button type="submit" class="btn-primary btn-primary--sm" id="btn-tr-profile-save">Lưu cấu hình</button>

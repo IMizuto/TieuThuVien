@@ -20,6 +20,8 @@ import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
   DEFAULT_FALLBACK_MODELS,
+  CUSTOM_PROVIDER_PRESETS,
+  validateCustomBaseUrl,
   getTranslatePrefs,
   saveTranslatePrefs,
   getApiKey,
@@ -219,12 +221,19 @@ function initPrefs() {
   const dstLang = document.getElementById('pref-dst-lang');
   const byokPanel = document.getElementById('byok-panel');
   const byokOllamaRow = document.getElementById('byok-ollama-row');
+  const byokCustomRow = document.getElementById('byok-custom-row');
+  const customUrlInput = document.getElementById('pref-custom-url');
+  const customUrlMsg = document.getElementById('pref-custom-url-msg');
+  const customPresetChips = Array.from(document.querySelectorAll('.custom-preset-chip[data-custom-preset]'));
   const byokKeyCards = Array.from(document.querySelectorAll('.byok-key-card[data-key-provider]'));
   const modelInput = document.getElementById('pref-model');
   const modelHint = document.getElementById('pref-model-hint');
+  const defaultModelHint = modelHint?.textContent || '';
   const fallbackInput = document.getElementById('pref-fallback-models');
   const batchDelayInput = document.getElementById('pref-batch-delay');
   const autoGlossaryInput = document.getElementById('pref-auto-glossary');
+  const disableNewTermsInput = document.getElementById('pref-disable-new-terms');
+  const autoUpdateSummaryInput = document.getElementById('pref-auto-update-summary');
   const ollamaUrlInput = document.getElementById('pref-ollama-url');
   const btnTest = document.getElementById('btn-test-translate');
   const testResult = document.getElementById('tr-test-result');
@@ -236,8 +245,62 @@ function initPrefs() {
   if (dstLang) dstLang.value = trPrefs.targetLang;
   if (ollamaUrlInput) ollamaUrlInput.value = trPrefs.ollamaUrl;
 
+  const getCustomPreset = (id) => {
+    if (Array.isArray(CUSTOM_PROVIDER_PRESETS)) {
+      return CUSTOM_PROVIDER_PRESETS.find((item) => (item.id ?? item.key) === id);
+    }
+    return CUSTOM_PROVIDER_PRESETS[id];
+  };
+
+  const syncCustomPresetChips = (baseUrl = '') => {
+    const url = String(baseUrl || '').trim().replace(/\/+$/, '');
+    customPresetChips.forEach((chip) => {
+      const preset = getCustomPreset(chip.dataset.customPreset);
+      const presetUrl = String(preset?.baseUrl || '').trim().replace(/\/+$/, '');
+      const active = Boolean(url && presetUrl === url);
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    });
+  };
+
+  const setCustomUrlError = (message = '') => {
+    const hasError = Boolean(message);
+    customUrlInput?.setAttribute('aria-invalid', String(hasError));
+    if (!customUrlMsg) return;
+    customUrlMsg.textContent = message;
+    customUrlMsg.classList.toggle('is-error', hasError);
+    customUrlMsg.hidden = !hasError;
+  };
+
+  const getCustomUrlError = (v) => {
+    return v.error || v.message || 'Địa chỉ API không hợp lệ. Hãy dùng HTTPS hoặc HTTP cho localhost.';
+  };
+
   const runProviderTest = async (pid, triggerBtn = null) => {
     const info = PROVIDERS[pid] || PROVIDERS.free;
+    let customBaseUrl;
+    if (pid === 'custom') {
+      const v = validateCustomBaseUrl(customUrlInput?.value || getTranslatePrefs().customBaseUrl || '');
+      if (!v.ok || !v.baseUrl) {
+        const message = getCustomUrlError(v);
+        setCustomUrlError(message);
+        syncCustomPresetChips('');
+        if (testResult) {
+          testResult.hidden = false;
+          testResult.classList.add('is-error');
+          testResult.textContent = `[${info.label}] ${message}`;
+        }
+        if (provider?.value !== 'custom') {
+          showToast('Chọn nguồn Custom OpenAI-compatible để nhập hoặc sửa địa chỉ API.');
+        }
+        return;
+      }
+      customBaseUrl = v.baseUrl;
+      saveTranslatePrefs({ customBaseUrl });
+      if (customUrlInput) customUrlInput.value = customBaseUrl;
+      setCustomUrlError();
+      syncCustomPresetChips(customBaseUrl);
+    }
     const keyEl = document.querySelector(`[data-api-key-input="${pid}"]`);
     if (info.needsKey && keyEl) {
       setApiKey(pid, keyEl.value);
@@ -262,7 +325,8 @@ function initPrefs() {
     }
     const res = await testProvider({
       provider: pid,
-      targetLang: dstLang?.value || 'vi'
+      targetLang: dstLang?.value || 'vi',
+      ...(pid === 'custom' ? { customBaseUrl } : {})
     });
     if (triggerBtn) {
       triggerBtn.disabled = false;
@@ -309,13 +373,21 @@ function initPrefs() {
     const curTr = getTranslatePrefs();
     if (byokPanel) byokPanel.hidden = p === 'free';
     if (byokOllamaRow) byokOllamaRow.hidden = p !== 'ollama';
+    if (byokCustomRow) byokCustomRow.hidden = p !== 'custom';
+    if (customUrlInput) customUrlInput.value = curTr.customBaseUrl || '';
+    setCustomUrlError();
+    syncCustomPresetChips(curTr.customBaseUrl || '');
     syncApiKeysUI(p);
     if (modelInput) {
       modelInput.placeholder = info.defaultModel || 'Mặc định theo nguồn';
       modelInput.value = curTr.models?.[p] || '';
     }
-    if (modelHint && info.defaultModel) {
-      modelHint.textContent = `Mặc định: ${info.defaultModel}`;
+    if (modelHint) {
+      if (p === 'custom') {
+        modelHint.textContent = 'Nhập tên model theo nhà cung cấp OpenAI-compatible (vd: llama-3.3-70b-versatile).';
+      } else {
+        modelHint.textContent = info.defaultModel ? `Mặc định: ${info.defaultModel}` : defaultModelHint;
+      }
     }
     if (fallbackInput) {
       const defFb = DEFAULT_FALLBACK_MODELS[p] || [];
@@ -327,6 +399,12 @@ function initPrefs() {
     }
     if (autoGlossaryInput) {
       autoGlossaryInput.checked = curTr.autoLearnGlossary !== false;
+    }
+    if (disableNewTermsInput) {
+      disableNewTermsInput.checked = Boolean(curTr.disableNewTerms);
+    }
+    if (autoUpdateSummaryInput) {
+      autoUpdateSummaryInput.checked = curTr.autoUpdateSummary !== false;
     }
   };
 
@@ -392,6 +470,53 @@ function initPrefs() {
     testBtn?.addEventListener('click', () => runProviderTest(pid, testBtn));
   });
 
+  customPresetChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const preset = getCustomPreset(chip.dataset.customPreset);
+      if (!preset?.baseUrl || !preset.defaultModel) {
+        showToast('Không tìm thấy cấu hình nhà cung cấp.');
+        return;
+      }
+      if (customUrlInput) customUrlInput.value = preset.baseUrl;
+      if (modelInput) modelInput.value = preset.defaultModel;
+      saveTranslatePrefs({
+        customBaseUrl: preset.baseUrl,
+        models: { custom: preset.defaultModel }
+      });
+      setCustomUrlError();
+      syncCustomPresetChips(preset.baseUrl);
+      if (testResult) testResult.hidden = true;
+      showToast(`Đã chọn ${chip.textContent.trim()} · ${preset.defaultModel}`);
+    });
+  });
+
+  customUrlInput?.addEventListener('input', () => {
+    setCustomUrlError();
+    syncCustomPresetChips(customUrlInput.value);
+    if (testResult) testResult.hidden = true;
+  });
+
+  customUrlInput?.addEventListener('change', () => {
+    const val = customUrlInput.value.trim();
+    if (!val) {
+      customUrlInput.value = '';
+      saveTranslatePrefs({ customBaseUrl: '' });
+      setCustomUrlError();
+      syncCustomPresetChips('');
+      return;
+    }
+    const v = validateCustomBaseUrl(val);
+    if (!v.ok || !v.baseUrl) {
+      setCustomUrlError(getCustomUrlError(v));
+      syncCustomPresetChips('');
+      return;
+    }
+    customUrlInput.value = v.baseUrl;
+    saveTranslatePrefs({ customBaseUrl: v.baseUrl });
+    setCustomUrlError();
+    syncCustomPresetChips(v.baseUrl);
+  });
+
   modelInput?.addEventListener('change', () => {
     const p = provider?.value || 'free';
     if (!PROVIDERS[p]?.isLLM) return;
@@ -418,6 +543,18 @@ function initPrefs() {
   autoGlossaryInput?.addEventListener('change', () => {
     saveTranslatePrefs({ autoLearnGlossary: Boolean(autoGlossaryInput.checked) });
     showToast(autoGlossaryInput.checked ? 'Đã bật AI tự học Glossary' : 'Đã tắt AI tự học Glossary');
+  });
+
+  disableNewTermsInput?.addEventListener('change', () => {
+    const disabled = Boolean(disableNewTermsInput.checked);
+    saveTranslatePrefs({ disableNewTerms: disabled });
+    showToast(disabled ? 'Đã tắt trích xuất new_terms' : 'Đã bật trích xuất new_terms');
+  });
+
+  autoUpdateSummaryInput?.addEventListener('change', () => {
+    const enabled = Boolean(autoUpdateSummaryInput.checked);
+    saveTranslatePrefs({ autoUpdateSummary: enabled });
+    showToast(enabled ? 'Đã bật tự cập nhật tóm tắt bối cảnh' : 'Đã tắt tự cập nhật tóm tắt bối cảnh');
   });
 
   ollamaUrlInput?.addEventListener('change', () => {

@@ -220,37 +220,70 @@ export function matchGlossaryForText(text, activeItems = [], maxItems = 40) {
  * Dynamic glossary selector for LLM batches:
  * always includes `pinned === true` entries first, then entries whose `src` or `aliases` appear in `text`.
  */
-export function filterRelevantGlossary(text, activeItems = [], maxItems = 50) {
-  if (!activeItems || !activeItems.length || maxItems <= 0) return [];
-  const hay = String(text || '');
+export function filterRelevantGlossary(text, activeItems = [], maxItems = 50, opts = {}) {
+  if (!Array.isArray(activeItems) || !activeItems.length) return [];
+
+  const limit = Number.isFinite(maxItems)
+    ? Math.max(0, Math.floor(maxItems))
+    : 50;
+  if (!limit) return [];
+
+  const maxPinned = Math.min(limit, Number.isFinite(opts?.maxPinned)
+    ? Math.max(0, Math.floor(opts.maxPinned))
+    : Math.min(20, Math.floor(limit * 0.4)));
+
+  const hay = String(text || '').trim();
   const normalized = activeItems.map(normalizeEntryShape).filter(Boolean);
+  const matchedPinned = [];
+  const matchedOther = [];
+  const passivePinned = [];
   const seen = new Set();
   const out = [];
 
-  // 1) Always keep pinned entries first
+  // Chỉ tính vào trần pinned các mục được bổ sung thụ động.
   for (const it of normalized) {
-    if (!it.pinned) continue;
-    const key = normKey(it.src, false);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(toMatchedGlossaryItem(it));
-    if (out.length >= maxItems) return out;
-  }
-
-  // 2) Add text-matched entries (longest src first)
-  if (!hay) return out;
-  const remaining = normalized
-    .filter((it) => !it.pinned)
-    .sort((a, b) => b.src.length - a.src.length);
-  for (const it of remaining) {
-    const key = normKey(it.src, false);
-    if (seen.has(key)) continue;
-    if (entryMatchesText(hay, it)) {
-      seen.add(key);
-      out.push(toMatchedGlossaryItem(it));
-      if (out.length >= maxItems) break;
+    if (hay && entryMatchesText(hay, it)) {
+      if (it.pinned) matchedPinned.push(it);
+      else matchedOther.push(it);
+    } else if (it.pinned) {
+      passivePinned.push(it);
     }
   }
+
+  const append = (entries, maxCount = limit) => {
+    let added = 0;
+    for (const entry of entries) {
+      if (out.length >= limit || added >= maxCount) break;
+
+      const key = normKey(entry.src, false);
+      if (seen.has(key)) continue;
+
+      seen.add(key);
+      out.push({
+        ...toMatchedGlossaryItem(entry),
+        aliases: entry.aliases || []
+      });
+      added++;
+    }
+  };
+
+  // Văn bản rỗng vẫn cho phép lấy danh sách ghim mặc định.
+  if (!hay) {
+    append(passivePinned, Math.min(limit, maxPinned > 0 ? maxPinned : limit));
+    return out;
+  }
+
+  // 1) Mục ghim xuất hiện thật.
+  append(matchedPinned);
+  if (out.length >= limit) return out;
+
+  // 2) Mục thường xuất hiện thật, ưu tiên tên dài.
+  matchedOther.sort((a, b) => b.src.length - a.src.length);
+  append(matchedOther);
+  if (out.length >= limit) return out;
+
+  // 3) Bổ sung mục ghim chưa xuất hiện trong giới hạn riêng.
+  append(passivePinned, maxPinned);
   return out;
 }
 

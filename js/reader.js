@@ -8,7 +8,7 @@
  *    #275 Scroll-following TOC & Bookmarks drawer, #058 Ambient hairline progress footer.
  */
 
-import { updateBook, getSeries, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters } from './db.js';
+import { updateBook, getSeries, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters, normalizeBookTranslatePrefs } from './db.js';
 import { getTranslatePrefs } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
@@ -2177,6 +2177,27 @@ export function createReader({
     getGlossaryCount: () => glossary?.getActiveCount?.() || 0,
     onGlossaryUpdated: () => {
       glossary?.refreshCount?.();
+    },
+    onStorySummary: async (summary, info) => {
+      const bookId = info?.bookId;
+      if (bookId == null || active?.meta?.id !== bookId) return;
+      if (typeof summary !== 'string' || !summary.trim()) return;
+
+      const current = active;
+      const nextPrefs = normalizeBookTranslatePrefs({
+        ...(active.meta.translatePrefs || {}),
+        storySummary: summary
+      });
+
+      const updated = await updateBook(active.meta.id, {
+        translatePrefs: nextPrefs
+      });
+
+      // The reader may have switched books while IndexedDB was writing.
+      if (!updated || active !== current || active?.meta?.id !== bookId) return;
+
+      active.meta = { ...active.meta, translatePrefs: nextPrefs };
+      bilingual?.syncSheetUI?.();
     },
     onSaveHighlight: async ({ text, note }) => {
       if (!active) return;

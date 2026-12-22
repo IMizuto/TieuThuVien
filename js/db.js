@@ -13,9 +13,12 @@ const FP_CHUNK_BYTES = 65536;
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
 export const BOOK_STATUSES = ['unread', 'reading', 'completed', 'paused'];
 export const SERIES_STATUSES = ['ongoing', 'completed', 'paused'];
-export const TRANSLATE_PROVIDER_IDS = ['free', 'openrouter', 'gemini', 'deepseek', 'openai', 'ollama'];
+export const TRANSLATE_PROVIDER_IDS = ['free', 'openrouter', 'gemini', 'deepseek', 'openai', 'ollama', 'custom'];
 export const TRANSLATE_GENRE_IDS = ['default', 'light-novel', 'xianxia', 'modern-zh', 'western-fantasy', 'nonfiction'];
 export const MAX_STYLE_NOTE_LEN = 300;
+export const MAX_NARRATOR_PRONOUN_LEN = 40;
+export const MAX_PRONOUN_PAIRS = 30;
+export const MAX_STORY_SUMMARY_LEN = 500;
 export const SERIES_GLOSSARY_PREFIX = 'series:';
 const TRANSIENT_TR_RE = /^(Đang dịch|Đang thử lại|Lỗi dịch|Lỗi:)/i;
 
@@ -24,6 +27,43 @@ const TRANSIENT_TR_RE = /^(Đang dịch|Đang thử lại|Lỗi dịch|Lỗi:)/i
  * Whitelists only safe metadata fields and strips any secret-like keys (apiKey/token/secret...).
  * Returns `null` when no effective override is set.
  */
+export function normalizePronounPairs(raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+
+  const clean = (value, maxLen) =>
+    typeof value === 'string'
+      ? value.trim().slice(0, maxLen).trimEnd()
+      : '';
+
+  const seen = new Set();
+  const out = [];
+
+  // Duyệt ngược để bản hợp lệ sau cùng thắng khi trùng khóa.
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+
+    const from = clean(entry.from, 60);
+    const to = clean(entry.to, 60) || '*';
+    const self = clean(entry.self, 30);
+    const call = clean(entry.call, 30);
+
+    if (!from || (!self && !call)) continue;
+
+    const key = JSON.stringify([
+      from.toLowerCase(),
+      to.toLowerCase()
+    ]);
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    out.push({ from, to, self, call });
+    if (out.length >= MAX_PRONOUN_PAIRS) break;
+  }
+
+  return out.reverse();
+}
+
 export function normalizeBookTranslatePrefs(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out = {};
@@ -51,6 +91,20 @@ export function normalizeBookTranslatePrefs(raw) {
   if (typeof raw.styleNote === 'string') {
     const note = raw.styleNote.replace(/\r\n?/g, '\n').trim().slice(0, MAX_STYLE_NOTE_LEN);
     if (note) out.styleNote = note;
+  }
+  if (typeof raw.narratorPronoun === 'string') {
+    const narrator = raw.narratorPronoun.trim()
+      .slice(0, MAX_NARRATOR_PRONOUN_LEN).trimEnd();
+    if (narrator) out.narratorPronoun = narrator;
+  }
+
+  const pronounPairs = normalizePronounPairs(raw.pronounPairs);
+  if (pronounPairs.length) out.pronounPairs = pronounPairs;
+
+  if (typeof raw.storySummary === 'string') {
+    const summary = raw.storySummary.replace(/\r\n?/g, '\n').trim()
+      .slice(0, MAX_STORY_SUMMARY_LEN).trimEnd();
+    if (summary) out.storySummary = summary;
   }
 
   return Object.keys(out).length ? out : null;

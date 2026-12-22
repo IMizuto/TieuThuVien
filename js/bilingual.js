@@ -203,6 +203,7 @@ export function createBilingualController({
   onOpenTranslateProfile,
   getGlossaryCount,
   onGlossaryUpdated,
+  onStorySummary,
   onToast,
   onTranslateActiveChange
 }) {
@@ -1212,6 +1213,8 @@ export function createBilingualController({
               onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
             }
           },
+          updateStorySummary: true,
+          onStorySummary: (summary, info) => onStorySummary?.(summary, info),
           onModelFallback: ({ toModel }) => {
             if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
           }

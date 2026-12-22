@@ -2304,6 +2304,176 @@ body.is-bulk-selecting .u450-top {
   line-height: 1.45;
 }
 
+/* Phase 10 · Step 10.3 — Long-novel translation profile */
+.tr-profile-details {
+  min-width: 0;
+  border-top: 1px solid var(--accent-soft);
+}
+
+.tr-profile-details > summary {
+  display: list-item;
+  padding: 10px 0;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tr-profile-details > summary::marker {
+  color: var(--accent);
+}
+
+.tr-profile-details[open] > summary {
+  color: var(--accent);
+}
+
+.tr-profile-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tr-profile-details > summary .tr-profile-count {
+  margin-inline-start: 4px;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.tr-profile-details > .tr-profile-field {
+  min-width: 0;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+
+.tr-profile-details .field-input,
+#tr-profile-narrator {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+
+#tr-profile-narrator-hint,
+#tr-profile-summary-hint,
+#tr-profile-pronouns-inherit {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+#tr-profile-pronouns-inherit {
+  white-space: pre-line;
+  max-height: 140px;
+  max-height: min(24dvh, 140px);
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink-secondary);
+}
+
+.tr-pronoun-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+  max-height: 200px;
+  max-height: min(30dvh, 200px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tr-pronoun-list:empty {
+  display: none;
+}
+
+.tr-pronoun-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--accent-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.tr-pronoun-row > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tr-pronoun-row > .btn-mini,
+.tr-profile-summary-bar > .btn-mini {
+  flex: 0 0 auto;
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+.tr-pronoun-add-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tr-pronoun-add-grid .field-input {
+  min-height: 38px;
+  padding-inline: 8px;
+}
+
+.tr-pronoun-add-grid > .btn-mini {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 38px;
+  justify-content: center;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tr-profile-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.tr-profile-summary-bar > small {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.tr-profile-summary-bar > .btn-mini {
+  margin-inline-start: auto;
+}
+
+@media (min-width: 768px) {
+  .tr-pronoun-add-grid {
+    grid-template-columns:
+      minmax(0, 1.2fr)
+      minmax(0, 1.4fr)
+      minmax(0, 1fr)
+      minmax(0, 1fr)
+      auto;
+  }
+
+  .tr-pronoun-add-grid .field-input {
+    padding-inline: 6px;
+  }
+
+  .tr-pronoun-add-grid > .btn-mini {
+    grid-column: auto;
+    width: auto;
+  }
+}
+
 .tr-profile-actions {
   display: flex;
   align-items: center;
