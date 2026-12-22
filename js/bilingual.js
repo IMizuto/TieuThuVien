@@ -14,6 +14,7 @@ import {
   PROVIDERS,
   getTranslatePrefs,
   saveTranslatePrefs,
+  resolveEffectiveTranslatePrefs,
   translateText,
   translateBatch,
   explainTermWithAI,
@@ -21,6 +22,7 @@ import {
   chunkItemsForBatch,
   lookupCachedChapterItems
 } from './translate.js';
+import { formatTranslateSummary } from './translate-profile.js';
 import {
   getTranslationsByChapter,
   getTranslationsByBook,
@@ -198,6 +200,7 @@ export function createBilingualController({
   getHighlights,
   onSaveHighlight,
   onOpenGlossary,
+  onOpenTranslateProfile,
   getGlossaryCount,
   onGlossaryUpdated,
   onToast,
@@ -242,6 +245,7 @@ export function createBilingualController({
   const sheetBtnRetranslate = document.getElementById('btn-tr-retranslate');
   const sheetBtnClear = document.getElementById('btn-tr-clear');
   const sheetBtnGlossary = document.getElementById('btn-tr-glossary');
+  const sheetBtnProfile = document.getElementById('btn-tr-profile');
   const sheetReConfirm = document.getElementById('tr-retranslate-confirm');
   const sheetReMsg = document.getElementById('tr-retranslate-msg');
   const sheetReKeep = document.getElementById('btn-tr-re-keep');
@@ -290,15 +294,30 @@ export function createBilingualController({
     if (cardDictView) cardDictView.hidden = cardTab !== 'dict';
   }
 
+  const getTranslateCtx = () => {
+    const active = getActiveBook?.();
+    return {
+      bookMeta: active?.meta || null,
+      seriesMeta: active?.seriesMeta || null
+    };
+  };
+
+  const getEffectivePrefs = () => {
+    const { bookMeta, seriesMeta } = getTranslateCtx();
+    return resolveEffectiveTranslatePrefs({
+      globalPrefs: getTranslatePrefs(),
+      seriesMeta,
+      bookMeta
+    });
+  };
+
   function syncSheetUI() {
-    const prefs = getTranslatePrefs();
+    const eff = getEffectivePrefs();
     sheetModeBtns.forEach((b) => b.classList.toggle('is-on', b.dataset.biMode === mode));
-    if (sheetSrcLang) sheetSrcLang.value = prefs.sourceLang;
-    if (sheetDstLang) sheetDstLang.value = prefs.targetLang;
+    if (sheetSrcLang) sheetSrcLang.value = eff.sourceLang;
+    if (sheetDstLang) sheetDstLang.value = eff.targetLang;
     if (sheetProviderNote) {
-      const info = PROVIDERS[prefs.provider] || PROVIDERS.free;
-      const modelTxt = info.isLLM ? ` · ${prefs.models?.[prefs.provider] || info.defaultModel}` : '';
-      sheetProviderNote.textContent = `Nguồn: ${info.label}${modelTxt}`;
+      sheetProviderNote.textContent = `Nguồn: ${formatTranslateSummary(eff)}`;
     }
     const active = getActiveBook?.();
     if (sheetBtnRun) {
@@ -438,6 +457,8 @@ export function createBilingualController({
     try {
       const out = await translateText(selSnap.text, {
         bookId: active?.meta?.id || '_global',
+        bookMeta: active?.meta || null,
+        seriesMeta: active?.seriesMeta || null,
         signal: cardAbort.signal
       });
       if (currentSel) currentSel.dst = out.dst;
@@ -612,7 +633,7 @@ export function createBilingualController({
         return;
       }
       const { blk, dstEl, ctx } = state;
-      const prefs = getTranslatePrefs();
+      const prefs = getEffectivePrefs();
       const now = Date.now();
       const rec = {
         key: makeSegmentKey(ctx.bookId, ctx.chapterId, blk.id),
@@ -643,10 +664,13 @@ export function createBilingualController({
       btnRetr.disabled = true;
       btnSave.disabled = true;
       try {
+        const { bookMeta, seriesMeta } = getTranslateCtx();
         const out = await translateText(blk.text, {
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
           id: blk.id,
+          bookMeta,
+          seriesMeta,
           skipCache: true,
           manual: false
         });
@@ -823,10 +847,13 @@ export function createBilingualController({
       dstEl.classList.add('is-loading');
       dstEl.textContent = 'Đang thử lại…';
       try {
+        const { bookMeta, seriesMeta } = getTranslateCtx();
         const out = await translateText(blk.text, {
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
-          id: blk.id
+          id: blk.id,
+          bookMeta,
+          seriesMeta
         });
         renderDstContent(dstEl, out.dst, { fromCache: out.fromCache, manual: out.manual, blk, ctx });
       } catch (e2) {
@@ -843,7 +870,7 @@ export function createBilingualController({
     if (!ctx?.root || !ctx.bookId) return { blocks: [], hits: new Map(), missing: [] };
     const blocks = collectReadableBlocks(ctx.root);
     if (!blocks.length) return { blocks, hits: new Map(), missing: [] };
-    const prefs = getTranslatePrefs();
+    const prefs = getEffectivePrefs();
     let recs = await getTranslationsByChapter(ctx.bookId, ctx.chapterId).catch(() => []);
     if (!recs.length) {
       recs = await getTranslationsByBook(ctx.bookId).catch(() => []);
@@ -904,11 +931,14 @@ export function createBilingualController({
         }
 
         try {
+          const { bookMeta, seriesMeta } = getTranslateCtx();
           await translateBatch(
             Array.from(mapById.values()).map(({ blk }) => ({ id: blk.id, text: blk.text, srcHash: blk.srcHash })),
             {
               bookId: ctx.bookId,
               chapterId: ctx.chapterId,
+              bookMeta,
+              seriesMeta,
               signal: activeAbort.signal,
               onItemDone: (item, dst, fromCache, meta) => {
                 if (token !== viewportCtxToken) return;
@@ -1068,6 +1098,8 @@ export function createBilingualController({
         {
           bookId: active.meta.id,
           chapterId: pdfChapId,
+          bookMeta: active.meta,
+          seriesMeta: active.seriesMeta || null,
           skipCache,
           signal: activeAbort.signal,
           onItemDone: (item, dst) => {
@@ -1156,11 +1188,14 @@ export function createBilingualController({
 
     setProgressUI(hits.size, blocks.length, hits.size);
     try {
+      const { bookMeta, seriesMeta } = getTranslateCtx();
       await translateBatch(
         missing.map((b) => ({ id: b.id, text: b.text, srcHash: b.srcHash })),
         {
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
+          bookMeta,
+          seriesMeta,
           initialContext,
           signal: activeAbort.signal,
           onItemDone: (item, dst, fromCache, meta) => {
@@ -1490,7 +1525,12 @@ export function createBilingualController({
     cardDictAiOut.classList.remove('is-err');
     cardDictAiOut.textContent = 'Đang gọi AI theo ngữ cảnh…';
     try {
-      const out = await explainTermWithAI(term, currentSel?.text || '', { signal: cardAbort?.signal });
+      const { bookMeta, seriesMeta } = getTranslateCtx();
+      const out = await explainTermWithAI(term, currentSel?.text || '', {
+        bookMeta,
+        seriesMeta,
+        signal: cardAbort?.signal
+      });
       cardDictAiOut.textContent = out.text;
       cardDictAiBtn.textContent = `Đã giải thích (${out.model || out.provider})`;
     } catch (err) {
@@ -1546,6 +1586,19 @@ export function createBilingualController({
     onOpenGlossary?.({ prefillSrc: src, prefillDst: dst });
   });
   sheetBtnGlossary?.addEventListener('click', () => onOpenGlossary?.({}));
+  sheetBtnProfile?.addEventListener('click', () => {
+    const active = getActiveBook?.();
+    if (!active?.meta?.id) {
+      onToast?.('Mở một cuốn sách để cấu hình dịch riêng');
+      return;
+    }
+    onOpenTranslateProfile?.({
+      kind: 'book',
+      id: active.meta.id,
+      bookMeta: active.meta,
+      seriesMeta: active.seriesMeta || null
+    });
+  });
 
   // Close tip on click outside
   document.addEventListener('pointerdown', (e) => {

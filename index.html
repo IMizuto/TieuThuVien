@@ -554,6 +554,7 @@
               <button type="button" class="btn-mini" id="btn-tr-retranslate">Dịch lại chương</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
               <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
+              <button type="button" class="btn-mini" id="btn-tr-profile">Cấu hình dịch</button>
             </div>
             <div class="tr-retranslate-confirm" id="tr-retranslate-confirm" hidden>
               <p id="tr-retranslate-msg">Chương có bản dịch sửa tay. Bạn muốn giữ lại không?</p>
@@ -809,14 +810,6 @@
                 </li>
 
                 <li class="settings-row settings-row--stack" id="byok-panel" hidden>
-                  <div class="byok-field" id="byok-key-row">
-                    <label for="pref-api-key"><strong>API Key (BYOK)</strong></label>
-                    <div class="key-input-wrap">
-                      <input type="password" class="field-input" id="pref-api-key" autocomplete="off" spellcheck="false" placeholder="Dán khóa API của bạn…" />
-                      <button type="button" class="btn-mini" id="btn-toggle-key" aria-pressed="false">Hiện</button>
-                    </div>
-                    <small>Lưu riêng tại <code>localStorage['ttv.apiKeys']</code> trên máy bạn, không xuất kèm bản sao lưu mặc định.</small>
-                  </div>
                   <div class="byok-field" id="byok-ollama-row" hidden>
                     <label for="pref-ollama-url"><strong>Địa chỉ Ollama cục bộ</strong></label>
                     <input type="url" class="field-input" id="pref-ollama-url" placeholder="http://127.0.0.1:11434" />
@@ -829,18 +822,98 @@
                   </div>
                   <div class="byok-field" id="byok-fallback-row">
                     <label for="pref-fallback-models"><strong>Chuỗi model dự phòng (Fallback)</strong></label>
-                    <input type="text" class="field-input" id="pref-fallback-models" autocomplete="off" spellcheck="false" placeholder="gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash-lite" />
+                    <input type="text" class="field-input" id="pref-fallback-models" autocomplete="off" spellcheck="false" placeholder="gemini-3.5-flash-lite, gemini-3.6-flash" />
                     <small id="pref-fallback-hint">Ngăn cách bằng dấu phẩy; tự chuyển khi model chính gặp HTTP 503/429.</small>
                   </div>
                   <div class="byok-field" id="byok-batch-row">
                     <label for="pref-batch-delay"><strong>Giãn cách giữa các lô (giây)</strong></label>
-                    <input type="number" class="field-input field-input--compact" id="pref-batch-delay" min="0" max="15" step="0.5" value="4.5" />
-                    <small>Khuyến nghị 4–6 giây cho Gemini Free tier để tránh chạm giới hạn RPM.</small>
+                    <input type="number" class="field-input field-input--compact" id="pref-batch-delay" min="0" max="15" step="0.5" value="6" />
+                    <small>Khuyến nghị 6 giây cho Gemini Free tier (giữ ≤ 10 RPM, dưới trần 15 RPM).</small>
                   </div>
                   <label class="backup-opt-label">
                     <input type="checkbox" id="pref-auto-glossary" checked />
                     <span>AI tự học tên riêng mới vào Glossary (không ghi đè mục đã Khóa)</span>
                   </label>
+                </li>
+
+                <li class="settings-row settings-row--stack" id="byok-keys-vault">
+                  <div class="byok-field">
+                    <strong>Khóa API theo từng hãng (BYOK)</strong>
+                    <small>Mỗi khóa lưu riêng tại <code>localStorage['ttv.apiKeys']</code> trên máy bạn, không xuất kèm bản sao lưu mặc định hay WebDAV. Có thể gắn riêng từng hãng cho Sách/Bộ truyện.</small>
+                  </div>
+                  <div class="byok-keys-list" id="byok-keys-list">
+                    <div class="byok-key-card" data-key-provider="gemini">
+                      <div class="byok-key-head">
+                        <label for="pref-api-key-gemini"><strong>Google Gemini</strong></label>
+                        <div class="byok-key-badges">
+                          <span class="byok-key-default" data-key-default="gemini" hidden>Mặc định</span>
+                          <span class="byok-key-badge" data-key-status="gemini">Chưa có</span>
+                        </div>
+                      </div>
+                      <div class="key-input-wrap">
+                        <input type="password" class="field-input" id="pref-api-key-gemini" data-api-key-input="gemini" autocomplete="off" spellcheck="false" placeholder="AIza…" />
+                      </div>
+                      <div class="byok-key-actions">
+                        <button type="button" class="btn-mini" data-key-toggle="gemini" aria-pressed="false">Hiện</button>
+                        <button type="button" class="btn-mini" data-key-test="gemini">Thử</button>
+                        <button type="button" class="btn-mini byok-key-del" data-key-clear="gemini">Xóa</button>
+                      </div>
+                    </div>
+
+                    <div class="byok-key-card" data-key-provider="deepseek">
+                      <div class="byok-key-head">
+                        <label for="pref-api-key-deepseek"><strong>DeepSeek</strong></label>
+                        <div class="byok-key-badges">
+                          <span class="byok-key-default" data-key-default="deepseek" hidden>Mặc định</span>
+                          <span class="byok-key-badge" data-key-status="deepseek">Chưa có</span>
+                        </div>
+                      </div>
+                      <div class="key-input-wrap">
+                        <input type="password" class="field-input" id="pref-api-key-deepseek" data-api-key-input="deepseek" autocomplete="off" spellcheck="false" placeholder="sk-…" />
+                      </div>
+                      <div class="byok-key-actions">
+                        <button type="button" class="btn-mini" data-key-toggle="deepseek" aria-pressed="false">Hiện</button>
+                        <button type="button" class="btn-mini" data-key-test="deepseek">Thử</button>
+                        <button type="button" class="btn-mini byok-key-del" data-key-clear="deepseek">Xóa</button>
+                      </div>
+                    </div>
+
+                    <div class="byok-key-card" data-key-provider="openrouter">
+                      <div class="byok-key-head">
+                        <label for="pref-api-key-openrouter"><strong>OpenRouter</strong></label>
+                        <div class="byok-key-badges">
+                          <span class="byok-key-default" data-key-default="openrouter" hidden>Mặc định</span>
+                          <span class="byok-key-badge" data-key-status="openrouter">Chưa có</span>
+                        </div>
+                      </div>
+                      <div class="key-input-wrap">
+                        <input type="password" class="field-input" id="pref-api-key-openrouter" data-api-key-input="openrouter" autocomplete="off" spellcheck="false" placeholder="sk-or-…" />
+                      </div>
+                      <div class="byok-key-actions">
+                        <button type="button" class="btn-mini" data-key-toggle="openrouter" aria-pressed="false">Hiện</button>
+                        <button type="button" class="btn-mini" data-key-test="openrouter">Thử</button>
+                        <button type="button" class="btn-mini byok-key-del" data-key-clear="openrouter">Xóa</button>
+                      </div>
+                    </div>
+
+                    <div class="byok-key-card" data-key-provider="openai">
+                      <div class="byok-key-head">
+                        <label for="pref-api-key-openai"><strong>OpenAI</strong></label>
+                        <div class="byok-key-badges">
+                          <span class="byok-key-default" data-key-default="openai" hidden>Mặc định</span>
+                          <span class="byok-key-badge" data-key-status="openai">Chưa có</span>
+                        </div>
+                      </div>
+                      <div class="key-input-wrap">
+                        <input type="password" class="field-input" id="pref-api-key-openai" data-api-key-input="openai" autocomplete="off" spellcheck="false" placeholder="sk-…" />
+                      </div>
+                      <div class="byok-key-actions">
+                        <button type="button" class="btn-mini" data-key-toggle="openai" aria-pressed="false">Hiện</button>
+                        <button type="button" class="btn-mini" data-key-test="openai">Thử</button>
+                        <button type="button" class="btn-mini byok-key-del" data-key-clear="openai">Xóa</button>
+                      </div>
+                    </div>
+                  </div>
                 </li>
 
                 <li class="settings-row">
@@ -1187,6 +1260,7 @@
     <div class="detail-primary-actions">
       <button type="button" class="btn-primary" id="btn-detail-read">Đọc tiếp</button>
       <button type="button" class="btn-mini" id="btn-detail-glossary">Glossary</button>
+      <button type="button" class="btn-mini" id="btn-detail-tr-profile">Dịch AI</button>
       <button type="button" class="btn-mini" id="btn-detail-edit-toggle" aria-expanded="false" aria-controls="detail-edit-form">Sửa</button>
     </div>
 
@@ -1282,6 +1356,55 @@
       <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
     </div>
     <p class="tr-privacy-note gl-privacy-note">Chỉ gửi các mục xuất hiện trong đoạn đang dịch để giữ nhất quán tên riêng và tiết kiệm token.</p>
+  </aside>
+
+  <!-- 3-Tier Per-Book / Per-Series AI Translation Profile Sheet (Phase 9 · Step 9.3) -->
+  <div class="u336-backdrop tr-profile-backdrop" id="tr-profile-backdrop"></div>
+  <aside class="ux u336-sheet tr-profile-sheet" id="translate-profile-sheet" role="dialog" aria-modal="true" aria-labelledby="tr-profile-title">
+    <div class="u336-handle" aria-hidden="true"></div>
+    <div class="u336-head">
+      <strong id="tr-profile-title">Cấu hình dịch AI</strong>
+      <button type="button" class="btn-mini" id="btn-tr-profile-close">Xong</button>
+    </div>
+    <p class="tr-profile-sub" id="tr-profile-sub"></p>
+    <p class="tr-profile-inherit-note" id="tr-profile-inherit-note"></p>
+    <p class="tr-profile-key-warn" id="tr-profile-key-warn" hidden role="alert"></p>
+
+    <form class="tr-profile-form" id="tr-profile-form">
+      <div class="tr-profile-field">
+        <label for="tr-profile-provider"><strong>Nguồn dịch / Model AI</strong></label>
+        <select class="field-input" id="tr-profile-provider"></select>
+      </div>
+      <div class="tr-profile-field">
+        <label for="tr-profile-model"><strong>Tên model (tùy chọn)</strong></label>
+        <input type="text" class="field-input" id="tr-profile-model" autocomplete="off" spellcheck="false" maxlength="120" />
+        <small id="tr-profile-model-hint"></small>
+      </div>
+      <div class="tr-profile-field">
+        <label for="tr-profile-src"><strong>Ngôn ngữ nguồn → đích</strong></label>
+        <div class="lang-pair">
+          <select class="field-input field-input--compact" id="tr-profile-src" aria-label="Ngôn ngữ nguồn"></select>
+          <span class="lang-arrow" aria-hidden="true">→</span>
+          <select class="field-input field-input--compact" id="tr-profile-dst" aria-label="Ngôn ngữ đích"></select>
+        </div>
+      </div>
+      <div class="tr-profile-field">
+        <label for="tr-profile-genre"><strong>Preset văn phong thể loại</strong></label>
+        <select class="field-input" id="tr-profile-genre"></select>
+      </div>
+      <div class="tr-profile-field">
+        <div class="tr-profile-label-row">
+          <label for="tr-profile-style"><strong>Ghi chú văn phong riêng</strong></label>
+          <span class="tr-profile-count" id="tr-profile-style-count">0/300</span>
+        </div>
+        <textarea class="field-input tr-profile-style" id="tr-profile-style" rows="3" maxlength="300" placeholder="Ví dụ: Giữ xưng hô ta/ngươi, không dịch tên chiêu thức sang tiếng Anh…"></textarea>
+      </div>
+      <p class="tr-privacy-note">Chỉ lưu thiết lập văn phong/model phi bí mật. Khóa API luôn ở <code>localStorage['ttv.apiKeys']</code> trên máy bạn. Không xóa cache bản dịch cũ.</p>
+      <div class="tr-profile-actions">
+        <button type="button" class="btn-mini" id="btn-tr-profile-reset">Đặt lại về kế thừa</button>
+        <button type="submit" class="btn-primary btn-primary--sm" id="btn-tr-profile-save">Lưu cấu hình</button>
+      </div>
+    </form>
   </aside>
 
   <!-- Source JSON Editor Modal (Phase 7 · Step 7.3) -->

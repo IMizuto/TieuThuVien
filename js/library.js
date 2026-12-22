@@ -33,6 +33,8 @@ import {
   extractCoverFromBookFile,
   imageFileToCoverDataUrl
 } from './covers.js';
+import { resolveEffectiveTranslatePrefs } from './translate.js';
+import { formatTranslateChipLabel } from './translate-profile.js';
 
 export const LIBRARY_PREFS_KEY = 'ttv.libraryPrefs';
 export const SYSTEM_SHELVES = [
@@ -450,6 +452,7 @@ export function createLibrary({
   onOpenBook,
   onOpenSeries,
   onOpenGlossary,
+  onOpenTranslateProfile,
   onBooksChange,
   onToast,
   onToastUndo,
@@ -1523,6 +1526,7 @@ export function createLibrary({
     const favBtn = document.getElementById('btn-detail-fav');
     const readBtn = document.getElementById('btn-detail-read');
     const glBtn = document.getElementById('btn-detail-glossary');
+    const trProfileBtn = document.getElementById('btn-detail-tr-profile');
     const editToggle = document.getElementById('btn-detail-edit-toggle');
     const editForm = document.getElementById('detail-edit-form');
     const editTitle = document.getElementById('detail-edit-title');
@@ -1696,6 +1700,20 @@ export function createLibrary({
         pgChip.className = 'chip';
         pgChip.textContent = isSeries ? `${data.books.length} tập · ${pct}%` : `Đã đọc ${pct}%`;
         badgesEl.append(pgChip);
+        const parentSeries = !isSeries && data.book?.seriesId
+          ? cachedSeries.find((s) => s.id === data.book.seriesId) || null
+          : null;
+        const effTr = resolveEffectiveTranslatePrefs({
+          seriesMeta: isSeries ? data.series : parentSeries,
+          bookMeta: isSeries ? null : data.book
+        });
+        const aiChipLabel = formatTranslateChipLabel(effTr);
+        if (aiChipLabel) {
+          const aiChip = document.createElement('span');
+          aiChip.className = 'chip detail-chip-ai';
+          aiChip.textContent = aiChipLabel;
+          badgesEl.append(aiChip);
+        }
       }
       if (favBtn) {
         favBtn.setAttribute('aria-pressed', String(data.favorite));
@@ -1969,6 +1987,19 @@ export function createLibrary({
       if (!data) return;
       if (data.kind === 'series') onOpenGlossary?.({ scope: 'series', seriesId: data.id });
       else onOpenGlossary?.({ scope: 'book', bookId: data.id, seriesId: data.book?.seriesId || null });
+    });
+
+    trProfileBtn?.addEventListener('click', () => {
+      const data = getEntryData();
+      if (!data) return;
+      if (data.kind === 'series') {
+        onOpenTranslateProfile?.({ kind: 'series', id: data.id, seriesMeta: data.series });
+      } else {
+        const parentSeries = data.book?.seriesId
+          ? cachedSeries.find((s) => s.id === data.book.seriesId) || null
+          : null;
+        onOpenTranslateProfile?.({ kind: 'book', id: data.id, bookMeta: data.book, seriesMeta: parentSeries });
+      }
     });
 
     editToggle?.addEventListener('click', () => {

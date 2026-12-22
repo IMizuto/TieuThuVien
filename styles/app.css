@@ -637,6 +637,100 @@ button {
   min-width: 0;
 }
 
+.byok-keys-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.byok-key-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--space-3);
+  border-radius: 14px;
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+
+.byok-key-card.is-active {
+  border-color: var(--accent);
+}
+
+.byok-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.byok-key-head label {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.byok-key-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.byok-key-default,
+.byok-key-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-chip);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.byok-key-default {
+  background: var(--bg-chip);
+  color: var(--ink-secondary);
+  border: 1px solid var(--line-hairline);
+}
+
+.byok-key-default[hidden] {
+  display: none;
+}
+
+.byok-key-badge {
+  background: var(--bg-chip);
+  color: var(--ink-tertiary);
+}
+
+.byok-key-badge.is-saved {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.byok-key-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.byok-key-actions .btn-mini {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+  background: var(--bg-page);
+}
+
+.byok-key-del {
+  margin-left: auto;
+  color: var(--flag);
+}
+
+.byok-key-del:disabled {
+  color: var(--ink-tertiary);
+}
+
 .lang-pair {
   display: flex;
   flex-wrap: wrap;

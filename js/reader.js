@@ -8,7 +8,7 @@
  *    #275 Scroll-following TOC & Bookmarks drawer, #058 Ambient hairline progress footer.
  */
 
-import { updateBook, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters } from './db.js';
+import { updateBook, getSeries, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters } from './db.js';
 import { getTranslatePrefs } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
@@ -243,6 +243,7 @@ export function createReader({
   onThemeChange,
   onFontSizeChange,
   onBack,
+  onOpenTranslateProfile,
   onToast
 }) {
   // Fullscreen HUD & interactive chrome refs
@@ -2035,8 +2036,10 @@ export function createReader({
               : 'foliate';
 
     const bookmarks = await listBookmarks(meta.id).catch(() => []);
+    const seriesMeta = meta.seriesId ? await getSeries(meta.seriesId).catch(() => null) : null;
     active = {
       meta,
+      seriesMeta,
       mode,
       prefs: {
         theme: prefs.theme || 'light',
@@ -2167,6 +2170,9 @@ export function createReader({
     getHighlights: () => (active?.bookmarks || []).filter((b) => b.kind === 'highlight'),
     onOpenGlossary: (opts) => {
       glossary?.open(opts || {});
+    },
+    onOpenTranslateProfile: (opts) => {
+      onOpenTranslateProfile?.(opts || {});
     },
     getGlossaryCount: () => glossary?.getActiveCount?.() || 0,
     onGlossaryUpdated: () => {
@@ -2390,6 +2396,16 @@ export function createReader({
     toggleBookmark,
     applyAppearance,
     openGlossary: (opts) => glossary?.open(opts || {}),
+    syncTranslateContext: ({ kind, id, record } = {}) => {
+      if (!active || !record) return;
+      if (kind === 'book' && active.meta?.id === id) {
+        active.meta = { ...active.meta, translatePrefs: record.translatePrefs ?? null };
+        bilingual?.syncSheetUI?.();
+      } else if (kind === 'series' && active.meta?.seriesId === id) {
+        active.seriesMeta = record;
+        bilingual?.syncSheetUI?.();
+      }
+    },
     getActive: () => active,
     handleBack: () => {
       if (aaSheetEl?.classList.contains('is-open') || trSheetEl?.classList.contains('is-open') || drawerEl?.classList.contains('is-open') || glossary?.isOpen?.()) {

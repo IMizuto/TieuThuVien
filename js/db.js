@@ -13,8 +13,48 @@ const FP_CHUNK_BYTES = 65536;
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
 export const BOOK_STATUSES = ['unread', 'reading', 'completed', 'paused'];
 export const SERIES_STATUSES = ['ongoing', 'completed', 'paused'];
+export const TRANSLATE_PROVIDER_IDS = ['free', 'openrouter', 'gemini', 'deepseek', 'openai', 'ollama'];
+export const TRANSLATE_GENRE_IDS = ['default', 'light-novel', 'xianxia', 'modern-zh', 'western-fantasy', 'nonfiction'];
+export const MAX_STYLE_NOTE_LEN = 300;
 export const SERIES_GLOSSARY_PREFIX = 'series:';
 const TRANSIENT_TR_RE = /^(Đang dịch|Đang thử lại|Lỗi dịch|Lỗi:)/i;
+
+/**
+ * Normalize per-book / per-series non-secret translation preferences (Luật 91/2025/QH15).
+ * Whitelists only safe metadata fields and strips any secret-like keys (apiKey/token/secret...).
+ * Returns `null` when no effective override is set.
+ */
+export function normalizeBookTranslatePrefs(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+
+  if (typeof raw.provider === 'string') {
+    const p = raw.provider.trim().toLowerCase();
+    if (TRANSLATE_PROVIDER_IDS.includes(p)) out.provider = p;
+  }
+  if (typeof raw.model === 'string') {
+    const m = raw.model.trim().slice(0, 120);
+    if (m) out.model = m;
+  }
+  if (typeof raw.sourceLang === 'string') {
+    const sl = raw.sourceLang.trim().toLowerCase().slice(0, 16);
+    if (sl) out.sourceLang = sl;
+  }
+  if (typeof raw.targetLang === 'string') {
+    const tl = raw.targetLang.trim().toLowerCase().slice(0, 16);
+    if (tl && tl !== 'auto') out.targetLang = tl;
+  }
+  if (typeof raw.genre === 'string') {
+    const g = raw.genre.trim().toLowerCase();
+    if (TRANSLATE_GENRE_IDS.includes(g)) out.genre = g;
+  }
+  if (typeof raw.styleNote === 'string') {
+    const note = raw.styleNote.replace(/\r\n?/g, '\n').trim().slice(0, MAX_STYLE_NOTE_LEN);
+    if (note) out.styleNote = note;
+  }
+
+  return Object.keys(out).length ? out : null;
+}
 
 export function seriesGlossaryScope(seriesId) {
   if (!seriesId) return null;
@@ -65,6 +105,7 @@ export function normalizeBookMeta(meta, now = Date.now()) {
     volumeOrder: Number.isFinite(volNum) ? volNum : null,
     favorite: Boolean(meta.favorite),
     status: BOOK_STATUSES.includes(meta.status) ? meta.status : inferBookStatus(meta.progress),
+    translatePrefs: normalizeBookTranslatePrefs(meta.translatePrefs),
     updatedAt: meta.updatedAt || meta.lastOpenedAt || meta.addedAt || now
   };
 }
@@ -97,6 +138,7 @@ export function normalizeSeriesRecord(series, now = Date.now()) {
     status: SERIES_STATUSES.includes(series.status) ? series.status : 'ongoing',
     favorite: Boolean(series.favorite),
     shelfIds: dedupeStringIds(series.shelfIds),
+    translatePrefs: normalizeBookTranslatePrefs(series.translatePrefs),
     createdAt: Number(series.createdAt) || Number(series.updatedAt) || now,
     updatedAt: Number(series.updatedAt) || now
   };
@@ -1390,6 +1432,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
       const locTs = Number(loc.updatedAt || loc.createdAt || 0);
       const incTs = Number(inc.updatedAt || inc.createdAt || 0);
       const incWins = incTs > locTs;
+      const hasIncTrPrefs = Object.prototype.hasOwnProperty.call(incRaw || {}, 'translatePrefs');
       const merged = normalizeSeriesRecord({
         ...loc,
         ...(incWins ? inc : {}),
@@ -1400,6 +1443,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
         status: incWins ? inc.status : loc.status,
         favorite: incWins ? inc.favorite : loc.favorite,
         shelfIds: incWins ? inc.shelfIds : loc.shelfIds,
+        translatePrefs: (incWins && hasIncTrPrefs) ? inc.translatePrefs : (loc.translatePrefs ?? null),
         coverDataUrl: (incWins ? inc.coverDataUrl : loc.coverDataUrl) || loc.coverDataUrl || inc.coverDataUrl || '',
         createdAt: Math.min(loc.createdAt || inc.createdAt, inc.createdAt || loc.createdAt),
         updatedAt: incWins ? incTs : locTs
@@ -1457,6 +1501,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     const hasIncSeries = Object.prototype.hasOwnProperty.call(inc, 'seriesId');
     const hasIncFav = Object.prototype.hasOwnProperty.call(inc, 'favorite');
     const hasIncStatus = BOOK_STATUSES.includes(inc.status);
+    const hasIncTrPrefs = Object.prototype.hasOwnProperty.call(inc, 'translatePrefs');
     const remappedIncShelves = hasIncShelves ? remapShelfIds(inc.shelfIds) : [];
     const remappedIncSeriesId = inc.seriesId ? remapSeriesId(String(inc.seriesId).trim()) : null;
 
@@ -1485,6 +1530,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
         volumeOrder: (incWins && hasIncSeries) ? (inc.volumeOrder ?? null) : (loc.volumeOrder ?? null),
         favorite: (incWins && hasIncFav) ? Boolean(inc.favorite) : Boolean(loc.favorite),
         status: (incWins && hasIncStatus) ? inc.status : (BOOK_STATUSES.includes(loc.status) ? loc.status : inferBookStatus(mergedProgress)),
+        translatePrefs: (incWins && hasIncTrPrefs) ? normalizeBookTranslatePrefs(inc.translatePrefs) : (loc.translatePrefs ?? null),
         updatedAt: incWins ? (inc.updatedAt || inc.lastOpenedAt || inc.addedAt || locTs) : (loc.updatedAt || loc.lastOpenedAt || loc.addedAt || incTs)
       }, now);
       indexBook(merged);

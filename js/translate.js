@@ -6,7 +6,7 @@
  *  - Durable cache in IndexedDB (`ttv-db v3` `translations` store):
  *      key = `${bookId}::${chapterId}::${id}` (independent of provider/model/glossaryHash).
  *      Saves immediately after every batch; never stores transient loading/error text.
- *  - Batching (15-25 segments / ~1200-2000 chars), FIFO queue with pacing (4-6s),
+ *  - Batching (25-35 segments / ~2600-3200 chars), FIFO queue with pacing (6s default, <= 10 RPM),
  *    retry backoff (2s -> 4s -> 8s), fallback model chain, Gemini responseSchema + thinkingConfig.
  */
 
@@ -21,8 +21,12 @@ import {
   makeChapterKey,
   makeSegmentKey,
   isTransientTranslationText,
-  GLOSSARY_TYPES
+  GLOSSARY_TYPES,
+  TRANSLATE_GENRE_IDS,
+  MAX_STYLE_NOTE_LEN,
+  normalizeBookTranslatePrefs
 } from './db.js';
+export { TRANSLATE_GENRE_IDS, MAX_STYLE_NOTE_LEN, normalizeBookTranslatePrefs };
 import {
   getEffectiveGlossaryForBook,
   filterRelevantGlossary,
@@ -49,7 +53,7 @@ export const PROVIDERS = {
     label: 'OpenRouter (BYOK)',
     needsKey: true,
     isLLM: true,
-    defaultModel: 'google/gemini-2.0-flash-lite-001',
+    defaultModel: 'google/gemini-3.5-flash-lite',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions'
   },
   gemini: {
@@ -57,7 +61,7 @@ export const PROVIDERS = {
     label: 'Google Gemini (BYOK)',
     needsKey: true,
     isLLM: true,
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/models'
   },
   deepseek: {
@@ -99,13 +103,93 @@ export const LANG_LABELS = {
   es: 'Tiếng Tây Ban Nha'
 };
 
+export const GENRE_PRESETS = {
+  default: {
+    id: 'default',
+    label: 'Văn học chung',
+    shortLabel: 'Văn học',
+    promptRule: ''
+  },
+  'light-novel': {
+    id: 'light-novel',
+    label: 'Light Novel / Isekai',
+    shortLabel: 'Light Novel',
+    promptRule: 'Văn phong Light Novel/Isekai trẻ trung, tự nhiên, mạch lạc; giữ nhịp hội thoại sinh động và sắc thái nhân vật, chuyển ngữ tên kỹ năng/hệ thống gọn gàng, tránh Hán-Việt nặng nề.'
+  },
+  xianxia: {
+    id: 'xianxia',
+    label: 'Tiên hiệp / Huyền huyễn',
+    shortLabel: 'Tiên hiệp',
+    promptRule: 'Văn phong cổ trang tiên hiệp/kiếm hiệp mượt mà: dùng từ Hán-Việt chuẩn xác cho cảnh giới, công pháp, đan dược, tông môn; giữ xưng hô cổ (ta/ngươi, tại hạ, đạo hữu, tiền bối, sư tôn).'
+  },
+  'modern-zh': {
+    id: 'modern-zh',
+    label: 'Đô thị / Hiện đại Trung',
+    shortLabel: 'Đô thị',
+    promptRule: 'Văn phong hiện đại đời thường, câu gọn gàng, tự nhiên; xưng hô đúng vai vế tuổi tác và bối cảnh công sở/học đường (tôi/cậu, anh/em, cháu/bác), hạn chế lạm dụng Hán-Việt thô cứng.'
+  },
+  'western-fantasy': {
+    id: 'western-fantasy',
+    label: 'Kỳ huyễn Tây phương',
+    shortLabel: 'Kỳ huyễn',
+    promptRule: 'Văn phong sử thi kỳ huyễn phương Tây trang trọng, giàu hình ảnh; giữ nguyên hoặc chuyển ngữ nhất quán tên riêng/địa danh/chức tước (hiệp sĩ, pháp sư, lãnh chúa, vương quốc), xưng hô rõ tôn ti.'
+  },
+  nonfiction: {
+    id: 'nonfiction',
+    label: 'Phi hư cấu / Học thuật',
+    shortLabel: 'Phi hư cấu',
+    promptRule: 'Văn phong rõ ràng, khách quan, mạch lạc và chính xác thuật ngữ chuyên môn; tránh thêm thắt cảm xúc hay bay bổng không có trong nguyên bản.'
+  }
+};
+
+export function getGenrePreset(genreId = 'default') {
+  const key = String(genreId || '').trim().toLowerCase();
+  return GENRE_PRESETS[key] || GENRE_PRESETS.default;
+}
+
+export function normalizeStyleNote(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\r\n?/g, '\n').trim().slice(0, MAX_STYLE_NOTE_LEN);
+}
+
+export function buildStyleInstruction({ genre = 'default', styleNote = '' } = {}) {
+  const parts = [];
+  const preset = getGenrePreset(genre);
+  if (preset.promptRule) parts.push(`Thể loại (${preset.label}): ${preset.promptRule}`);
+  const note = normalizeStyleNote(styleNote);
+  if (note) parts.push(`Ghi chú văn phong riêng: ${note}`);
+  return parts.join(' ');
+}
+
 export const DEFAULT_FALLBACK_MODELS = {
-  gemini: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite'],
-  openrouter: [],
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+  openrouter: ['google/gemini-3.5-flash-lite', 'google/gemini-2.5-flash-lite'],
   deepseek: [],
   openai: [],
   ollama: []
 };
+
+export const RETIRED_MODEL_MIGRATIONS = {
+  gemini: {
+    'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash-lite-001': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash': 'gemini-3.5-flash-lite',
+    'gemini-2.0-flash-001': 'gemini-3.5-flash-lite',
+    'gemini-2.5-flash': 'gemini-3.5-flash-lite'
+  },
+  openrouter: {
+    'google/gemini-2.0-flash-lite-001': 'google/gemini-3.5-flash-lite',
+    'google/gemini-2.0-flash-001': 'google/gemini-3.5-flash-lite'
+  }
+};
+
+export function migrateRetiredModel(provider, model) {
+  const clean = String(model ?? '').trim();
+  if (!clean) return '';
+  const map = RETIRED_MODEL_MIGRATIONS[provider];
+  if (!map) return clean;
+  return map[clean.toLowerCase()] || clean;
+}
 
 export const DEFAULT_RETRY_DELAYS = [2000, 4000, 8000];
 
@@ -146,7 +230,7 @@ const DEFAULT_TR_PREFS = {
   targetLang: 'vi',
   ollamaUrl: 'http://127.0.0.1:11434',
   autoLearnGlossary: true,
-  batchDelayMs: 4500,
+  batchDelayMs: 6000,
   models: {
     openrouter: PROVIDERS.openrouter.defaultModel,
     gemini: PROVIDERS.gemini.defaultModel,
@@ -156,7 +240,7 @@ const DEFAULT_TR_PREFS = {
   },
   fallbackModels: {
     gemini: [...DEFAULT_FALLBACK_MODELS.gemini],
-    openrouter: [],
+    openrouter: [...DEFAULT_FALLBACK_MODELS.openrouter],
     deepseek: [],
     openai: [],
     ollama: []
@@ -179,14 +263,14 @@ function safeStorageSet(key, value) {
   } catch (_) {}
 }
 
-function normalizeModelList(raw) {
+function normalizeModelList(raw, provider = '') {
   const arr = Array.isArray(raw)
     ? raw
     : (typeof raw === 'string' ? raw.split(/[,\r\n;]+/) : []);
   const seen = new Set();
   const out = [];
   for (const item of arr) {
-    const clean = String(item ?? '').trim();
+    const clean = migrateRetiredModel(provider, item);
     if (!clean) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
@@ -206,9 +290,9 @@ function normalizeFallbackMap(savedMap = {}, baseMap = DEFAULT_TR_PREFS.fallback
   const out = {};
   for (const pid of Object.keys(DEFAULT_FALLBACK_MODELS)) {
     if (savedMap && Object.prototype.hasOwnProperty.call(savedMap, pid) && savedMap[pid] !== undefined) {
-      out[pid] = normalizeModelList(savedMap[pid]);
+      out[pid] = normalizeModelList(savedMap[pid], pid);
     } else {
-      out[pid] = normalizeModelList(baseMap[pid] ?? DEFAULT_FALLBACK_MODELS[pid]);
+      out[pid] = normalizeModelList(baseMap[pid] ?? DEFAULT_FALLBACK_MODELS[pid], pid);
     }
   }
   return out;
@@ -223,6 +307,13 @@ export function getTranslatePrefs() {
   const provider = PROVIDERS[saved.provider]
     ? saved.provider
     : (PROVIDERS[legacy.provider] ? legacy.provider : DEFAULT_TR_PREFS.provider);
+  const mergedModels = {
+    ...DEFAULT_TR_PREFS.models,
+    ...(saved.models || {})
+  };
+  for (const pid of Object.keys(mergedModels)) {
+    mergedModels[pid] = migrateRetiredModel(pid, mergedModels[pid]);
+  }
   return {
     provider,
     sourceLang: saved.sourceLang || DEFAULT_TR_PREFS.sourceLang,
@@ -232,10 +323,7 @@ export function getTranslatePrefs() {
       ? DEFAULT_TR_PREFS.autoLearnGlossary
       : Boolean(saved.autoLearnGlossary),
     batchDelayMs: clampDelayMs(saved.batchDelayMs, DEFAULT_TR_PREFS.batchDelayMs),
-    models: {
-      ...DEFAULT_TR_PREFS.models,
-      ...(saved.models || {})
-    },
+    models: mergedModels,
     fallbackModels: normalizeFallbackMap(saved.fallbackModels, DEFAULT_TR_PREFS.fallbackModels)
   };
 }
@@ -287,16 +375,90 @@ export function setApiKey(provider, value) {
   safeStorageSet(API_KEYS_STORAGE, JSON.stringify(keys));
 }
 
-/** Resolve ordered unique fallback model chain `[primary, ...fallbacks]`. */
+/** Resolve ordered unique fallback model chain `[primary, ...fallbacks]` strictly within one provider. */
 export function resolveFallbackChain(prefs, provider, overrideModel = '', overrideFallbacks = null) {
   const info = PROVIDERS[provider];
   if (!info?.isLLM) return [''];
-  const primary = String(overrideModel || prefs?.models?.[provider] || info.defaultModel || '').trim();
+  const primary = migrateRetiredModel(provider, overrideModel || prefs?.models?.[provider] || info.defaultModel || '');
   const extraRaw = overrideFallbacks !== null && overrideFallbacks !== undefined
     ? overrideFallbacks
     : (prefs?.fallbackModels?.[provider] ?? DEFAULT_FALLBACK_MODELS[provider] ?? []);
-  const extras = normalizeModelList(extraRaw);
-  return normalizeModelList([primary, ...extras]);
+  const extras = normalizeModelList(extraRaw, provider);
+  return normalizeModelList([primary, ...extras], provider);
+}
+
+/**
+ * Resolve effective 3-tier translation settings: `book > series > global`.
+ * - Never carries a model from one provider over to a different provider.
+ * - Never silently falls back across providers (missing key still throws for the effective provider).
+ * - Never reads or merges API keys into the returned object.
+ */
+export function resolveEffectiveTranslatePrefs({
+  globalPrefs = null,
+  seriesMeta = null,
+  bookMeta = null
+} = {}) {
+  const base = globalPrefs || getTranslatePrefs();
+  const seriesPrefs = normalizeBookTranslatePrefs(seriesMeta?.translatePrefs ?? seriesMeta) || {};
+  const bookPrefs = normalizeBookTranslatePrefs(bookMeta?.translatePrefs ?? bookMeta) || {};
+
+  const pickField = (field, fallbackVal, validator = null) => {
+    const ok = (v) => v !== undefined && v !== null && v !== '' && (!validator || validator(v));
+    if (ok(bookPrefs[field])) return { value: bookPrefs[field], source: 'book' };
+    if (ok(seriesPrefs[field])) return { value: seriesPrefs[field], source: 'series' };
+    return { value: fallbackVal, source: 'global' };
+  };
+
+  const providerPick = pickField('provider', PROVIDERS[base.provider] ? base.provider : DEFAULT_TR_PREFS.provider, (p) => Boolean(PROVIDERS[p]));
+  const provider = providerPick.value;
+  const sourceLangPick = pickField('sourceLang', base.sourceLang || DEFAULT_TR_PREFS.sourceLang);
+  const targetLangPick = pickField('targetLang', base.targetLang || DEFAULT_TR_PREFS.targetLang, (l) => l !== 'auto');
+  const genrePick = pickField('genre', 'default', (g) => Boolean(GENRE_PRESETS[g]));
+  const styleNotePick = pickField('styleNote', '');
+
+  let model = '';
+  let modelSource = 'global';
+  if (PROVIDERS[provider]?.isLLM) {
+    const seriesMatchesProvider = !seriesPrefs.provider || seriesPrefs.provider === provider;
+    if (bookPrefs.model) {
+      model = migrateRetiredModel(provider, bookPrefs.model);
+      modelSource = 'book';
+    } else if (seriesPrefs.model && seriesMatchesProvider) {
+      model = migrateRetiredModel(provider, seriesPrefs.model);
+      modelSource = 'series';
+    } else {
+      model = migrateRetiredModel(provider, base.models?.[provider] || PROVIDERS[provider].defaultModel || '');
+      modelSource = 'global';
+    }
+  }
+
+  const hasBookOverride = Object.keys(bookPrefs).length > 0;
+  const hasSeriesOverride = Object.keys(seriesPrefs).length > 0;
+
+  return {
+    provider,
+    model,
+    sourceLang: sourceLangPick.value,
+    targetLang: targetLangPick.value,
+    genre: genrePick.value,
+    styleNote: normalizeStyleNote(styleNotePick.value),
+    ollamaUrl: (base.ollamaUrl || DEFAULT_TR_PREFS.ollamaUrl).replace(/\/+$/, ''),
+    batchDelayMs: clampDelayMs(base.batchDelayMs, DEFAULT_TR_PREFS.batchDelayMs),
+    autoLearnGlossary: base.autoLearnGlossary === undefined
+      ? DEFAULT_TR_PREFS.autoLearnGlossary
+      : Boolean(base.autoLearnGlossary),
+    fallbackModels: normalizeFallbackMap(base.fallbackModels, DEFAULT_TR_PREFS.fallbackModels),
+    sources: {
+      provider: providerPick.source,
+      model: modelSource,
+      sourceLang: sourceLangPick.source,
+      targetLang: targetLangPick.source,
+      genre: genrePick.source,
+      styleNote: styleNotePick.source
+    },
+    hasBookOverride,
+    hasSeriesOverride
+  };
 }
 
 /** Deterministic dual FNV-1a 32-bit hash (pure JS, works in any context without crypto.subtle). */
@@ -418,10 +580,10 @@ function isJsonFormatError(status, detail = '') {
  * Oversized single items still become a 1-item batch so loops never stall.
  */
 export function chunkItemsForBatch(items = [], opts = {}) {
-  const minItems = Math.max(1, Number(opts.minItems) || 15);
-  const maxItems = Math.max(minItems, Number(opts.maxItems) || 25);
-  const targetChars = Math.max(200, Number(opts.targetChars) || 1600);
-  const maxChars = Math.max(targetChars, Number(opts.maxChars) || 2000);
+  const minItems = Math.max(1, Number(opts.minItems) || 25);
+  const maxItems = Math.max(minItems, Number(opts.maxItems) || 35);
+  const targetChars = Math.max(200, Number(opts.targetChars) || 2600);
+  const maxChars = Math.max(targetChars, Number(opts.maxChars) || 3200);
 
   const chunks = [];
   let cur = [];
@@ -450,10 +612,13 @@ export function buildBatchPromptPayload({
   glossary = [],
   sourceLang = 'auto',
   targetLang = 'vi',
-  autoLearnGlossary = true
+  autoLearnGlossary = true,
+  genre = 'default',
+  styleNote = ''
 } = {}) {
   const srcDesc = sourceLang && sourceLang !== 'auto' ? (LANG_LABELS[sourceLang] || sourceLang) : 'ngôn ngữ gốc';
   const dstDesc = LANG_LABELS[targetLang] || targetLang;
+  const styleRule = buildStyleInstruction({ genre, styleNote });
 
   const glossaryRule = autoLearnGlossary
     ? 'Trường `new_terms`: CHỈ trích xuất tên riêng/biệt danh/địa danh/tổ chức/kỹ năng/thuật ngữ thế giới riêng MỚI chưa có trong `active_glossary`. Ghi ngắn gọn giới tính, vai vế, kiểu xưng hô vào `note`. CẤM xuất danh từ chung thông thường.'
@@ -461,6 +626,7 @@ export function buildBatchPromptPayload({
 
   const systemPrompt = [
     `Bạn là dịch giả văn học chuyên nghiệp. Hãy dịch chính xác, tự nhiên và giữ đúng giọng văn từ ${srcDesc} sang ${dstDesc}.`,
+    ...(styleRule ? [styleRule] : []),
     'Đầu vào là JSON chứa `items` (mảng `{ id, text }`), tùy chọn `context_prev` (2-3 cặp câu cuối của lô trước) và `active_glossary` (quy ước tên riêng bắt buộc).',
     'CHỈ đọc `context_prev` để giữ mạch xưng hô và ngữ cảnh, TUYỆT ĐỐI không dịch lại hay đưa vào đầu ra.',
     'Giữ đúng mọi `id` từ `items`, KHÔNG gộp đoạn, KHÔNG tách dòng bằng \\n để chia đoạn, KHÔNG trả chuỗi rỗng.',
@@ -757,15 +923,16 @@ function formatGlossaryBlock(glossaryPairs = []) {
   return `\nQuy ước tên riêng & thuật ngữ bắt buộc giữ đúng:\n${lines.join('\n')}`;
 }
 
-function buildSingleSystemPrompt(sourceLang, targetLang, glossaryPairs = []) {
+export function buildSingleSystemPrompt(sourceLang, targetLang, glossaryPairs = [], styleOpts = {}) {
   const srcDesc = sourceLang && sourceLang !== 'auto' ? (LANG_LABELS[sourceLang] || sourceLang) : 'ngôn ngữ gốc';
   const dstDesc = LANG_LABELS[targetLang] || targetLang;
+  const styleRule = buildStyleInstruction(styleOpts);
   const glBlock = formatGlossaryBlock(glossaryPairs);
-  return (
-    `Bạn là dịch giả văn học chuyên nghiệp. Hãy dịch chính xác, tự nhiên và giữ đúng giọng văn từ ${srcDesc} sang ${dstDesc}. ` +
-    'CHỈ trả về bản dịch, không thêm mở đầu, chú thích hay dấu ngoặc kép thừa.' +
-    glBlock
-  );
+  return [
+    `Bạn là dịch giả văn học chuyên nghiệp. Hãy dịch chính xác, tự nhiên và giữ đúng giọng văn từ ${srcDesc} sang ${dstDesc}.`,
+    ...(styleRule ? [styleRule] : []),
+    'CHỈ trả về bản dịch, không thêm mở đầu, chú thích hay dấu ngoặc kép thừa.'
+  ].join(' ') + glBlock;
 }
 
 async function callOpenAICompat({
@@ -980,14 +1147,22 @@ export async function translateText(rawText, opts = {}) {
   if (!text) return { dst: '', fromCache: true, provider: 'free', model: '', fallbackUsed: false, cacheKey: '', manual: false };
 
   const prefs = getTranslatePrefs();
-  const provider = PROVIDERS[opts.provider] ? opts.provider : prefs.provider;
-  const sourceLang = opts.sourceLang || prefs.sourceLang;
-  const targetLang = opts.targetLang || prefs.targetLang;
-  const model = resolveModel(prefs, provider, opts.model);
-  const bookId = opts.bookId || '_global';
+  const effective = resolveEffectiveTranslatePrefs({
+    globalPrefs: prefs,
+    seriesMeta: opts.seriesMeta,
+    bookMeta: opts.bookMeta
+  });
+  const provider = PROVIDERS[opts.provider] ? opts.provider : effective.provider;
+  const sourceLang = opts.sourceLang || effective.sourceLang;
+  const targetLang = opts.targetLang || effective.targetLang;
+  const genre = opts.genre || effective.genre;
+  const styleNote = opts.styleNote !== undefined ? normalizeStyleNote(opts.styleNote) : effective.styleNote;
+  const effectiveModelHint = opts.model || (provider === effective.provider ? effective.model : '');
+  const model = resolveModel(prefs, provider, effectiveModelHint);
+  const bookId = opts.bookId || opts.bookMeta?.id || '_global';
   const chapterId = opts.chapterId ? String(opts.chapterId) : '';
   const segId = opts.id !== undefined && opts.id !== null ? String(opts.id) : '';
-  const ollamaUrl = (opts.ollamaUrl || prefs.ollamaUrl).replace(/\/+$/, '');
+  const ollamaUrl = (opts.ollamaUrl || effective.ollamaUrl).replace(/\/+$/, '');
   const skipCache = Boolean(opts.skipCache);
   const signal = opts.signal;
   const srcHash = hashText(text);
@@ -1051,8 +1226,8 @@ export async function translateText(rawText, opts = {}) {
     fallbackUsed = out.out.fallbackUsed;
   } else {
     const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
-    const systemPrompt = buildSingleSystemPrompt(sourceLang, targetLang, matchedGlossary);
-    const chain = resolveFallbackChain(prefs, provider, opts.model, opts.fallbackModels);
+    const systemPrompt = buildSingleSystemPrompt(sourceLang, targetLang, matchedGlossary, { genre, styleNote });
+    const chain = resolveFallbackChain(prefs, provider, effectiveModelHint, opts.fallbackModels);
     const res = await executeWithRetryAndFallback(
       (m) => invokeLLM({ provider, apiKey, model: m, ollamaUrl, systemPrompt, userPrompt: text, signal, temperature: 0.35 }),
       {
@@ -1100,13 +1275,21 @@ export async function translateBatch(items = [], opts = {}) {
   if (!items.length) return results;
 
   const prefs = getTranslatePrefs();
-  const provider = PROVIDERS[opts.provider] ? opts.provider : prefs.provider;
-  const sourceLang = opts.sourceLang || prefs.sourceLang;
-  const targetLang = opts.targetLang || prefs.targetLang;
-  const model = resolveModel(prefs, provider, opts.model);
-  const bookId = opts.bookId || '_global';
+  const effective = resolveEffectiveTranslatePrefs({
+    globalPrefs: prefs,
+    seriesMeta: opts.seriesMeta,
+    bookMeta: opts.bookMeta
+  });
+  const provider = PROVIDERS[opts.provider] ? opts.provider : effective.provider;
+  const sourceLang = opts.sourceLang || effective.sourceLang;
+  const targetLang = opts.targetLang || effective.targetLang;
+  const genre = opts.genre || effective.genre;
+  const styleNote = opts.styleNote !== undefined ? normalizeStyleNote(opts.styleNote) : effective.styleNote;
+  const effectiveModelHint = opts.model || (provider === effective.provider ? effective.model : '');
+  const model = resolveModel(prefs, provider, effectiveModelHint);
+  const bookId = opts.bookId || opts.bookMeta?.id || '_global';
   const chapterId = opts.chapterId ? String(opts.chapterId) : '';
-  const ollamaUrl = (opts.ollamaUrl || prefs.ollamaUrl).replace(/\/+$/, '');
+  const ollamaUrl = (opts.ollamaUrl || effective.ollamaUrl).replace(/\/+$/, '');
   const signal = opts.signal;
   const skipCache = Boolean(opts.skipCache);
   const batchDelayMs = opts.batchDelayMs === undefined ? prefs.batchDelayMs : clampDelayMs(opts.batchDelayMs, prefs.batchDelayMs);
@@ -1238,7 +1421,7 @@ export async function translateBatch(items = [], opts = {}) {
   }
 
   const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
-  const modelChain = resolveFallbackChain(prefs, provider, opts.model, opts.fallbackModels);
+  const modelChain = resolveFallbackChain(prefs, provider, effectiveModelHint, opts.fallbackModels);
   const chunks = chunkItemsForBatch(pending, opts.chunkOpts);
 
   // Seed rolling context from explicit initialContext or trailing cached segments
@@ -1269,7 +1452,9 @@ export async function translateBatch(items = [], opts = {}) {
       glossary: chunkGlossary,
       sourceLang,
       targetLang,
-      autoLearnGlossary: autoLearn && bookId !== '_global'
+      autoLearnGlossary: autoLearn && bookId !== '_global',
+      genre,
+      styleNote
     });
 
     const { out, model: usedModel } = await executeWithRetryAndFallback(
@@ -1313,7 +1498,7 @@ export async function translateBatch(items = [], opts = {}) {
       if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
       if (batchDelayMs > 0) await sleep(Math.min(batchDelayMs, 2000), signal);
       const singleGlossary = filterRelevantGlossary(item.clean, activeGlossary);
-      const singleSys = buildSingleSystemPrompt(sourceLang, targetLang, singleGlossary);
+      const singleSys = buildSingleSystemPrompt(sourceLang, targetLang, singleGlossary, { genre, styleNote });
       const singleRes = await executeWithRetryAndFallback(
         (m) => invokeLLM({
           provider, apiKey, model: m, ollamaUrl, systemPrompt: singleSys, userPrompt: item.clean, signal, temperature: 0.35
@@ -1371,13 +1556,18 @@ export async function explainTermWithAI(term, contextText = '', opts = {}) {
   const cleanTerm = normalizeText(term).slice(0, 80);
   if (!cleanTerm) throw new Error('Thiếu từ cần giải thích');
   const prefs = getTranslatePrefs();
-  const provider = PROVIDERS[opts.provider] ? opts.provider : prefs.provider;
+  const effective = resolveEffectiveTranslatePrefs({
+    globalPrefs: prefs,
+    seriesMeta: opts.seriesMeta,
+    bookMeta: opts.bookMeta
+  });
+  const provider = PROVIDERS[opts.provider] ? opts.provider : effective.provider;
   if (!PROVIDERS[provider]?.isLLM) {
     throw new Error('Cần chọn nguồn AI (BYOK hoặc Ollama) trong Cài đặt để giải thích theo ngữ cảnh.');
   }
   const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
-  const model = resolveModel(prefs, provider, opts.model);
-  const ollamaUrl = (opts.ollamaUrl || prefs.ollamaUrl).replace(/\/+$/, '');
+  const model = resolveModel(prefs, provider, opts.model || (provider === effective.provider ? effective.model : ''));
+  const ollamaUrl = (opts.ollamaUrl || effective.ollamaUrl).replace(/\/+$/, '');
   const systemPrompt =
     'Bạn là từ điển văn học song ngữ chính xác. Giải thích ngắn gọn từ/cụm từ sang tiếng Việt ' +
     '(gồm âm Hán-Việt nếu là chữ Hán/Nhật, nghĩa chính, sắc thái trong ngữ cảnh nếu có). Trình bày 2–4 dòng súc tích, không markdown.';

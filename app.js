@@ -14,6 +14,7 @@ import {
 } from './js/ui-buttons.js';
 import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
+import { createTranslateProfileSheet } from './js/translate-profile.js';
 import { createExploreController } from './js/web-reader.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
@@ -217,10 +218,8 @@ function initPrefs() {
   const srcLang = document.getElementById('pref-src-lang');
   const dstLang = document.getElementById('pref-dst-lang');
   const byokPanel = document.getElementById('byok-panel');
-  const byokKeyRow = document.getElementById('byok-key-row');
   const byokOllamaRow = document.getElementById('byok-ollama-row');
-  const apiKeyInput = document.getElementById('pref-api-key');
-  const btnToggleKey = document.getElementById('btn-toggle-key');
+  const byokKeyCards = Array.from(document.querySelectorAll('.byok-key-card[data-key-provider]'));
   const modelInput = document.getElementById('pref-model');
   const modelHint = document.getElementById('pref-model-hint');
   const fallbackInput = document.getElementById('pref-fallback-models');
@@ -237,21 +236,80 @@ function initPrefs() {
   if (dstLang) dstLang.value = trPrefs.targetLang;
   if (ollamaUrlInput) ollamaUrlInput.value = trPrefs.ollamaUrl;
 
+  const runProviderTest = async (pid, triggerBtn = null) => {
+    const info = PROVIDERS[pid] || PROVIDERS.free;
+    const keyEl = document.querySelector(`[data-api-key-input="${pid}"]`);
+    if (info.needsKey && keyEl) {
+      setApiKey(pid, keyEl.value);
+      syncApiKeysUI(provider?.value || 'free');
+    }
+    if (pid === (provider?.value || 'free')) {
+      if (info.isLLM && modelInput && modelInput.value.trim()) {
+        saveTranslatePrefs({ models: { [pid]: modelInput.value.trim() } });
+      }
+      if (pid === 'ollama' && ollamaUrlInput) saveTranslatePrefs({ ollamaUrl: ollamaUrlInput.value });
+    }
+
+    const origLabel = triggerBtn?.textContent || '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Đang thử…';
+    }
+    if (testResult) {
+      testResult.hidden = false;
+      testResult.classList.remove('is-error');
+      testResult.textContent = `Đang gửi câu mẫu ngắn tới ${info.label}…`;
+    }
+    const res = await testProvider({
+      provider: pid,
+      targetLang: dstLang?.value || 'vi'
+    });
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origLabel;
+    }
+    if (!testResult) return;
+    if (res.ok) {
+      const fb = res.fallbackUsed ? ' · fallback MyMemory' : '';
+      testResult.classList.remove('is-error');
+      testResult.textContent = `[${info.label}] OK (${res.latencyMs} ms${fb}): "${res.sample}"`;
+    } else {
+      testResult.classList.add('is-error');
+      testResult.textContent = `[${info.label}] Lỗi (${res.latencyMs} ms): ${res.error}`;
+    }
+  };
+
+  const syncApiKeysUI = (activeProvider = 'free') => {
+    byokKeyCards.forEach((card) => {
+      const pid = card.dataset.keyProvider;
+      if (!pid) return;
+      const savedKey = getApiKey(pid);
+      const hasKey = Boolean(savedKey);
+      const isDefault = pid === activeProvider;
+      card.classList.toggle('is-active', isDefault);
+      const inputEl = card.querySelector(`[data-api-key-input="${pid}"]`);
+      if (inputEl && document.activeElement !== inputEl) {
+        inputEl.value = savedKey;
+      }
+      const badgeEl = card.querySelector(`[data-key-status="${pid}"]`);
+      if (badgeEl) {
+        badgeEl.textContent = hasKey ? 'Đã lưu' : 'Chưa có';
+        badgeEl.classList.toggle('is-saved', hasKey);
+      }
+      const defEl = card.querySelector(`[data-key-default="${pid}"]`);
+      if (defEl) defEl.hidden = !isDefault;
+      const clearBtn = card.querySelector(`[data-key-clear="${pid}"]`);
+      if (clearBtn) clearBtn.disabled = !hasKey;
+    });
+  };
+
   const syncByokUI = () => {
     const p = provider?.value || 'free';
     const info = PROVIDERS[p] || PROVIDERS.free;
     const curTr = getTranslatePrefs();
     if (byokPanel) byokPanel.hidden = p === 'free';
-    if (byokKeyRow) byokKeyRow.hidden = !info.needsKey;
     if (byokOllamaRow) byokOllamaRow.hidden = p !== 'ollama';
-    if (apiKeyInput) {
-      apiKeyInput.type = 'password';
-      apiKeyInput.value = info.needsKey ? getApiKey(p) : '';
-      if (btnToggleKey) {
-        btnToggleKey.textContent = 'Hiện';
-        btnToggleKey.setAttribute('aria-pressed', 'false');
-      }
-    }
+    syncApiKeysUI(p);
     if (modelInput) {
       modelInput.placeholder = info.defaultModel || 'Mặc định theo nguồn';
       modelInput.value = curTr.models?.[p] || '';
@@ -265,7 +323,7 @@ function initPrefs() {
       fallbackInput.value = (curTr.fallbackModels?.[p] || []).join(', ');
     }
     if (batchDelayInput) {
-      batchDelayInput.value = String(Number(((curTr.batchDelayMs ?? 4500) / 1000).toFixed(1)));
+      batchDelayInput.value = String(Number(((curTr.batchDelayMs ?? 6000) / 1000).toFixed(1)));
     }
     if (autoGlossaryInput) {
       autoGlossaryInput.checked = curTr.autoLearnGlossary !== false;
@@ -297,17 +355,41 @@ function initPrefs() {
   srcLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ nguồn'); });
   dstLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ đích'); });
 
-  apiKeyInput?.addEventListener('change', () => {
-    const p = provider?.value || 'free';
-    setApiKey(p, apiKeyInput.value);
-    showToast(apiKeyInput.value.trim() ? 'Đã lưu API key trên máy này' : 'Đã xóa API key');
-  });
-  btnToggleKey?.addEventListener('click', () => {
-    if (!apiKeyInput) return;
-    const show = apiKeyInput.type === 'password';
-    apiKeyInput.type = show ? 'text' : 'password';
-    btnToggleKey.textContent = show ? 'Ẩn' : 'Hiện';
-    btnToggleKey.setAttribute('aria-pressed', String(show));
+  byokKeyCards.forEach((card) => {
+    const pid = card.dataset.keyProvider;
+    const info = PROVIDERS[pid];
+    if (!pid || !info?.needsKey) return;
+    const inputEl = card.querySelector(`[data-api-key-input="${pid}"]`);
+    const toggleBtn = card.querySelector(`[data-key-toggle="${pid}"]`);
+    const clearBtn = card.querySelector(`[data-key-clear="${pid}"]`);
+    const testBtn = card.querySelector(`[data-key-test="${pid}"]`);
+
+    inputEl?.addEventListener('change', () => {
+      setApiKey(pid, inputEl.value);
+      syncApiKeysUI(provider?.value || 'free');
+      showToast(inputEl.value.trim() ? `Đã lưu API key ${info.label}` : `Đã xóa API key ${info.label}`);
+    });
+    toggleBtn?.addEventListener('click', () => {
+      if (!inputEl) return;
+      const show = inputEl.type === 'password';
+      inputEl.type = show ? 'text' : 'password';
+      toggleBtn.textContent = show ? 'Ẩn' : 'Hiện';
+      toggleBtn.setAttribute('aria-pressed', String(show));
+    });
+    clearBtn?.addEventListener('click', () => {
+      setApiKey(pid, '');
+      if (inputEl) {
+        inputEl.value = '';
+        inputEl.type = 'password';
+      }
+      if (toggleBtn) {
+        toggleBtn.textContent = 'Hiện';
+        toggleBtn.setAttribute('aria-pressed', 'false');
+      }
+      syncApiKeysUI(provider?.value || 'free');
+      showToast(`Đã xóa API key ${info.label}`);
+    });
+    testBtn?.addEventListener('click', () => runProviderTest(pid, testBtn));
   });
 
   modelInput?.addEventListener('change', () => {
@@ -327,7 +409,7 @@ function initPrefs() {
 
   batchDelayInput?.addEventListener('change', () => {
     const raw = Number(batchDelayInput.value);
-    const sec = Number.isFinite(raw) ? Math.max(0, Math.min(15, raw)) : 4.5;
+    const sec = Number.isFinite(raw) ? Math.max(0, Math.min(15, raw)) : 6;
     batchDelayInput.value = String(sec);
     saveTranslatePrefs({ batchDelayMs: Math.round(sec * 1000) });
     showToast(`Đã lưu giãn cách lô: ${sec} giây`);
@@ -343,37 +425,7 @@ function initPrefs() {
     showToast('Đã lưu địa chỉ Ollama');
   });
 
-  btnTest?.addEventListener('click', async () => {
-    const p = provider?.value || 'free';
-    if (PROVIDERS[p]?.needsKey && apiKeyInput) setApiKey(p, apiKeyInput.value);
-    if (PROVIDERS[p]?.isLLM && modelInput && modelInput.value.trim()) {
-      saveTranslatePrefs({ models: { [p]: modelInput.value.trim() } });
-    }
-    if (p === 'ollama' && ollamaUrlInput) saveTranslatePrefs({ ollamaUrl: ollamaUrlInput.value });
-
-    btnTest.disabled = true;
-    btnTest.textContent = 'Đang kiểm tra…';
-    if (testResult) {
-      testResult.hidden = false;
-      testResult.classList.remove('is-error');
-      testResult.textContent = 'Đang gửi câu mẫu ngắn tới nguồn dịch…';
-    }
-    const res = await testProvider({
-      provider: p,
-      targetLang: dstLang?.value || 'vi'
-    });
-    btnTest.disabled = false;
-    btnTest.textContent = 'Kiểm tra nguồn dịch';
-    if (!testResult) return;
-    if (res.ok) {
-      const fb = res.fallbackUsed ? ' · fallback MyMemory' : '';
-      testResult.classList.remove('is-error');
-      testResult.textContent = `OK (${res.latencyMs} ms${fb}): "${res.sample}"`;
-    } else {
-      testResult.classList.add('is-error');
-      testResult.textContent = `Lỗi (${res.latencyMs} ms): ${res.error}`;
-    }
-  });
+  btnTest?.addEventListener('click', () => runProviderTest(provider?.value || 'free', btnTest));
 
   btnClearCache?.addEventListener('click', async () => {
     const count = await getTranslationCacheCount();
@@ -639,6 +691,15 @@ reader = createReader({
       }
     });
   },
+  onOpenTranslateProfile: (opts) => translateProfileSheet?.open(opts),
+  onToast: showToast
+});
+
+const translateProfileSheet = createTranslateProfileSheet({
+  onSaved: ({ kind, id, record }) => {
+    reader?.syncTranslateContext?.({ kind, id, record });
+    library?.refresh?.().catch(() => {});
+  },
   onToast: showToast
 });
 
@@ -748,6 +809,7 @@ const library = createLibrary({
   suggestBarEl: document.getElementById('series-suggest-bar'),
   onOpenBook: openBookInReader,
   onOpenGlossary: (opts) => reader?.openGlossary(opts),
+  onOpenTranslateProfile: (opts) => translateProfileSheet?.open(opts),
   onBooksChange: renderHeroContinue,
   onToast: showToast,
   onToastUndo: showToastUndo,
@@ -1046,6 +1108,10 @@ function initAndroidUpdaterUI() {
 }
 
 window.__ttvHandleBack = () => {
+  if (translateProfileSheet?.isOpen?.()) {
+    translateProfileSheet.close();
+    return true;
+  }
   if (explore?.handleBack?.()) return true;
   if (pasteModal && !pasteModal.hidden) {
     pasteModal.hidden = true;
