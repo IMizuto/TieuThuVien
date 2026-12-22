@@ -1641,11 +1641,26 @@ export function createLibrary({
       if (coverClearBtn) coverClearBtn.hidden = !data.hasOwnCover;
       if (coverRescanBtn) {
         const fmtLower = String(data.format || '').toLowerCase();
-        const canRescan = !isSeries && (
-          (fmtLower === 'web' && Boolean(data.book?.webCoverUrl)) ||
-          (fmtLower !== 'web' && COVER_SCAN_FORMATS.has(fmtLower))
-        );
-        coverRescanBtn.hidden = !canRescan;
+        if (isSeries) {
+          const scannable = data.books.filter((v) => {
+            const vf = String(v.format || '').toLowerCase();
+            return (vf === 'web' && Boolean(v.webCoverUrl)) || (vf !== 'web' && COVER_SCAN_FORMATS.has(vf));
+          });
+          const missing = scannable.filter((v) => !v.coverDataUrl);
+          coverRescanBtn.hidden = scannable.length === 0;
+          if (!coverRescanBtn.disabled) {
+            coverRescanBtn.textContent = missing.length > 0 ? `Quét bìa (${missing.length})` : 'Quét lại bìa';
+          }
+        } else {
+          const canRescan = (
+            (fmtLower === 'web' && Boolean(data.book?.webCoverUrl)) ||
+            (fmtLower !== 'web' && COVER_SCAN_FORMATS.has(fmtLower))
+          );
+          coverRescanBtn.hidden = !canRescan;
+          if (!coverRescanBtn.disabled) {
+            coverRescanBtn.textContent = 'Quét lại bìa';
+          }
+        }
       }
       if (coverBox) {
         coverBox.replaceChildren();
@@ -1720,11 +1735,36 @@ export function createLibrary({
           const vBtn = document.createElement('button');
           vBtn.type = 'button';
           vBtn.className = 'u183-vol-btn';
+
+          const thumb = document.createElement('span');
+          thumb.className = 'u183-thumb';
+          if (vol.coverDataUrl) {
+            const img = document.createElement('img');
+            img.className = 'u183-thumb-img';
+            img.src = vol.coverDataUrl;
+            img.alt = '';
+            img.width = 34;
+            img.height = 51;
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            thumb.append(img);
+          } else {
+            const fb = document.createElement('span');
+            fb.className = `u183-thumb-fb lib-cover-fb ${coverToneMod(vol.format)}`;
+            fb.setAttribute('aria-hidden', 'true');
+            fb.textContent = (vol.format || 'TXT').toUpperCase().slice(0, 4);
+            thumb.append(fb);
+          }
+
+          const vText = document.createElement('span');
+          vText.className = 'u183-vol-text';
           const vTitle = document.createElement('b');
           vTitle.textContent = vol.title;
           const vMeta = document.createElement('small');
           vMeta.textContent = `${(vol.format || 'TXT').toUpperCase()} · ${Math.round((Number(vol.progress) || 0) * 100)}%`;
-          vBtn.append(vTitle, vMeta);
+          vText.append(vTitle, vMeta);
+
+          vBtn.append(thumb, vText);
           vBtn.addEventListener('click', () => {
             close();
             openById(vol.id);
@@ -1812,11 +1852,66 @@ export function createLibrary({
     });
     coverRescanBtn?.addEventListener('click', async () => {
       const data = getEntryData();
-      if (!data || data.kind !== 'book' || !data.book) return;
+      if (!data) return;
+      if (coverRescanBtn.disabled) return;
+      coverRescanBtn.disabled = true;
+
+      if (data.kind === 'series') {
+        const scannable = data.books.filter((v) => {
+          const vf = String(v.format || '').toLowerCase();
+          return (vf === 'web' && Boolean(v.webCoverUrl)) || (vf !== 'web' && COVER_SCAN_FORMATS.has(vf));
+        });
+        const missing = scannable.filter((v) => !v.coverDataUrl);
+        const targets = missing.length > 0 ? missing : scannable;
+        if (!targets.length) {
+          coverRescanBtn.disabled = false;
+          onToast?.('Không có tập nào hỗ trợ quét ảnh bìa');
+          return;
+        }
+        let updated = 0;
+        let failed = 0;
+        const activeSeriesId = data.id;
+        try {
+          for (let i = 0; i < targets.length; i++) {
+            const vol = targets[i];
+            const vf = String(vol.format || '').toLowerCase();
+            coverRescanBtn.textContent = `Quét ${i + 1}/${targets.length}…`;
+            try {
+              const blob = vf === 'web' ? null : await getBookFile(vol.id).catch(() => null);
+              if (vf !== 'web' && !blob) {
+                failed++;
+                continue;
+              }
+              const coverUrl = await extractCoverFromBookFile(blob, vf, vol);
+              if (coverUrl) {
+                await updateBook(vol.id, { coverDataUrl: coverUrl });
+                updated++;
+                if (updated % 3 === 0) await refresh();
+              }
+            } catch (_) {
+              failed++;
+            }
+            if (state?.kind !== 'series' || state?.id !== activeSeriesId) break;
+          }
+          await refresh();
+          if (updated > 0) {
+            onToast?.(`Đã cập nhật ${updated}/${targets.length} ảnh bìa trong bộ`);
+          } else {
+            onToast?.(failed > 0 ? 'Không đọc được tệp sách để quét ảnh bìa' : 'Không tìm thấy ảnh bìa mới trong các tập');
+          }
+        } finally {
+          coverRescanBtn.disabled = false;
+          render();
+        }
+        return;
+      }
+
+      if (data.kind !== 'book' || !data.book) {
+        coverRescanBtn.disabled = false;
+        return;
+      }
       const b = data.book;
       const fmtLower = String(b.format || '').toLowerCase();
-      coverRescanBtn.disabled = true;
-      const prevLabel = coverRescanBtn.textContent;
       coverRescanBtn.textContent = 'Đang quét…';
       try {
         const blob = fmtLower === 'web' ? null : await getBookFile(b.id).catch(() => null);
@@ -1836,7 +1931,7 @@ export function createLibrary({
         onToast?.(err?.message || 'Không quét lại được ảnh bìa');
       } finally {
         coverRescanBtn.disabled = false;
-        coverRescanBtn.textContent = prevLabel || 'Quét lại bìa';
+        render();
       }
     });
     coverClearBtn?.addEventListener('click', async () => {

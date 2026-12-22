@@ -1762,6 +1762,22 @@ body.is-bulk-selecting .u450-top {
 .detail-sheet {
   z-index: 43;
   overscroll-behavior: contain;
+  padding-top: 0;
+}
+
+.detail-sheet .u336-handle {
+  margin: 10px auto 0;
+}
+
+.detail-sheet .u336-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  margin: 0 -20px 14px;
+  padding: 10px 20px;
+  border-radius: 24px 24px 0 0;
+  background: var(--ux-surface);
+  border-bottom: 1px solid var(--line-hairline);
 }
 
 .detail-sheet [hidden] {
@@ -1930,8 +1946,8 @@ body.is-bulk-selecting .u450-top {
 .u183-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 7px;
+  padding: 7px 8px;
   border-radius: 12px;
   background: var(--bg-canvas);
   border: 1px solid var(--line-hairline);
@@ -1939,10 +1955,10 @@ body.is-bulk-selecting .u450-top {
 
 .u183-rank {
   flex: none;
-  width: 22px;
+  width: 18px;
   font-family: var(--font-serif);
   font-style: italic;
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 600;
   text-align: center;
   color: var(--accent);
@@ -1952,16 +1968,67 @@ body.is-bulk-selecting .u450-top {
 .u183-vol-btn {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   border: 0;
   padding: 0;
   background: none;
   text-align: left;
+  cursor: pointer;
+}
+
+.u183-thumb {
+  flex: none;
+  width: 34px;
+  height: 51px;
+  border-radius: var(--radius-thumb);
+  overflow: hidden;
+  border: 1px solid var(--line-hairline);
+  background: var(--backdrop-moss);
+  box-shadow: var(--shadow-card);
+  display: block;
+}
+
+.u183-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.u183-thumb-fb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 2px 2px 2px 5px;
+  font-family: var(--font-sans);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.u183-thumb-fb::before {
+  width: 4px;
+}
+
+.u183-thumb-fb::after {
+  display: none;
+}
+
+.u183-vol-text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .u183-vol-btn b {
   display: block;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.3;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -1970,6 +2037,7 @@ body.is-bulk-selecting .u450-top {
 
 .u183-vol-btn small {
   display: block;
+  margin-top: 2px;
   font-size: 11px;
   color: var(--ink-secondary);
 }
@@ -1982,8 +2050,8 @@ body.is-bulk-selecting .u450-top {
 }
 
 .u183-move {
-  min-width: 34px;
-  min-height: 36px;
+  min-width: 30px;
+  min-height: 34px;
   padding: 0;
   border-radius: 8px;
   border: 1px solid var(--line-strong);
@@ -1999,8 +2067,8 @@ body.is-bulk-selecting .u450-top {
 }
 
 .u183-detach {
-  min-height: 36px;
-  padding: 0 8px;
+  min-height: 34px;
+  padding: 0 7px;
   border-radius: 8px;
   border: 1px solid var(--line-hairline);
   background: var(--bg-well);

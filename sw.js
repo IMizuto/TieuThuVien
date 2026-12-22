@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v41';
+const CACHE_NAME = 'ttv-shell-v42';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
