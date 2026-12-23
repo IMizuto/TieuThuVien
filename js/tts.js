@@ -7,6 +7,7 @@
  */
 
 import { detectSourceLang } from './translate.js';
+import { getTranslationsByChapter, isTransientTranslationText } from './db.js';
 import {
   isAndroidApp,
   getAndroidTtsVoices,
@@ -18,12 +19,20 @@ import {
 const TTS_PREFS_KEY = 'ttv.ttsPrefs';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
-const READ_MODES = ['src', 'dst', 'both'];
-const READ_MODE_LABELS = {
-  src: 'Gốc',
-  dst: 'Dịch',
+export const READ_MODES = ['src', 'dst', 'both'];
+export const READ_MODE_LABELS = {
+  src: 'Chỉ gốc',
+  dst: 'Chỉ dịch',
   both: 'Song ngữ'
 };
+
+export const TTS_STYLE_PRESETS = [
+  { id: 'natural', label: 'Tự nhiên', speed: 1, pitch: 0 },
+  { id: 'story', label: 'Kể chuyện ấm', speed: 0.92, pitch: -4 },
+  { id: 'night', label: 'Đêm khuya', speed: 0.85, pitch: -6 },
+  { id: 'study', label: 'Đọc nhanh', speed: 1.25, pitch: 2 }
+];
+export const PITCH_VALUES = [-8, -4, 0, 4, 8];
 
 const DEFAULT_VOICES = {
   vi: 'vi-VN-HoaiMyNeural',
@@ -34,21 +43,64 @@ const DEFAULT_VOICES = {
 };
 
 const FALLBACK_VOICES = [
-  { id: 'vi-VN-HoaiMyNeural', lang: 'vi', label: 'Hoài My (Nữ · Việt)' },
-  { id: 'vi-VN-NamMinhNeural', lang: 'vi', label: 'Nam Minh (Nam · Việt)' },
-  { id: 'en-US-AriaNeural', lang: 'en', label: 'Aria (Nữ · Anh-Mỹ)' },
-  { id: 'en-US-GuyNeural', lang: 'en', label: 'Guy (Nam · Anh-Mỹ)' },
-  { id: 'en-GB-SoniaNeural', lang: 'en', label: 'Sonia (Nữ · Anh-Anh)' }
+  { id: 'vi-VN-HoaiMyNeural', lang: 'vi', label: 'Hoài My (Nữ · Việt · Thân thiện)', supportsPitch: false },
+  { id: 'vi-VN-NamMinhNeural', lang: 'vi', label: 'Nam Minh (Nam · Việt · Trầm ấm)', supportsPitch: false },
+  { id: 'en-US-AvaMultilingualNeural', lang: 'multi', label: 'Ava Đa ngữ (Nữ · Biểu cảm · Đọc Việt)', multilingual: true, supportsPitch: true },
+  { id: 'en-US-EmmaMultilingualNeural', lang: 'multi', label: 'Emma Đa ngữ (Nữ · Trong sáng · Đọc Việt)', multilingual: true, supportsPitch: true },
+  { id: 'en-US-AndrewMultilingualNeural', lang: 'multi', label: 'Andrew Đa ngữ (Nam · Kể chuyện · Đọc Việt)', multilingual: true, supportsPitch: true },
+  { id: 'en-US-BrianMultilingualNeural', lang: 'multi', label: 'Brian Đa ngữ (Nam · Gần gũi · Đọc Việt)', multilingual: true, supportsPitch: true },
+  { id: 'ko-KR-HyunsuMultilingualNeural', lang: 'multi', label: 'Hyunsu Đa ngữ (Nam · Tự nhiên · Đọc Việt)', multilingual: true, supportsPitch: true },
+  { id: 'en-US-AriaNeural', lang: 'en', label: 'Aria (Nữ · Anh-Mỹ · Tự tin)', supportsPitch: true },
+  { id: 'en-US-GuyNeural', lang: 'en', label: 'Guy (Nam · Anh-Mỹ · Nhiệt huyết)', supportsPitch: true },
+  { id: 'en-GB-HollieNeural', lang: 'en', label: 'Hollie (Nữ · Anh-Anh)', supportsPitch: true },
+  { id: 'en-GB-OliverNeural', lang: 'en', label: 'Oliver (Nam · Anh-Anh)', supportsPitch: true }
 ];
 
 const isReducedMotion = () =>
   window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+export function getStylePreset(id) {
+  return TTS_STYLE_PRESETS.find((p) => p.id === id) || TTS_STYLE_PRESETS[0];
+}
+
+export function pitchToEdgeHz(pitch) {
+  const n = Math.max(-30, Math.min(30, Math.round(Number(pitch) || 0)));
+  return `${n >= 0 ? '+' : ''}${n}Hz`;
+}
+
+export function pitchHzToAndroidMultiplier(pitch) {
+  const hz = Math.max(-30, Math.min(30, Number(pitch) || 0));
+  return Math.max(0.6, Math.min(1.6, Number((1 + hz * 0.015).toFixed(3))));
+}
+
+export function getEffectiveProsody(prefs = {}) {
+  const preset = getStylePreset(prefs.stylePreset);
+  const speed = Number.isFinite(Number(prefs.speed)) && Number(prefs.speed) > 0
+    ? Number(prefs.speed)
+    : preset.speed;
+  const rawPitch = prefs.pitch !== undefined && prefs.pitch !== null
+    ? Number(prefs.pitch)
+    : preset.pitch;
+  const pitch = Number.isFinite(rawPitch) ? Math.max(-30, Math.min(30, Math.round(rawPitch))) : 0;
+  return {
+    speed,
+    pitch,
+    rateStr: speedToEdgeRate(speed),
+    pitchStr: pitchToEdgeHz(pitch),
+    preset
+  };
+}
+
 function loadTtsPrefs() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(TTS_PREFS_KEY) || '{}'); } catch (_) {}
+  const preset = getStylePreset(saved.stylePreset);
+  const rawPitch = saved.pitch !== undefined ? Number(saved.pitch) : preset.pitch;
   return {
     voice: saved.voice || 'auto',
+    dstVoice: saved.dstVoice || 'auto',
+    stylePreset: preset.id,
+    pitch: Number.isFinite(rawPitch) ? Math.max(-30, Math.min(30, Math.round(rawPitch))) : 0,
     speed: SPEEDS.includes(Number(saved.speed)) ? Number(saved.speed) : 1,
     readMode: READ_MODES.includes(saved.readMode) ? saved.readMode : 'src'
   };
@@ -115,10 +167,125 @@ function splitPdfChunks(text) {
   return splitLongChunk(text, 280);
 }
 
+function voiceLangPrefix(voiceId) {
+  const m = String(voiceId || '').match(/^([a-z]{2})-[A-Z]{2}/);
+  return m ? m[1] : '';
+}
+
 function resolveVoiceForText(text, prefVoice) {
   if (prefVoice && prefVoice !== 'auto') return prefVoice;
   const lang = detectSourceLang(text);
   return DEFAULT_VOICES[lang] || DEFAULT_VOICES.en;
+}
+
+/**
+ * Smart per-item voice router for `src` / `dst` / `both` modes:
+ * - Never reads a Vietnamese translation (`isDst: true`) with a Japanese/English/Chinese voice.
+ * - Honors explicit `dstVoice`, or explicit `voice` when its language matches the translated item.
+ */
+export function resolveVoiceForItem(item, prefs = {}) {
+  const text = String(item?.text || '');
+  const prefVoice = prefs?.voice || 'auto';
+  const prefDstVoice = prefs?.dstVoice || 'auto';
+  if (item?.isDst) {
+    if (prefDstVoice && prefDstVoice !== 'auto') return prefDstVoice;
+    const dstLang = detectSourceLang(text) || 'vi';
+    const expectedLang = (dstLang === 'en' && !/[a-zA-Z]{3,}/.test(text)) ? 'vi' : dstLang;
+    const targetLang = item?.targetLang || expectedLang;
+    const pickedLang = prefVoice !== 'auto' ? voiceLangPrefix(prefVoice) : '';
+    if (pickedLang && pickedLang === targetLang) return prefVoice;
+    return DEFAULT_VOICES[targetLang] || DEFAULT_VOICES.vi;
+  }
+  return resolveVoiceForText(text, prefVoice);
+}
+
+/** Parse numeric segment index from IndexedDB `translations.key` (`bookId::chapterId::idx`). */
+export function parseTranslationSegmentIndex(rec, fallbackIdx = 0) {
+  const rawKey = String(rec?.key || '');
+  const parts = rawKey.split('::');
+  if (parts.length >= 3) {
+    const tail = parts[parts.length - 1];
+    const n = Number(tail);
+    if (Number.isSafeInteger(n) && n >= 0) return n;
+  }
+  const direct = Number(rec?.id);
+  if (rec?.id !== undefined && rec?.id !== null && Number.isSafeInteger(direct) && direct >= 0) {
+    return direct;
+  }
+  return fallbackIdx;
+}
+
+function splitPdfParagraphsForTts(text) {
+  const cleaned = String(text || '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
+  if (!cleaned) return [];
+  const paras = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (paras.length > 1) return paras;
+  const sents = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [cleaned];
+  const groups = [];
+  let buf = '';
+  for (const s of sents) {
+    const trimmed = s.trim();
+    if (!trimmed) continue;
+    if (buf && (buf.length + trimmed.length) > 340) {
+      groups.push(buf);
+      buf = trimmed;
+    } else {
+      buf = buf ? `${buf} ${trimmed}` : trimmed;
+    }
+  }
+  if (buf) groups.push(buf);
+  return groups;
+}
+
+/**
+ * Pure TTS queue builder backed by cached IndexedDB translation records.
+ * Used for PDF (`pdf:pN`) and for chapters where `.ttv-bi-dst` DOM nodes are not currently mounted.
+ */
+export function buildTtsQueueFromCached({
+  readMode = 'src',
+  sourceItems = [], // [{ text, el }]
+  cachedRecords = [],
+  chunkMaxLen = 1500,
+  targetLang = ''
+} = {}) {
+  const valid = (Array.isArray(cachedRecords) ? cachedRecords : [])
+    .filter((r) => r && typeof r.dst === 'string' && !isTransientTranslationText(r.dst))
+    .map((r, i) => ({
+      idx: parseTranslationSegmentIndex(r, i),
+      src: String(r.src || ''),
+      dst: String(r.dst || '').trim(),
+      el: null
+    }))
+    .sort((a, b) => a.idx - b.idx);
+
+  const dstByIdx = new Map();
+  for (const rec of valid) dstByIdx.set(rec.idx, rec);
+
+  const out = [];
+  if (readMode === 'dst') {
+    for (const rec of valid) {
+      const el = sourceItems[rec.idx]?.el || null;
+      splitLongChunk(rec.dst, chunkMaxLen).forEach((chunk) => {
+        out.push({ text: chunk, el, isDst: true, ...(targetLang ? { targetLang } : {}) });
+      });
+    }
+    return out;
+  }
+
+  sourceItems.forEach((srcItem, i) => {
+    splitLongChunk(srcItem?.text, chunkMaxLen).forEach((chunk) => {
+      out.push({ text: chunk, el: srcItem?.el || null, isDst: false });
+    });
+    if (readMode === 'both') {
+      const rec = dstByIdx.get(i);
+      if (rec) {
+        splitLongChunk(rec.dst, chunkMaxLen).forEach((chunk) => {
+          out.push({ text: chunk, el: srcItem?.el || null, isDst: true, ...(targetLang ? { targetLang } : {}) });
+        });
+      }
+    }
+  });
+  return out;
 }
 
 function langCodeFromVoice(voice) {
@@ -129,6 +296,7 @@ function langCodeFromVoice(voice) {
 export function createTtsController({
   getActiveBook,
   getCurrentDocContext,
+  getChapterRef,
   getPdfPageText,
   onActiveChange,
   onToast
@@ -145,8 +313,12 @@ export function createTtsController({
   const ringWraps = Array.from(document.querySelectorAll('[data-tts-ring]'));
 
   const voiceSelect = document.getElementById('tts-voice');
+  const dstVoiceSelect = document.getElementById('tts-dst-voice');
+  const presetSelect = document.getElementById('tts-preset');
   const speedBtn = document.getElementById('tts-speed');
+  const pitchBtn = document.getElementById('tts-pitch');
   const modeBtn = document.getElementById('tts-mode');
+  const modeSegBtns = Array.from(document.querySelectorAll('[data-tts-mode]'));
   const btnCollapse = document.getElementById('tts-collapse');
   const btnExpand = document.getElementById('tts-expand');
   const btnClose = document.getElementById('tts-close');
@@ -199,8 +371,8 @@ export function createTtsController({
     blobCache.clear();
   }
 
-  function makeChunkKey(text, voice, rate) {
-    return `${voice}|${rate}|${text.length}|${text.slice(0, 48)}`;
+  function makeChunkKey(text, voice, rate, pitch = '+0Hz') {
+    return `${voice}|${rate}|${pitch}|${text.length}|${text.slice(0, 48)}`;
   }
 
   async function probeVoices() {
@@ -225,24 +397,95 @@ export function createTtsController({
     return serverHasEdge;
   }
 
-  function populateVoiceSelect() {
-    if (!voiceSelect) return;
-    voiceSelect.replaceChildren();
+  const VOICE_GROUP_LABELS = [
+    ['vi', 'Tiếng Việt (Bản xứ)'],
+    ['multi', 'Đa ngữ (Đọc Việt · Hỗ trợ Pitch)'],
+    ['en', 'Tiếng Anh'],
+    ['zh', 'Tiếng Trung'],
+    ['ja', 'Tiếng Nhật'],
+    ['ko', 'Tiếng Hàn']
+  ];
+
+  function fillGroupedVoiceOptions(selectEl, voices, autoLabel) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
     const autoOpt = document.createElement('option');
     autoOpt.value = 'auto';
-    autoOpt.textContent = 'Tự động (Việt / Anh)';
-    voiceSelect.append(autoOpt);
-    availableVoices.forEach((v) => {
-      const o = document.createElement('option');
-      o.value = v.id;
-      o.textContent = v.label;
-      voiceSelect.append(o);
-    });
-    voiceSelect.value = prefs.voice;
-    if (voiceSelect.value !== prefs.voice) {
-      voiceSelect.value = 'auto';
-      prefs = saveTtsPrefs({ voice: 'auto' });
+    autoOpt.textContent = autoLabel;
+    selectEl.append(autoOpt);
+
+    const usedIds = new Set();
+    for (const [groupKey, groupLabel] of VOICE_GROUP_LABELS) {
+      const items = voices.filter((v) => v && v.lang === groupKey);
+      if (!items.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = groupLabel;
+      items.forEach((v) => {
+        usedIds.add(v.id);
+        const o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = v.label;
+        og.append(o);
+      });
+      selectEl.append(og);
     }
+
+    const leftovers = voices.filter((v) => v && !usedIds.has(v.id));
+    if (leftovers.length) {
+      const og = document.createElement('optgroup');
+      og.label = 'Giọng khác';
+      leftovers.forEach((v) => {
+        const o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = v.label;
+        og.append(o);
+      });
+      selectEl.append(og);
+    }
+  }
+
+  function populatePresetSelect() {
+    if (!presetSelect) return;
+    presetSelect.replaceChildren();
+    TTS_STYLE_PRESETS.forEach((p) => {
+      const o = document.createElement('option');
+      o.value = p.id;
+      o.textContent = `Phong cách: ${p.label}`;
+      presetSelect.append(o);
+    });
+    presetSelect.value = prefs.stylePreset || 'natural';
+  }
+
+  function populateVoiceSelect() {
+    populatePresetSelect();
+    if (voiceSelect) {
+      fillGroupedVoiceOptions(voiceSelect, availableVoices, 'Tự động (theo ngôn ngữ)');
+      voiceSelect.value = prefs.voice;
+      if (voiceSelect.value !== prefs.voice) {
+        voiceSelect.value = 'auto';
+        prefs = saveTtsPrefs({ voice: 'auto' });
+      }
+    }
+    if (dstVoiceSelect) {
+      const viVoices = availableVoices.filter((v) => v && (v.lang === 'vi' || v.lang === 'multi' || v.multilingual));
+      fillGroupedVoiceOptions(dstVoiceSelect, viVoices.length ? viVoices : availableVoices, 'Giọng dịch: Tự động (Việt)');
+      dstVoiceSelect.value = prefs.dstVoice;
+      if (dstVoiceSelect.value !== prefs.dstVoice) {
+        dstVoiceSelect.value = 'auto';
+        prefs = saveTtsPrefs({ dstVoice: 'auto' });
+      }
+    }
+  }
+
+  function selectedVoiceSupportsPitch() {
+    const activeVoiceId = prefs.readMode === 'dst'
+      ? (prefs.dstVoice !== 'auto' ? prefs.dstVoice : (prefs.voice !== 'auto' ? prefs.voice : 'vi-VN-HoaiMyNeural'))
+      : (prefs.voice !== 'auto' ? prefs.voice : '');
+    if (!activeVoiceId) return true;
+    const hit = availableVoices.find((v) => v.id === activeVoiceId);
+    if (hit && hit.supportsPitch === false) return false;
+    if (activeVoiceId.startsWith('vi-VN-')) return false;
+    return true;
   }
 
   function syncUI() {
@@ -258,9 +501,30 @@ export function createTtsController({
     }
     const total = queue.length;
     const humanIdx = total ? idx + 1 : 0;
+    const modeLabel = READ_MODE_LABELS[prefs.readMode] || 'Chỉ gốc';
     if (counterEl) counterEl.textContent = total ? `Đoạn ${humanIdx} / ${total}` : 'Sẵn sàng';
     if (speedBtn) speedBtn.textContent = `${prefs.speed}×`;
-    if (modeBtn) modeBtn.textContent = READ_MODE_LABELS[prefs.readMode] || 'Gốc';
+    if (pitchBtn) {
+      const canPitch = selectedVoiceSupportsPitch();
+      pitchBtn.textContent = canPitch ? pitchToEdgeHz(prefs.pitch) : '0Hz';
+      pitchBtn.classList.toggle('is-muted', !canPitch);
+      pitchBtn.title = canPitch
+        ? 'Độ trầm/bổng (Hz) — bấm để đổi mức'
+        : 'Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz; hãy chọn giọng Đa ngữ để chỉnh Pitch';
+    }
+    if (presetSelect) presetSelect.value = prefs.stylePreset || 'natural';
+    if (modeBtn) modeBtn.textContent = modeLabel;
+    modeSegBtns.forEach((b) => {
+      const on = b.dataset.ttsMode === prefs.readMode;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (dstVoiceSelect) {
+      dstVoiceSelect.hidden = prefs.readMode !== 'both';
+    }
+    if (voiceSelect) {
+      voiceSelect.setAttribute('aria-label', prefs.readMode === 'dst' ? 'Chọn giọng đọc bản dịch' : 'Chọn giọng đọc gốc');
+    }
     playBtns.forEach((b) => {
       b.disabled = loading;
       b.setAttribute('aria-label', playing && !paused ? 'Tạm dừng đọc' : 'Bắt đầu đọc');
@@ -273,9 +537,9 @@ export function createTtsController({
         const engLabel = engineUsed === 'android'
           ? 'Android TTS'
           : (engineUsed === 'webspeech' ? 'Web Speech' : 'Neural');
-        miniSub.textContent = `${humanIdx}/${total} · ${prefs.speed}× · ${engLabel}`;
+        miniSub.textContent = `${humanIdx}/${total} · ${modeLabel} · ${prefs.speed}× · ${engLabel}`;
       }
-      else miniSub.textContent = 'Sẵn sàng';
+      else miniSub.textContent = `${modeLabel} · Sẵn sàng`;
     }
     const overallFrac = total ? (idx + (currentDurationMs > 0 ? Math.min(1, (audio.currentTime * 1000) / currentDurationMs) : 0)) / total : 0;
     if (lineFill) lineFill.style.width = `${Math.round(Math.max(0, Math.min(1, overallFrac)) * 100)}%`;
@@ -397,34 +661,44 @@ export function createTtsController({
 
   /* ---- Queue builder ---- */
 
+  async function loadCachedChapterTranslations() {
+    const ref = getChapterRef?.();
+    if (!ref?.bookId || !ref?.chapterId) return [];
+    try {
+      return await getTranslationsByChapter(ref.bookId, ref.chapterId);
+    } catch (_) {
+      return [];
+    }
+  }
+
   async function buildQueue() {
     const active = getActiveBook?.();
     if (!active) return [];
 
     if (active.mode === 'pdf') {
       const txt = await getPdfPageText?.();
-      if (!txt || txt.trim().length < 5) return [];
-      return splitPdfChunks(txt).map((chunk) => ({ text: chunk, el: null, isDst: false }));
+      if (prefs.readMode === 'src') {
+        if (!txt || txt.trim().length < 5) return [];
+        return splitPdfChunks(txt).map((chunk) => ({ text: chunk, el: null, isDst: false }));
+      }
+      const cached = await loadCachedChapterTranslations();
+      const sourceItems = splitPdfParagraphsForTts(txt).map((text) => ({ text, el: null }));
+      const items = buildTtsQueueFromCached({
+        readMode: prefs.readMode,
+        sourceItems,
+        cachedRecords: cached,
+        chunkMaxLen: 280
+      });
+      if (prefs.readMode === 'dst' && !items.length) {
+        onToast?.('Trang PDF này chưa có bản dịch — hãy bấm Dịch trước hoặc chuyển sang Chỉ gốc');
+      }
+      return items;
     }
 
     const ctx = getCurrentDocContext?.();
     const root = ctx?.root;
     if (!root) return [];
     const scope = root.body || root;
-
-    if (prefs.readMode === 'dst') {
-      const dstEls = Array.from(scope.querySelectorAll('.ttv-bi-dst'))
-        .filter((el) => !el.classList.contains('is-loading') && !el.classList.contains('is-err'));
-      if (!dstEls.length) {
-        onToast?.('Chưa có bản dịch xen kẽ — hãy bấm Dịch trước hoặc chuyển sang đọc Gốc');
-        return [];
-      }
-      const items = [];
-      dstEls.forEach((el) => {
-        splitLongChunk(el.textContent).forEach((chunk) => items.push({ text: chunk, el, isDst: true }));
-      });
-      return items;
-    }
 
     const srcEls = Array.from(scope.querySelectorAll(BLOCK_SELECTOR)).filter((el) => {
       if (el.classList.contains('ttv-bi-dst') || el.closest('.ttv-bi-dst')) return false;
@@ -433,13 +707,55 @@ export function createTtsController({
       return (el.textContent || '').replace(/\s+/g, ' ').trim().length >= 2;
     });
 
+    if (prefs.readMode === 'dst') {
+      const dstEls = Array.from(scope.querySelectorAll('.ttv-bi-dst'))
+        .filter((el) => !el.classList.contains('is-loading') && !el.classList.contains('is-err'));
+      if (dstEls.length) {
+        const items = [];
+        dstEls.forEach((el) => {
+          splitLongChunk(el.textContent, 520).forEach((chunk) => items.push({ text: chunk, el, isDst: true }));
+        });
+        return items;
+      }
+      const cached = await loadCachedChapterTranslations();
+      const sourceItems = srcEls.map((el) => ({ text: el.textContent || '', el }));
+      const items = buildTtsQueueFromCached({
+        readMode: 'dst',
+        sourceItems,
+        cachedRecords: cached,
+        chunkMaxLen: 520
+      });
+      if (!items.length) {
+        onToast?.('Chưa có bản dịch cho chương này — hãy bấm Dịch trước hoặc chuyển sang Chỉ gốc');
+      }
+      return items;
+    }
+
+    const hasInlineDst = prefs.readMode === 'both' && srcEls.some((el) => {
+      const next = el.nextElementSibling;
+      return next?.classList?.contains('ttv-bi-dst') && !next.classList.contains('is-loading') && !next.classList.contains('is-err');
+    });
+
+    if (prefs.readMode === 'both' && !hasInlineDst) {
+      const cached = await loadCachedChapterTranslations();
+      if (cached.length) {
+        const sourceItems = srcEls.map((el) => ({ text: el.textContent || '', el }));
+        return buildTtsQueueFromCached({
+          readMode: 'both',
+          sourceItems,
+          cachedRecords: cached,
+          chunkMaxLen: 520
+        });
+      }
+    }
+
     const items = [];
     srcEls.forEach((el) => {
-      splitLongChunk(el.textContent).forEach((chunk) => items.push({ text: chunk, el, isDst: false }));
+      splitLongChunk(el.textContent, 520).forEach((chunk) => items.push({ text: chunk, el, isDst: false }));
       if (prefs.readMode === 'both') {
         const next = el.nextElementSibling;
         if (next?.classList?.contains('ttv-bi-dst') && !next.classList.contains('is-loading') && !next.classList.contains('is-err')) {
-          splitLongChunk(next.textContent).forEach((chunk) => items.push({ text: chunk, el: next, isDst: true }));
+          splitLongChunk(next.textContent, 520).forEach((chunk) => items.push({ text: chunk, el: next, isDst: true }));
         }
       }
     });
@@ -448,14 +764,14 @@ export function createTtsController({
 
   /* ---- Synthesis (edge-tts + prefetch) ---- */
 
-  async function fetchEdgeAudio(text, voice, rate, signal) {
-    const key = makeChunkKey(text, voice, rate);
+  async function fetchEdgeAudio(text, voice, rate, pitch, signal) {
+    const key = makeChunkKey(text, voice, rate, pitch);
     if (blobCache.has(key)) return blobCache.get(key);
     const res = await fetch('./api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ text, voice, rate })
+      body: JSON.stringify({ text, voice, rate, pitch })
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -474,11 +790,11 @@ export function createTtsController({
       prefetchAbort?.abort();
       prefetchAbort = new AbortController();
       const item = queue[nextIdx];
-      const voice = resolveVoiceForText(item.text, prefs.voice);
-      const rate = speedToEdgeRate(prefs.speed);
-      const key = makeChunkKey(item.text, voice, rate);
+      const voice = resolveVoiceForItem(item, prefs);
+      const { rateStr, pitchStr } = getEffectiveProsody(prefs);
+      const key = makeChunkKey(item.text, voice, rateStr, pitchStr);
       if (blobCache.has(key)) return;
-      fetchEdgeAudio(item.text, voice, rate, prefetchAbort.signal).catch(() => {});
+      fetchEdgeAudio(item.text, voice, rateStr, pitchStr, prefetchAbort.signal).catch(() => {});
     }, 600);
   }
 
@@ -540,9 +856,11 @@ export function createTtsController({
     const utteranceId = `ttv_utt_${Date.now()}_${androidUttSeq}`;
     activeAndroidUtteranceId = utteranceId;
     renderKaraokeWords(item.text, []);
-    const targetVoice = resolveVoiceForText(item.text, prefs.voice);
+    const targetVoice = resolveVoiceForItem(item, prefs);
     const langTag = langCodeFromVoice(targetVoice);
-    const voiceName = (prefs.voice && prefs.voice !== 'auto') ? prefs.voice : 'auto';
+    const voiceName = (!item.isDst && prefs.voice && prefs.voice !== 'auto')
+      ? prefs.voice
+      : (item.isDst && prefs.dstVoice && prefs.dstVoice !== 'auto' ? prefs.dstVoice : 'auto');
     loading = false;
     playing = true;
     paused = false;
@@ -552,7 +870,8 @@ export function createTtsController({
       text: item.text,
       langTag,
       voiceName,
-      rate: prefs.speed
+      rate: prefs.speed,
+      pitch: pitchHzToAndroidMultiplier(prefs.pitch)
     });
     if (!ok) {
       activeAndroidUtteranceId = '';
@@ -572,7 +891,7 @@ export function createTtsController({
     window.speechSynthesis.cancel();
     renderKaraokeWords(item.text, []);
     const utter = new SpeechSynthesisUtterance(item.text);
-    const targetVoice = resolveVoiceForText(item.text, prefs.voice);
+    const targetVoice = resolveVoiceForItem(item, prefs);
     utter.lang = langCodeFromVoice(targetVoice);
     utter.rate = prefs.speed;
     utter.onboundary = (e) => {
@@ -641,11 +960,11 @@ export function createTtsController({
 
     const canEdge = await probeVoices();
     if (canEdge) {
-      const voice = resolveVoiceForText(item.text, prefs.voice);
-      const rate = speedToEdgeRate(prefs.speed);
+      const voice = resolveVoiceForItem(item, prefs);
+      const { rateStr, pitchStr } = getEffectiveProsody(prefs);
       activeAbort = new AbortController();
       try {
-        const entry = await fetchEdgeAudio(item.text, voice, rate, activeAbort.signal);
+        const entry = await fetchEdgeAudio(item.text, voice, rateStr, pitchStr, activeAbort.signal);
         if (!playing || queue[idx] !== item) return;
         engineUsed = 'edge';
         currentDurationMs = 0;
@@ -866,7 +1185,26 @@ export function createTtsController({
 
   voiceSelect?.addEventListener('change', () => {
     prefs = saveTtsPrefs({ voice: voiceSelect.value });
+    syncUI();
     if (playing) playCurrent();
+  });
+
+  dstVoiceSelect?.addEventListener('change', () => {
+    prefs = saveTtsPrefs({ dstVoice: dstVoiceSelect.value });
+    syncUI();
+    if (playing) playCurrent();
+  });
+
+  presetSelect?.addEventListener('change', () => {
+    const preset = getStylePreset(presetSelect.value);
+    prefs = saveTtsPrefs({
+      stylePreset: preset.id,
+      speed: preset.speed,
+      pitch: preset.pitch
+    });
+    syncUI();
+    if (playing) playCurrent();
+    onToast?.(`Phong cách: ${preset.label} (${preset.speed}× · ${pitchToEdgeHz(preset.pitch)})`);
   });
 
   speedBtn?.addEventListener('click', () => {
@@ -880,13 +1218,34 @@ export function createTtsController({
     onToast?.(`Tốc độ đọc: ${nextSpeed}×`);
   });
 
-  modeBtn?.addEventListener('click', async () => {
-    const i = READ_MODES.indexOf(prefs.readMode);
-    const nextMode = READ_MODES[(i + 1) % READ_MODES.length];
+  pitchBtn?.addEventListener('click', () => {
+    if (!selectedVoiceSupportsPitch()) {
+      onToast?.('Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz — chọn giọng Đa ngữ để chỉnh trầm/bổng');
+      return;
+    }
+    const i = PITCH_VALUES.indexOf(prefs.pitch);
+    const nextPitch = PITCH_VALUES[(i + 1) % PITCH_VALUES.length];
+    prefs = saveTtsPrefs({ pitch: nextPitch });
+    syncUI();
+    if (playing) playCurrent();
+    onToast?.(`Độ trầm/bổng: ${pitchToEdgeHz(nextPitch)}`);
+  });
+
+  async function applyReadMode(nextMode) {
+    if (!READ_MODES.includes(nextMode) || nextMode === prefs.readMode) return;
     prefs = saveTtsPrefs({ readMode: nextMode });
     syncUI();
     onToast?.(`Chế độ đọc: ${READ_MODE_LABELS[nextMode]}`);
     await reloadQueueAndRestart(true);
+  }
+
+  modeSegBtns.forEach((b) => {
+    b.addEventListener('click', () => applyReadMode(b.dataset.ttsMode));
+  });
+
+  modeBtn?.addEventListener('click', async () => {
+    const i = READ_MODES.indexOf(prefs.readMode);
+    await applyReadMode(READ_MODES[(i + 1) % READ_MODES.length]);
   });
 
   btnCollapse?.addEventListener('click', () => collapse(true));

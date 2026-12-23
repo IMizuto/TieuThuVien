@@ -1810,6 +1810,7 @@ export function createBilingualController({
     attachDocument,
     syncSheetUI,
     syncPendingBadge: refreshPendingBadge,
+    getActiveChapterRef,
     translateCurrentChapter,
     clearChapterTranslations,
     hideAllPopups,

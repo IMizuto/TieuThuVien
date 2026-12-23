@@ -714,10 +714,21 @@
                 </button>
               </div>
 
+              <div class="tts-mode-seg" id="tts-mode-seg" role="group" aria-label="Chế độ nội dung đọc">
+                <button type="button" class="tts-seg-btn" data-tts-mode="src" aria-pressed="true">Chỉ gốc</button>
+                <button type="button" class="tts-seg-btn" data-tts-mode="dst" aria-pressed="false">Chỉ dịch</button>
+                <button type="button" class="tts-seg-btn" data-tts-mode="both" aria-pressed="false">Song ngữ</button>
+              </div>
+
               <div class="tts-opts">
                 <select class="tts-select" id="tts-voice" aria-label="Chọn giọng đọc"></select>
+                <select class="tts-select tts-select--dst" id="tts-dst-voice" aria-label="Giọng đọc bản dịch" hidden></select>
+              </div>
+
+              <div class="tts-express-row">
+                <select class="tts-select tts-select--preset" id="tts-preset" aria-label="Phong cách đọc"></select>
                 <button type="button" class="tts-pill-btn" id="tts-speed" title="Đổi tốc độ đọc">1×</button>
-                <button type="button" class="tts-pill-btn" id="tts-mode" title="Chế độ đọc Gốc / Dịch / Song ngữ">Gốc</button>
+                <button type="button" class="tts-pill-btn" id="tts-pitch" title="Độ trầm/bổng (Hz) — hiệu lực với giọng Đa ngữ/Ngoại ngữ">0Hz</button>
               </div>
             </div>
 

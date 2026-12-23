@@ -343,15 +343,27 @@ export function getAndroidTtsVoices() {
   }
 }
 
-export function androidTtsSpeak({ utteranceId, text, langTag, voiceName, rate }) {
+export function androidTtsSpeak({ utteranceId, text, langTag, voiceName, rate, pitch = 1 }) {
   if (!isAndroidApp()) return false;
-  window.TtvAndroid.ttsSpeak(
-    String(utteranceId || ''),
-    String(text || ''),
-    String(langTag || 'vi-VN'),
-    String(voiceName || 'auto'),
-    Number(rate) || 1
-  );
+  const p = Number.isFinite(Number(pitch)) ? Number(pitch) : 1;
+  if (typeof window.TtvAndroid.ttsSpeakWithPitch === 'function') {
+    window.TtvAndroid.ttsSpeakWithPitch(
+      String(utteranceId || ''),
+      String(text || ''),
+      String(langTag || 'vi-VN'),
+      String(voiceName || 'auto'),
+      Number(rate) || 1,
+      p
+    );
+  } else {
+    window.TtvAndroid.ttsSpeak(
+      String(utteranceId || ''),
+      String(text || ''),
+      String(langTag || 'vi-VN'),
+      String(voiceName || 'auto'),
+      Number(rate) || 1
+    );
+  }
   return true;
 }
 

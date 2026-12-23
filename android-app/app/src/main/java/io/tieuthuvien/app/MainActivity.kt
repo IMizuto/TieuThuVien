@@ -489,10 +489,11 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         text: String,
         langTag: String,
         voiceName: String,
-        rate: Float
+        rate: Float,
+        pitch: Float
     ) {
         if (::nativeTts.isInitialized) {
-            nativeTts.speak(utteranceId, text, langTag, voiceName, rate)
+            nativeTts.speak(utteranceId, text, langTag, voiceName, rate, pitch)
         }
     }
 

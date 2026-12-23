@@ -133,4 +133,14 @@ class NativeBridgesTest {
         assertEquals(2.5f, NativeTtsManager.clampRate(4.0f), 0.001f)
         assertEquals(1.0f, NativeTtsManager.clampRate(Float.NaN), 0.001f)
     }
+
+    @Test
+    fun clampsTtsPitchAndFormatsQualityLabel() {
+        assertEquals(0.6f, NativeTtsManager.clampPitch(0.1f), 0.001f)
+        assertEquals(0.94f, NativeTtsManager.clampPitch(0.94f), 0.001f)
+        assertEquals(1.6f, NativeTtsManager.clampPitch(3.0f), 0.001f)
+        assertEquals(1.0f, NativeTtsManager.clampPitch(Float.NaN), 0.001f)
+        assertEquals("Cao", NativeTtsManager.qualityLabel(400))
+        assertEquals("Chuẩn", NativeTtsManager.qualityLabel(300))
+    }
 }

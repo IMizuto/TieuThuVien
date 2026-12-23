@@ -26,7 +26,8 @@ class NativeTtsManager(
         val text: String,
         val langTag: String,
         val voiceName: String?,
-        val rate: Float
+        val rate: Float,
+        val pitch: Float
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -122,24 +123,27 @@ class NativeTtsManager(
             .sortedWith(
                 compareBy<Voice>(
                     { langPriority(it.locale?.language?.lowercase(Locale.ROOT).orEmpty()) },
-                    { it.locale?.country.orEmpty() },
                     { it.quality * -1 },
+                    { it.locale?.country.orEmpty() },
                     { it.name }
                 )
             )
-            .take(24)
+            .take(60)
 
         val arr = JSONArray()
         for (v in filtered) {
             val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
             val localeTag = v.locale?.toLanguageTag().orEmpty()
             val shortName = v.name.substringAfterLast('-').ifBlank { v.name }
-            val label = "${v.locale?.displayLanguage ?: lang} ($localeTag · $shortName)"
+            val qualityTag = if (v.quality >= Voice.QUALITY_HIGH) "Cao" else "Chuẩn"
+            val label = "${v.locale?.displayLanguage ?: lang} ($localeTag · $shortName · $qualityTag)"
             arr.put(
                 JSONObject()
                     .put("id", v.name)
                     .put("lang", lang)
                     .put("label", label)
+                    .put("quality", v.quality)
+                    .put("supportsPitch", true)
             )
         }
         return arr.toString()
@@ -150,7 +154,8 @@ class NativeTtsManager(
         text: String,
         langTag: String,
         voiceName: String?,
-        rate: Float
+        rate: Float,
+        pitch: Float = 1.0f
     ) {
         main.post {
             if (released) return@post
@@ -168,7 +173,8 @@ class NativeTtsManager(
                 text = cleanText,
                 langTag = langTag.trim().ifEmpty { "vi-VN" },
                 voiceName = voiceName?.trim()?.takeIf { it.isNotEmpty() && it != "auto" },
-                rate = clampRate(rate)
+                rate = clampRate(rate),
+                pitch = clampPitch(pitch)
             )
 
             activeUtteranceId = cleanId
@@ -229,6 +235,7 @@ class NativeTtsManager(
 
         tts.setAudioAttributes(attributes)
         tts.setSpeechRate(req.rate)
+        tts.setPitch(req.pitch)
         val res = tts.speak(req.text, TextToSpeech.QUEUE_FLUSH, null, req.utteranceId)
         if (res == TextToSpeech.ERROR) {
             activeUtteranceId = null
@@ -322,6 +329,12 @@ class NativeTtsManager(
 
         fun clampRate(rate: Float): Float =
             if (rate.isNaN() || rate.isInfinite()) 1.0f else rate.coerceIn(0.5f, 2.5f)
+
+        fun clampPitch(pitch: Float): Float =
+            if (pitch.isNaN() || pitch.isInfinite()) 1.0f else pitch.coerceIn(0.6f, 1.6f)
+
+        fun qualityLabel(quality: Int): String =
+            if (quality >= Voice.QUALITY_HIGH) "Cao" else "Chuẩn"
 
         private fun langPriority(lang: String): Int = when (lang) {
             "vi" -> 0

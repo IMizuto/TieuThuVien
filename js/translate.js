@@ -2483,8 +2483,7 @@ export async function translateBatch(items = [], opts = {}) {
 
     // Safely merge newly discovered glossary terms without touching `locked` entries.
     if (translator.learnNewTerms && parsed.newTerms.length) {
-      const terms = memory ? parsed.newTerms.map(t => ({ ...t, note: '' })) : parsed.newTerms;
-      const merged = await applyNewTermsToBook(bookId, terms).catch(() => null);
+      const merged = await applyNewTermsToBook(bookId, parsed.newTerms).catch(() => null);
       if (merged && (merged.stats.added > 0 || merged.stats.mergedAlias > 0)) {
         activeGlossary = await getEffectiveGlossaryForBook(bookId).catch(() => activeGlossary);
         onNewTerms?.(merged);

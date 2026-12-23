@@ -13,7 +13,7 @@ class TtvAndroidBridge(private val host: Host) {
         fun onSaveFileText(requestId: String, fileName: String, mimeType: String, textContent: String)
         fun onSaveFileBase64(requestId: String, fileName: String, mimeType: String, base64Data: String)
         fun onGetTtsVoicesJson(): String
-        fun onTtsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float)
+        fun onTtsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float, pitch: Float)
         fun onTtsStop()
         fun onWebDavRequest(requestId: String, payloadJson: String)
         fun onSourceFetch(requestId: String, payloadJson: String)
@@ -48,7 +48,12 @@ class TtvAndroidBridge(private val host: Host) {
 
     @JavascriptInterface
     fun ttsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float) {
-        host.onTtsSpeak(utteranceId, text, langTag, voiceName, rate)
+        host.onTtsSpeak(utteranceId, text, langTag, voiceName, rate, 1.0f)
+    }
+
+    @JavascriptInterface
+    fun ttsSpeakWithPitch(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float, pitch: Float) {
+        host.onTtsSpeak(utteranceId, text, langTag, voiceName, rate, pitch)
     }
 
     @JavascriptInterface

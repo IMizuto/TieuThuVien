@@ -46,6 +46,7 @@ mimetypes.add_type("application/wasm", ".wasm")
 
 VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$")
 RATE_RE = re.compile(r"^([+-])(\d{1,3})%$")
+PITCH_RE = re.compile(r"^([+-])(\d{1,2})Hz$", re.IGNORECASE)
 MAX_TTS_BODY = 32 * 1024
 MAX_TTS_CHARS = 2000
 MAX_OCR_BODY = 8 * 1024 * 1024
@@ -105,15 +106,34 @@ _AUTH_MARKERS = (
 )
 
 CURATED_VOICES = [
-    {"id": "vi-VN-HoaiMyNeural", "lang": "vi", "label": "Hoài My (Nữ · Việt)", "gender": "Female"},
-    {"id": "vi-VN-NamMinhNeural", "lang": "vi", "label": "Nam Minh (Nam · Việt)", "gender": "Male"},
-    {"id": "en-US-AriaNeural", "lang": "en", "label": "Aria (Nữ · Anh-Mỹ)", "gender": "Female"},
-    {"id": "en-US-GuyNeural", "lang": "en", "label": "Guy (Nam · Anh-Mỹ)", "gender": "Male"},
-    {"id": "en-GB-SoniaNeural", "lang": "en", "label": "Sonia (Nữ · Anh-Anh)", "gender": "Female"},
-    {"id": "en-GB-RyanNeural", "lang": "en", "label": "Ryan (Nam · Anh-Anh)", "gender": "Male"},
-    {"id": "zh-CN-XiaoxiaoNeural", "lang": "zh", "label": "Xiaoxiao (Nữ · Trung)", "gender": "Female"},
-    {"id": "ja-JP-NanamiNeural", "lang": "ja", "label": "Nanami (Nữ · Nhật)", "gender": "Female"},
-    {"id": "ko-KR-SunHiNeural", "lang": "ko", "label": "SunHi (Nữ · Hàn)", "gender": "Female"},
+    # Native Vietnamese (verified live 2026-12; Edge TTS accepts pitch=+0Hz only on vi-VN-*)
+    {"id": "vi-VN-HoaiMyNeural", "lang": "vi", "label": "Hoài My (Nữ · Việt · Thân thiện)", "gender": "Female", "supportsPitch": False},
+    {"id": "vi-VN-NamMinhNeural", "lang": "vi", "label": "Nam Minh (Nam · Việt · Trầm ấm)", "gender": "Male", "supportsPitch": False},
+    # Verified Multilingual voices (speak Vietnamese, English, etc. AND support pitch modulation)
+    {"id": "en-US-AvaMultilingualNeural", "lang": "multi", "label": "Ava Đa ngữ (Nữ · Biểu cảm · Đọc Việt)", "gender": "Female", "multilingual": True, "supportsPitch": True},
+    {"id": "en-US-EmmaMultilingualNeural", "lang": "multi", "label": "Emma Đa ngữ (Nữ · Trong sáng · Đọc Việt)", "gender": "Female", "multilingual": True, "supportsPitch": True},
+    {"id": "en-US-AndrewMultilingualNeural", "lang": "multi", "label": "Andrew Đa ngữ (Nam · Kể chuyện · Đọc Việt)", "gender": "Male", "multilingual": True, "supportsPitch": True},
+    {"id": "en-US-BrianMultilingualNeural", "lang": "multi", "label": "Brian Đa ngữ (Nam · Gần gũi · Đọc Việt)", "gender": "Male", "multilingual": True, "supportsPitch": True},
+    {"id": "ko-KR-HyunsuMultilingualNeural", "lang": "multi", "label": "Hyunsu Đa ngữ (Nam · Tự nhiên · Đọc Việt)", "gender": "Male", "multilingual": True, "supportsPitch": True},
+    # English (live voices verified via edge_tts.list_voices)
+    {"id": "en-US-AriaNeural", "lang": "en", "label": "Aria (Nữ · Anh-Mỹ · Tự tin)", "gender": "Female", "supportsPitch": True},
+    {"id": "en-US-JennyNeural", "lang": "en", "label": "Jenny (Nữ · Anh-Mỹ · Dịu dàng)", "gender": "Female", "supportsPitch": True},
+    {"id": "en-US-GuyNeural", "lang": "en", "label": "Guy (Nam · Anh-Mỹ · Nhiệt huyết)", "gender": "Male", "supportsPitch": True},
+    {"id": "en-US-ChristopherNeural", "lang": "en", "label": "Christopher (Nam · Anh-Mỹ · Trầm ổn)", "gender": "Male", "supportsPitch": True},
+    {"id": "en-GB-HollieNeural", "lang": "en", "label": "Hollie (Nữ · Anh-Anh)", "gender": "Female", "supportsPitch": True},
+    {"id": "en-GB-OliverNeural", "lang": "en", "label": "Oliver (Nam · Anh-Anh)", "gender": "Male", "supportsPitch": True},
+    # Chinese
+    {"id": "zh-CN-XiaoxiaoNeural", "lang": "zh", "label": "Xiaoxiao (Nữ · Trung · Ấm áp)", "gender": "Female", "supportsPitch": True},
+    {"id": "zh-CN-XiaoyiNeural", "lang": "zh", "label": "Xiaoyi (Nữ · Trung · Tươi sáng)", "gender": "Female", "supportsPitch": True},
+    {"id": "zh-CN-YunxiNeural", "lang": "zh", "label": "Yunxi (Nam · Trung · Truyền cảm)", "gender": "Male", "supportsPitch": True},
+    {"id": "zh-CN-YunjianNeural", "lang": "zh", "label": "Yunjian (Nam · Trung · Kể chuyện)", "gender": "Male", "supportsPitch": True},
+    {"id": "zh-CN-YunyangNeural", "lang": "zh", "label": "Yunyang (Nam · Trung · Chuẩn mực)", "gender": "Male", "supportsPitch": True},
+    # Japanese
+    {"id": "ja-JP-NanamiNeural", "lang": "ja", "label": "Nanami (Nữ · Nhật · Thân thiện)", "gender": "Female", "supportsPitch": True},
+    {"id": "ja-JP-KeitaNeural", "lang": "ja", "label": "Keita (Nam · Nhật · Tích cực)", "gender": "Male", "supportsPitch": True},
+    # Korean
+    {"id": "ko-KR-SunHiNeural", "lang": "ko", "label": "SunHi (Nữ · Hàn · Thân thiện)", "gender": "Female", "supportsPitch": True},
+    {"id": "ko-KR-InJoonNeural", "lang": "ko", "label": "InJoon (Nam · Hàn · Ấm áp)", "gender": "Male", "supportsPitch": True},
 ]
 
 _tts_cache: OrderedDict[str, tuple[str, list[dict]]] = OrderedDict()
@@ -807,13 +827,33 @@ def _normalize_rate(raw: str | None) -> str:
     return f"{val:+d}%"
 
 
-async def _synthesize_edge_once(text: str, voice: str, rate: str, boundary: str) -> tuple[bytes, list[dict]]:
+def _normalize_pitch(raw: str | None) -> str:
+    if not raw or not isinstance(raw, str):
+        return "+0Hz"
+    m = PITCH_RE.match(raw.strip())
+    if not m:
+        return "+0Hz"
+    sign, num_s = m.group(1), int(m.group(2))
+    val = -num_s if sign == "-" else num_s
+    val = max(-30, min(30, val))
+    return f"{val:+d}Hz"
+
+
+def _effective_pitch_for_voice(voice: str, pitch: str) -> str:
+    """Native vi-VN-* Edge voices reject non-zero pitch; force +0Hz to avoid wasted retries."""
+    if str(voice or "").startswith("vi-VN-"):
+        return "+0Hz"
+    return _normalize_pitch(pitch)
+
+
+async def _synthesize_edge_once(text: str, voice: str, rate: str, pitch: str, boundary: str) -> tuple[bytes, list[dict]]:
     import edge_tts
 
     comm = edge_tts.Communicate(
         text=text,
         voice=voice,
         rate=rate,
+        pitch=pitch,
         boundary=boundary,
         connect_timeout=10,
         receive_timeout=25,
@@ -839,18 +879,21 @@ async def _synthesize_edge_once(text: str, voice: str, rate: str, boundary: str)
     return audio_buf.getvalue(), words
 
 
-def _synthesize_with_retry(text: str, voice: str, rate: str) -> tuple[bytes, list[dict]]:
+def _synthesize_with_retry(text: str, voice: str, rate: str, pitch: str = "+0Hz") -> tuple[bytes, list[dict], str]:
     """Retry transient Microsoft Edge TTS 'No audio was received' drops cleanly."""
     global _last_edge_call
+    eff_pitch = _effective_pitch_for_voice(voice, pitch)
     attempts = [
-        ("WordBoundary", 0.0),
-        ("WordBoundary", 0.35),
-        ("WordBoundary", 0.75),
-        ("SentenceBoundary", 0.9),
+        ("WordBoundary", 0.0, eff_pitch),
+        ("WordBoundary", 0.35, eff_pitch),
+        ("WordBoundary", 0.75, eff_pitch),
+        ("SentenceBoundary", 0.9, eff_pitch),
     ]
+    if eff_pitch != "+0Hz":
+        attempts.append(("SentenceBoundary", 0.6, "+0Hz"))
     last_err: Exception | None = None
     with _tts_sem:
-        for boundary, delay in attempts:
+        for boundary, delay, cur_pitch in attempts:
             if delay > 0:
                 time.sleep(delay)
             gap = 0.18 - (time.monotonic() - _last_edge_call)
@@ -858,25 +901,26 @@ def _synthesize_with_retry(text: str, voice: str, rate: str) -> tuple[bytes, lis
                 time.sleep(gap)
             try:
                 _last_edge_call = time.monotonic()
-                audio_bytes, words = asyncio.run(_synthesize_edge_once(text, voice, rate, boundary))
+                audio_bytes, words = asyncio.run(_synthesize_edge_once(text, voice, rate, cur_pitch, boundary))
                 if audio_bytes:
-                    return audio_bytes, words
+                    return audio_bytes, words, cur_pitch
                 last_err = RuntimeError("edge-tts trả về audio rỗng")
             except Exception as exc:
                 last_err = exc
     raise last_err or RuntimeError("edge-tts không trả về dữ liệu âm thanh")
 
 
-def _get_or_synth_tts(text: str, voice: str, rate: str) -> tuple[str, list[dict], bool]:
+def _get_or_synth_tts(text: str, voice: str, rate: str, pitch: str = "+0Hz") -> tuple[str, list[dict], bool, str]:
+    eff_pitch = _effective_pitch_for_voice(voice, pitch)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
-    cache_key = f"{voice}|{rate}|{digest}"
+    cache_key = f"{voice}|{rate}|{eff_pitch}|{digest}"
     with _tts_lock:
         hit = _tts_cache.get(cache_key)
         if hit is not None:
             _tts_cache.move_to_end(cache_key)
-            return hit[0], hit[1], True
+            return hit[0], hit[1], True, eff_pitch
 
-    audio_bytes, words = _synthesize_with_retry(text, voice, rate)
+    audio_bytes, words, used_pitch = _synthesize_with_retry(text, voice, rate, eff_pitch)
     b64 = base64.b64encode(audio_bytes).decode("ascii")
 
     with _tts_lock:
@@ -884,7 +928,7 @@ def _get_or_synth_tts(text: str, voice: str, rate: str) -> tuple[str, list[dict]
         _tts_cache.move_to_end(cache_key)
         while len(_tts_cache) > MAX_CACHE_ITEMS:
             _tts_cache.popitem(last=False)
-    return b64, words, False
+    return b64, words, False, used_pitch
 
 
 class TTVHandler(SimpleHTTPRequestHandler):
@@ -1322,9 +1366,10 @@ class TTVHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "Tên giọng đọc không hợp lệ"})
             return
         rate = _normalize_rate(body.get("rate"))
+        pitch = _normalize_pitch(body.get("pitch"))
 
         try:
-            audio_b64, words, cached = _get_or_synth_tts(text, voice, rate)
+            audio_b64, words, cached, used_pitch = _get_or_synth_tts(text, voice, rate, pitch)
         except Exception as exc:
             self._send_json(502, {"ok": False, "error": f"Lỗi tổng hợp edge-tts: {exc}"})
             return
@@ -1333,6 +1378,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
             "ok": True,
             "voice": voice,
             "rate": rate,
+            "pitch": used_pitch,
             "mime": "audio/mpeg",
             "audioBase64": audio_b64,
             "words": words,

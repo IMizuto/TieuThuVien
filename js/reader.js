@@ -2218,6 +2218,7 @@ export function createReader({
   tts = createTtsController({
     getActiveBook: () => active,
     getCurrentDocContext: () => active?.currentDocCtx || null,
+    getChapterRef: () => bilingual?.getActiveChapterRef?.() || null,
     getPdfPageText: () => (active?.getPdfCurrentText ? active.getPdfCurrentText() : Promise.resolve('')),
     onActiveChange: (isActive) => {
       btnTts?.classList.toggle('is-active', Boolean(isActive));
