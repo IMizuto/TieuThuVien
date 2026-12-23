@@ -274,7 +274,7 @@ export function buildStyleInstruction({ genre = 'default', styleNote = '' } = {}
 }
 
 export const DEFAULT_FALLBACK_MODELS = {
-  gemini: ['gemini-3.5-flash-lite', 'gemini-3.6-flash'],
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash'],
   openrouter: ['google/gemini-3.5-flash-lite', 'google/gemini-2.5-flash-lite'],
   deepseek: [],
   openai: [],
@@ -282,13 +282,17 @@ export const DEFAULT_FALLBACK_MODELS = {
   ollama: []
 };
 
+const FALLBACK_MODELS_VERSION = 2;
+const LEGACY_DEFAULT_GEMINI_FALLBACKS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
+
 export const RETIRED_MODEL_MIGRATIONS = {
   gemini: {
     'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
     'gemini-2.0-flash-lite-001': 'gemini-3.5-flash-lite',
     'gemini-2.0-flash': 'gemini-3.5-flash-lite',
     'gemini-2.0-flash-001': 'gemini-3.5-flash-lite',
-    'gemini-2.5-flash': 'gemini-3.5-flash-lite'
+    'gemini-2.5-flash': 'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite-preview': 'gemini-3.1-flash-lite'
   },
   openrouter: {
     'google/gemini-2.0-flash-lite-001': 'google/gemini-3.5-flash-lite',
@@ -305,6 +309,8 @@ export function migrateRetiredModel(provider, model) {
 }
 
 export const DEFAULT_RETRY_DELAYS = [2000, 4000, 8000];
+export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const MAX_RATE_LIMIT_COOLDOWN_MS = 300_000;
 
 export const GEMINI_BATCH_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -470,6 +476,18 @@ export function getTranslatePrefs() {
   for (const pid of Object.keys(mergedModels)) {
     mergedModels[pid] = migrateRetiredModel(pid, mergedModels[pid]);
   }
+  let fallbackModels = normalizeFallbackMap(saved.fallbackModels, DEFAULT_TR_PREFS.fallbackModels);
+  if ((Number(saved.fallbackModelsVersion) || 0) < FALLBACK_MODELS_VERSION) {
+    const savedGem = fallbackModels.gemini || [];
+    const isOldDefault = savedGem.length === LEGACY_DEFAULT_GEMINI_FALLBACKS.length
+      && savedGem.every((m, idx) => m.toLowerCase() === LEGACY_DEFAULT_GEMINI_FALLBACKS[idx]);
+    if (isOldDefault) {
+      fallbackModels = {
+        ...fallbackModels,
+        gemini: [...DEFAULT_FALLBACK_MODELS.gemini]
+      };
+    }
+  }
   return {
     provider,
     sourceLang: saved.sourceLang || DEFAULT_TR_PREFS.sourceLang,
@@ -481,7 +499,7 @@ export function getTranslatePrefs() {
       : Boolean(saved.autoLearnGlossary),
     batchDelayMs: clampDelayMs(saved.batchDelayMs, DEFAULT_TR_PREFS.batchDelayMs),
     models: mergedModels,
-    fallbackModels: normalizeFallbackMap(saved.fallbackModels, DEFAULT_TR_PREFS.fallbackModels)
+    fallbackModels
   };
 }
 
@@ -515,7 +533,8 @@ export function saveTranslatePrefs(patch = {}) {
     models: { ...cur.models, ...(patch.models || {}) },
     fallbackModels: patch.fallbackModels
       ? normalizeFallbackMap(patch.fallbackModels, cur.fallbackModels)
-      : cur.fallbackModels
+      : cur.fallbackModels,
+    fallbackModelsVersion: FALLBACK_MODELS_VERSION
   };
   safeStorageSet(TR_PREFS_KEY, JSON.stringify(next));
   return next;
@@ -707,10 +726,198 @@ function normalizeText(text) {
   return String(text || '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 }
 
-function makeHttpError(message, status = 0) {
+function makeHttpError(message, status = 0, meta = null) {
   const err = new Error(message);
   if (status) err.status = status;
+  if (meta?.model) err.model = String(meta.model);
+  if (meta?.retryAfterMs > 0) err.retryAfterMs = Number(meta.retryAfterMs);
   return err;
+}
+
+function sanitizeErrorText(text) {
+  return String(text || '')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[KEY]')
+    .replace(/\bsk-[0-9A-Za-z_-]{10,}/g, '[KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
+/** Format user-facing translation error with model name, HTTP status, and brief guidance (Zero-PII). */
+export function formatTranslateErrorMessage(err) {
+  if (err?.name === 'AbortError') return 'Đã hủy dịch';
+  const status = Number(err?.status) || 0;
+  const model = String(err?.model || '').trim();
+  const rawMsg = sanitizeErrorText(err?.message || String(err || 'Lỗi dịch'));
+
+  const tags = [];
+  if (model && !rawMsg.toLowerCase().includes(model.toLowerCase())) tags.push(model);
+  if (status && !new RegExp(`\\b${status}\\b`).test(rawMsg)) tags.push(`HTTP ${status}`);
+
+  let hint = '';
+  if (status === 429 && !/thử lại sau|chờ/i.test(rawMsg)) {
+    const secs = err?.retryAfterMs > 0 ? Math.max(1, Math.ceil(err.retryAfterMs / 1000)) : 60;
+    hint = `Chạm giới hạn lượt gọi — chờ khoảng ${secs}s hoặc đổi model dự phòng.`;
+  } else if (status === 404 && !/không tìm thấy/i.test(rawMsg)) {
+    hint = 'Không tìm thấy model trên API — kiểm tra lại tên model.';
+  } else if (status === 400 && !/không hợp lệ/i.test(rawMsg)) {
+    hint = 'Cấu hình hoặc yêu cầu không hợp lệ — kiểm tra lại model/URL.';
+  } else if ((status === 401 || status === 403) && !/api key/i.test(rawMsg)) {
+    hint = 'API key không hợp lệ hoặc thiếu quyền truy cập.';
+  } else if ((status === 500 || status === 502 || status === 503 || status === 504) && !/quá tải/i.test(rawMsg)) {
+    hint = 'Máy chủ AI đang quá tải — thử lại sau ít phút.';
+  }
+
+  const head = tags.length ? `[${tags.join(' · ')}] ${rawMsg}` : rawMsg;
+  return hint ? `${head} — ${hint}` : head;
+}
+
+/** Concise fallback transition message for reader toasts. */
+export function formatFallbackNotice({ fromModel = '', toModel = '', status = 0, skippedCooldown = false } = {}) {
+  const to = String(toModel || '').trim() || 'model dự phòng';
+  const from = String(fromModel || '').trim();
+  if (skippedCooldown) {
+    return `Bỏ qua ${from || 'model chính'} (đang chờ 429) → ${to}`;
+  }
+  if (status) {
+    return `Chuyển sang ${to} (${from || 'model trước'} lỗi HTTP ${status})`;
+  }
+  return `Chuyển sang model dự phòng: ${to}`;
+}
+
+function parseRetryAfterMs(res) {
+  const raw = res?.headers?.get?.('retry-after');
+  if (!raw) return 0;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs > 0 ? Math.round(secs * 1000) : 0;
+  }
+  const ts = Date.parse(trimmed);
+  if (Number.isFinite(ts)) {
+    return Math.max(0, ts - Date.now());
+  }
+  return 0;
+}
+
+function extractUrlOrigin(rawUrl) {
+  try {
+    return new URL(String(rawUrl || '')).origin.toLowerCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+export function getLlmPaceKey(provider, customBaseUrl = '', ollamaUrl = '') {
+  const p = String(provider || 'llm').trim().toLowerCase() || 'llm';
+  if (p === 'custom') {
+    const origin = extractUrlOrigin(customBaseUrl);
+    return origin ? `custom::${origin}` : 'custom';
+  }
+  if (p === 'ollama') {
+    const origin = extractUrlOrigin(ollamaUrl);
+    return origin ? `ollama::${origin}` : 'ollama';
+  }
+  return p;
+}
+
+function getModelCooldownKey(paceKey, model = '') {
+  const pk = String(paceKey || 'llm').trim().toLowerCase() || 'llm';
+  const m = String(model || '').trim().toLowerCase();
+  return `${pk}::${m}`;
+}
+
+const llmLastRequestAt = new Map();
+const llmQueueTails = new Map();
+const llmModelCooldowns = new Map();
+
+export function getModelCooldownRemainingMs(paceKey, model = '', nowFn = Date.now) {
+  const key = getModelCooldownKey(paceKey, model);
+  const until = llmModelCooldowns.get(key) || 0;
+  if (!until) return 0;
+  const remaining = until - nowFn();
+  if (remaining <= 0) {
+    llmModelCooldowns.delete(key);
+    return 0;
+  }
+  return remaining;
+}
+
+export function setModelCooldown(paceKey, model = '', retryAfterMs = 0, nowFn = Date.now) {
+  const key = getModelCooldownKey(paceKey, model);
+  const duration = Math.min(
+    MAX_RATE_LIMIT_COOLDOWN_MS,
+    Math.max(DEFAULT_RATE_LIMIT_COOLDOWN_MS, Number(retryAfterMs) || 0)
+  );
+  const until = nowFn() + duration;
+  const prev = llmModelCooldowns.get(key) || 0;
+  if (until > prev) llmModelCooldowns.set(key, until);
+  return Math.max(duration, prev - nowFn());
+}
+
+export function resetLlmSchedulerState() {
+  llmLastRequestAt.clear();
+  llmQueueTails.clear();
+  llmModelCooldowns.clear();
+}
+
+/**
+ * Global FIFO pacer keyed by provider (plus origin for custom/ollama).
+ * Guarantees consecutive HTTP dispatches stay at least `delayMs` apart
+ * without holding the queue lock during network I/O (safe for recursive retries).
+ */
+export async function acquireLlmSlot(paceKey, delayMs = 0, {
+  signal = null,
+  nowFn = Date.now,
+  sleepFn = sleep
+} = {}) {
+  if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
+  const key = String(paceKey || 'llm').trim().toLowerCase() || 'llm';
+  const minGap = Math.max(0, Number(delayMs) || 0);
+  const prev = llmQueueTails.get(key) || Promise.resolve();
+
+  const runSlot = async () => {
+    if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
+    if (minGap > 0 && llmLastRequestAt.has(key)) {
+      const elapsed = nowFn() - llmLastRequestAt.get(key);
+      const waitMs = minGap - elapsed;
+      if (waitMs > 0) {
+        await sleepFn(waitMs, signal);
+      }
+    }
+    if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
+    llmLastRequestAt.set(key, nowFn());
+  };
+
+  const slotPromise = prev.then(runSlot, runSlot);
+  const tail = slotPromise.then(() => {}, () => {});
+  llmQueueTails.set(key, tail);
+
+  try {
+    if (!signal) {
+      await slotPromise;
+    } else {
+      await new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('Đã hủy dịch', 'AbortError'));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        slotPromise.then(
+          () => { signal.removeEventListener('abort', onAbort); resolve(); },
+          (err) => { signal.removeEventListener('abort', onAbort); reject(err); }
+        );
+      });
+    }
+  } finally {
+    if (llmQueueTails.get(key) === tail) {
+      llmQueueTails.delete(key);
+    }
+  }
 }
 
 function sleep(ms, signal) {
@@ -1222,6 +1429,7 @@ export function lookupCachedChapterItems(items = [], cachedRecords = [], {
 
 /**
  * Execute an LLM request sequentially across a fallback model chain with exponential backoff.
+ * On HTTP 429: marks per-model cooldown (>= 60s), skips retrying that model, and jumps to fallback.
  * Aborts immediately on AbortError or auth errors (401/403).
  */
 export async function executeWithRetryAndFallback(fn, {
@@ -1229,15 +1437,49 @@ export async function executeWithRetryAndFallback(fn, {
   retryDelays = DEFAULT_RETRY_DELAYS,
   signal = null,
   sleepFn = sleep,
+  paceKey = '',
+  nowFn = Date.now,
   onRetry = null,
   onFallback = null
 } = {}) {
   const chain = models.length ? models : [''];
+  let activeChain = chain;
+
+  if (paceKey) {
+    activeChain = chain.filter((m) => getModelCooldownRemainingMs(paceKey, m, nowFn) === 0);
+    if (!activeChain.length) {
+      let bestModel = chain[0];
+      let minRemaining = getModelCooldownRemainingMs(paceKey, bestModel, nowFn);
+      for (let i = 1; i < chain.length; i++) {
+        const rem = getModelCooldownRemainingMs(paceKey, chain[i], nowFn);
+        if (rem < minRemaining) {
+          minRemaining = rem;
+          bestModel = chain[i];
+        }
+      }
+      const waitSec = Math.max(1, Math.ceil(minRemaining / 1000));
+      throw makeHttpError(
+        `Model ${bestModel || 'AI'} đang chạm giới hạn (HTTP 429). Vui lòng thử lại sau ${waitSec}s.`,
+        429,
+        { model: bestModel, retryAfterMs: minRemaining }
+      );
+    }
+    if (activeChain[0] !== chain[0]) {
+      onFallback?.({
+        fromModel: chain[0],
+        toModel: activeChain[0],
+        status: 429,
+        error: null,
+        skippedCooldown: true
+      });
+    }
+  }
+
   let lastErr = null;
 
-  for (let mIdx = 0; mIdx < chain.length; mIdx++) {
-    const model = chain[mIdx];
-    const hasNextModel = mIdx < chain.length - 1;
+  for (let mIdx = 0; mIdx < activeChain.length; mIdx++) {
+    const model = activeChain[mIdx];
+    const hasNextModel = mIdx < activeChain.length - 1;
 
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
@@ -1246,9 +1488,25 @@ export async function executeWithRetryAndFallback(fn, {
         return { out, model };
       } catch (err) {
         if (err?.name === 'AbortError') throw err;
+        if (err && typeof err === 'object' && !err.model && model) err.model = model;
         lastErr = err;
         const status = Number(err?.status) || 0;
         if (status === 401 || status === 403) throw err;
+
+        // HTTP 429: cooldown this model and jump straight to next fallback model without retrying it.
+        if (status === 429) {
+          const appliedCooldown = paceKey
+            ? setModelCooldown(paceKey, model, err?.retryAfterMs || 0, nowFn)
+            : Math.max(DEFAULT_RATE_LIMIT_COOLDOWN_MS, Number(err?.retryAfterMs) || 0);
+          if (err && typeof err === 'object' && !err.retryAfterMs) {
+            err.retryAfterMs = appliedCooldown;
+          }
+          if (hasNextModel) {
+            onFallback?.({ fromModel: model, toModel: activeChain[mIdx + 1], status: 429, error: err });
+            break;
+          }
+          throw err;
+        }
 
         const retryable = isRetryableHttpStatus(status);
         if (retryable && attempt < retryDelays.length) {
@@ -1260,7 +1518,7 @@ export async function executeWithRetryAndFallback(fn, {
 
         // Exhausted retries or model-specific failure (404 / non-auth 400) -> try next model in chain
         if (hasNextModel && (retryable || status === 404 || status === 400)) {
-          onFallback?.({ fromModel: model, toModel: chain[mIdx + 1], status, error: err });
+          onFallback?.({ fromModel: model, toModel: activeChain[mIdx + 1], status, error: err });
           break;
         }
 
@@ -1367,7 +1625,8 @@ async function callOpenAICompat({
   extraHeaders = {},
   temperature = DEFAULT_TRANSLATE_TEMPERATURE,
   jsonMode = false,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  beforeRequest = null
 }) {
   const headers = {
     'Content-Type': 'application/json',
@@ -1384,6 +1643,8 @@ async function callOpenAICompat({
   };
   if (jsonMode) body.response_format = { type: 'json_object' };
 
+  if (beforeRequest) await beforeRequest();
+
   const res = await fetchImpl(url, {
     method: 'POST',
     headers,
@@ -1398,10 +1659,13 @@ async function callOpenAICompat({
     } catch (_) {}
     if (jsonMode && isJsonFormatError(res.status, detail)) {
       return callOpenAICompat({
-        url, apiKey, model, systemPrompt, userPrompt, signal, extraHeaders, temperature, jsonMode: false, fetchImpl
+        url, apiKey, model, systemPrompt, userPrompt, signal, extraHeaders, temperature, jsonMode: false, fetchImpl, beforeRequest
       });
     }
-    throw makeHttpError(`HTTP ${res.status}${detail ? ': ' + detail : ''}`, res.status);
+    throw makeHttpError(`HTTP ${res.status}${detail ? ': ' + detail : ''}`, res.status, {
+      model,
+      retryAfterMs: parseRetryAfterMs(res)
+    });
   }
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content;
@@ -1424,7 +1688,8 @@ export async function callGemini({
   temperature = DEFAULT_TRANSLATE_TEMPERATURE,
   responseSchema = null,
   useThinkingConfig = true,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  beforeRequest = null
 }) {
   const url = `${PROVIDERS.gemini.endpoint}/${encodeURIComponent(model)}:generateContent`;
   const generationConfig = { temperature };
@@ -1436,6 +1701,8 @@ export async function callGemini({
   if (thinkingConfig) {
     generationConfig.thinkingConfig = thinkingConfig;
   }
+
+  if (beforeRequest) await beforeRequest();
 
   const res = await fetchImpl(url, {
     method: 'POST',
@@ -1458,10 +1725,13 @@ export async function callGemini({
     } catch (_) {}
     if (useThinkingConfig && thinkingConfig && isThinkingConfigError(res.status, detail)) {
       return callGemini({
-        apiKey, model, systemPrompt, userPrompt, signal, temperature, responseSchema, useThinkingConfig: false, fetchImpl
+        apiKey, model, systemPrompt, userPrompt, signal, temperature, responseSchema, useThinkingConfig: false, fetchImpl, beforeRequest
       });
     }
-    throw makeHttpError(`Gemini HTTP ${res.status}${detail ? ': ' + detail : ''}`, res.status);
+    throw makeHttpError(`Gemini HTTP ${res.status}${detail ? ': ' + detail : ''}`, res.status, {
+      model,
+      retryAfterMs: parseRetryAfterMs(res)
+    });
   }
   const data = await res.json();
   const usageMetadata = data?.usageMetadata || null;
@@ -1488,7 +1758,8 @@ async function callOllama({
   signal,
   temperature = 0.35,
   jsonMode = false,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  beforeRequest = null
 }) {
   const url = `${ollamaUrl.replace(/\/+$/, '')}/api/chat`;
   const payload = {
@@ -1502,6 +1773,8 @@ async function callOllama({
   };
   if (jsonMode) payload.format = 'json';
 
+  if (beforeRequest) await beforeRequest();
+
   let res;
   try {
     res = await fetchImpl(url, {
@@ -1514,7 +1787,12 @@ async function callOllama({
     if (err?.name === 'AbortError') throw err;
     throw new Error('Không kết nối được Ollama. Kiểm tra Ollama đang chạy và biến môi trường OLLAMA_ORIGINS.');
   }
-  if (!res.ok) throw makeHttpError(`Ollama HTTP ${res.status}`, res.status);
+  if (!res.ok) {
+    throw makeHttpError(`Ollama HTTP ${res.status}`, res.status, {
+      model,
+      retryAfterMs: parseRetryAfterMs(res)
+    });
+  }
   const data = await res.json();
   const text = data?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new Error('Ollama trả về nội dung rỗng');
@@ -1533,13 +1811,18 @@ async function invokeLLM({
   temperature = DEFAULT_TRANSLATE_TEMPERATURE,
   responseSchema = null,
   jsonMode = false,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  paceKey = '',
+  delayMs = 0
 }) {
+  const resolvedPaceKey = paceKey || getLlmPaceKey(provider, customBaseUrl, ollamaUrl);
+  const beforeRequest = () => acquireLlmSlot(resolvedPaceKey, delayMs, { signal });
+
   if (provider === 'gemini') {
-    return callGemini({ apiKey, model, systemPrompt, userPrompt, signal, temperature, responseSchema, fetchImpl });
+    return callGemini({ apiKey, model, systemPrompt, userPrompt, signal, temperature, responseSchema, fetchImpl, beforeRequest });
   }
   if (provider === 'ollama') {
-    return callOllama({ ollamaUrl, model, systemPrompt, userPrompt, signal, temperature, jsonMode, fetchImpl });
+    return callOllama({ ollamaUrl, model, systemPrompt, userPrompt, signal, temperature, jsonMode, fetchImpl, beforeRequest });
   }
   const info = PROVIDERS[provider];
   let url = info?.endpoint || '';
@@ -1565,7 +1848,8 @@ async function invokeLLM({
     extraHeaders,
     temperature,
     jsonMode,
-    fetchImpl
+    fetchImpl,
+    beforeRequest
   });
 }
 
@@ -1622,6 +1906,11 @@ function createLlmTranslator(opts, {
     throw new Error('Vui lòng nhập tên mô hình cho nguồn AI tùy chỉnh trong Cài đặt.');
   }
 
+  const paceDelayMs = opts.batchDelayMs === undefined
+    ? prefs.batchDelayMs
+    : clampDelayMs(opts.batchDelayMs, prefs.batchDelayMs);
+  const paceKey = getLlmPaceKey(provider, customBaseUrl, ollamaUrl);
+
   const request = {
     provider,
     apiKey,
@@ -1629,7 +1918,9 @@ function createLlmTranslator(opts, {
     customBaseUrl,
     signal,
     temperature: opts.temperature ?? DEFAULT_TRANSLATE_TEMPERATURE,
-    fetchImpl: opts.fetchImpl
+    fetchImpl: opts.fetchImpl,
+    paceKey,
+    delayMs: paceDelayMs
   };
 
   const styleFor = (text, glossary) => {
@@ -1657,6 +1948,7 @@ function createLlmTranslator(opts, {
       models,
       retryDelays: opts.retryDelays || DEFAULT_RETRY_DELAYS,
       signal,
+      paceKey,
       onRetry: opts.onRetry,
       onFallback: opts.onModelFallback
     }
@@ -1702,8 +1994,7 @@ function createLlmTranslator(opts, {
     text,
     glossary = [],
     dst = '',
-    model = '',
-    delayMs = 0
+    model = ''
   }) {
     if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
 
@@ -1715,7 +2006,6 @@ function createLlmTranslator(opts, {
 
     // A normal single request also recovers an item omitted by a batch.
     if (!dst) {
-      if (delayMs > 0) await sleep(delayMs, signal);
       const res = await run({
         systemPrompt: singlePrompt(),
         userPrompt: text
@@ -1729,7 +2019,6 @@ function createLlmTranslator(opts, {
     }
 
     // Best-effort repair. Never overwrite a better translation or retry recursively.
-    if (delayMs > 0) await sleep(delayMs, signal);
     if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
 
     try {
@@ -1752,6 +2041,9 @@ function createLlmTranslator(opts, {
       }
     } catch (err) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
+      if (Number(err?.status) === 429) {
+        setModelCooldown(paceKey, model, err?.retryAfterMs || 0);
+      }
       // Retain the original translation if the optional repair fails.
     }
 
@@ -1953,7 +2245,6 @@ export async function translateBatch(items = [], opts = {}) {
   const ollamaUrl = (opts.ollamaUrl || effective.ollamaUrl).replace(/\/+$/, '');
   const signal = opts.signal;
   const skipCache = Boolean(opts.skipCache);
-  const batchDelayMs = opts.batchDelayMs === undefined ? prefs.batchDelayMs : clampDelayMs(opts.batchDelayMs, prefs.batchDelayMs);
   const onItemDone = opts.onItemDone;
   const onProgress = opts.onProgress;
   const onBatchDone = opts.onBatchDone;
@@ -2105,9 +2396,6 @@ export async function translateBatch(items = [], opts = {}) {
 
   for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
     if (signal?.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
-    if (cIdx > 0 && batchDelayMs > 0) {
-      await sleep(batchDelayMs, signal);
-    }
 
     const chunk = chunks[cIdx];
 
@@ -2153,8 +2441,7 @@ export async function translateBatch(items = [], opts = {}) {
         text: item.clean,
         glossary: activeGlossary,
         dst: parsed.itemsMap.get(item.id) || '',
-        model: usedModel,
-        delayMs: batchDelayMs
+        model: usedModel
       });
 
       emitItem(
@@ -2244,18 +2531,34 @@ export async function explainTermWithAI(term, contextText = '', opts = {}) {
   const userPrompt = ctx && ctx !== cleanTerm
     ? `Từ: "${cleanTerm}"\nNgữ cảnh: "${ctx}"`
     : `Từ: "${cleanTerm}"`;
-  const res = await invokeLLM({
-    provider,
-    apiKey,
-    model,
-    ollamaUrl,
-    customBaseUrl: opts.customBaseUrl ?? effective.customBaseUrl,
-    systemPrompt,
-    userPrompt,
-    signal: opts.signal,
-    temperature: 0.3,
-    fetchImpl: opts.fetchImpl
-  });
+  const customBaseUrl = opts.customBaseUrl ?? effective.customBaseUrl;
+  const paceDelayMs = opts.batchDelayMs === undefined
+    ? prefs.batchDelayMs
+    : clampDelayMs(opts.batchDelayMs, prefs.batchDelayMs);
+  const paceKey = getLlmPaceKey(provider, customBaseUrl, ollamaUrl);
+  let res;
+  try {
+    res = await invokeLLM({
+      provider,
+      apiKey,
+      model,
+      ollamaUrl,
+      customBaseUrl,
+      systemPrompt,
+      userPrompt,
+      signal: opts.signal,
+      temperature: 0.3,
+      fetchImpl: opts.fetchImpl,
+      paceKey,
+      delayMs: paceDelayMs
+    });
+  } catch (err) {
+    if (err && typeof err === 'object' && !err.model && model) err.model = model;
+    if (Number(err?.status) === 429) {
+      setModelCooldown(paceKey, model, err?.retryAfterMs || 0);
+    }
+    throw err;
+  }
   return { text: res.text, provider, model: res.model };
 }
 
@@ -2288,7 +2591,7 @@ export async function testProvider(opts = {}) {
   } catch (err) {
     return {
       ok: false,
-      error: err?.message || String(err),
+      error: formatTranslateErrorMessage(err),
       latencyMs: Math.round(performance.now() - started)
     };
   }

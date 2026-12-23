@@ -20,7 +20,9 @@ import {
   explainTermWithAI,
   hashText,
   chunkItemsForBatch,
-  lookupCachedChapterItems
+  lookupCachedChapterItems,
+  formatTranslateErrorMessage,
+  formatFallbackNotice
 } from './translate.js';
 import { countPendingMemory, readTimeline, translationMemory } from './memory-store.js';
 import { showMemoryPanel } from './memory-panel.js';
@@ -602,7 +604,7 @@ export function createBilingualController({
       if (cardDst) {
         cardDst.classList.remove('is-loading');
         cardDst.classList.add('is-err');
-        cardDst.textContent = err?.message || 'Không dịch được đoạn này.';
+        cardDst.textContent = formatTranslateErrorMessage(err);
       }
       if (cardBadge) {
         cardBadge.classList.add('is-err');
@@ -805,7 +807,7 @@ export function createBilingualController({
         renderDstContent(dstEl, out.dst, { fromCache: false, manual: false, blk, ctx });
         if (onToast) onToast('Đã dịch lại đoạn này');
       } catch (err) {
-        if (onToast) onToast(`Lỗi dịch lại: ${err?.message || err}`);
+        if (onToast) onToast(`Lỗi dịch lại: ${formatTranslateErrorMessage(err)}`, 4500);
       } finally {
         btnRetr.disabled = false;
         btnSave.disabled = false;
@@ -1090,8 +1092,8 @@ export function createBilingualController({
                   onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
                 }
               },
-              onModelFallback: ({ toModel }) => {
-                if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+              onModelFallback: (info) => {
+                if (onToast) onToast(formatFallbackNotice(info), 4000);
               }
             }
           );
@@ -1111,11 +1113,11 @@ export function createBilingualController({
             });
             break;
           }
-          const msg = err?.message || 'Lỗi dịch';
+          const msg = formatTranslateErrorMessage(err);
           mapById.forEach(({ blk, dstEl }) => {
             if (dstEl.classList.contains('is-loading')) attachRetryOnError(dstEl, blk, ctx, msg);
           });
-          if (onToast) onToast(`Lỗi dịch vùng đang xem: ${msg}`);
+          if (onToast) onToast(`Lỗi dịch vùng đang xem: ${msg}`, 5200);
           abortedOrFailed = true;
           break;
         }
@@ -1253,8 +1255,8 @@ export function createBilingualController({
             if (target) target.dstEl.textContent = dst;
           },
           onProgress: (done, total, hits) => setProgressUI(done, total, hits),
-          onModelFallback: ({ toModel }) => {
-            if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+          onModelFallback: (info) => {
+            if (onToast) onToast(formatFallbackNotice(info), 4000);
           }
         }
       );
@@ -1262,7 +1264,9 @@ export function createBilingualController({
         onToast(`Đã dịch xong trang ${active.pageNum}`);
       }
     } catch (err) {
-      if (err?.name !== 'AbortError' && onToast) onToast(`Lỗi dịch PDF: ${err?.message || err}`);
+      if (err?.name !== 'AbortError' && onToast) {
+        onToast(`Lỗi dịch PDF: ${formatTranslateErrorMessage(err)}`, 5200);
+      }
     } finally {
       if (run === activeAbort) {
         runningChapter = false;
@@ -1363,8 +1367,8 @@ export function createBilingualController({
               onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
             }
           },
-          onModelFallback: ({ toModel }) => {
-            if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
+          onModelFallback: (info) => {
+            if (onToast) onToast(formatFallbackNotice(info), 4000);
           }
         }
       );
@@ -1385,11 +1389,11 @@ export function createBilingualController({
         });
         if (onToast) onToast('Đã hủy dịch chương (các lô đã xong vẫn được lưu)');
       } else {
-        const msg = err?.message || 'Lỗi dịch';
+        const msg = formatTranslateErrorMessage(err);
         mapById.forEach(({ blk, dstEl }) => {
           if (dstEl.classList.contains('is-loading')) attachRetryOnError(dstEl, blk, ctx, msg);
         });
-        if (onToast) onToast(`Lỗi dịch: ${msg}`);
+        if (onToast) onToast(`Lỗi dịch: ${msg}`, 5200);
       }
     } finally {
       if (run === activeAbort) {
@@ -1696,7 +1700,7 @@ export function createBilingualController({
     } catch (err) {
       if (err?.name === 'AbortError') return;
       cardDictAiOut.classList.add('is-err');
-      cardDictAiOut.textContent = err?.message || 'Không gọi được AI.';
+      cardDictAiOut.textContent = formatTranslateErrorMessage(err);
       cardDictAiBtn.disabled = false;
       cardDictAiBtn.textContent = 'Thử lại AI';
     }
