@@ -1483,6 +1483,32 @@ export async function saveMemory(input, { expected, automatic = false, signal } 
   return row;
 }
 
+export async function clearAutoMemory(bookId, targetLang, { chapterId = null } = {}) {
+  const db = await openDB();
+  const tx = db.transaction(['books', 'storyMemory'], 'readwrite');
+  const store = tx.objectStore('storyMemory');
+  const [book, rows] = await Promise.all([
+    reqToPromise(tx.objectStore('books').getKey(bookId)),
+    reqToPromise(store.index('bookId').getAll(bookId))
+  ]);
+  if (!book) {
+    await txDone(tx);
+    return { cleared: 0 };
+  }
+  const targets = rows.filter(r => r.targetLang === targetLang && r.kind === 'event'
+    && !r.manual && !r.deleted && (!chapterId || r.chapterId === chapterId));
+  const now = Date.now();
+  for (const r of targets) {
+    store.put({
+      ...r,
+      deleted: true,
+      updatedAt: Math.max(now, (r.updatedAt || 0) + 1)
+    });
+  }
+  await txDone(tx);
+  return { cleared: targets.length };
+}
+
 export async function dumpBackupData({ includeDictCache = false } = {}) {
   const db = await openDB();
   const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series', 'storyMemory'];

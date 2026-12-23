@@ -33,7 +33,7 @@ export function normalizeMemory(raw) {
     return row.sourceHash ? row : null;
   }
   if (kind === 'settings') {
-    return { ...row, inherit: raw.inherit === true, suggest: raw.suggest === true,
+    return { ...row, inherit: raw.inherit === true, suggest: raw.suggest !== false,
       useNotes: raw.useNotes === true, usePairs: raw.usePairs === true };
   }
   row.sourceHash = clean(raw.sourceHash, 64);
@@ -71,7 +71,8 @@ export function orderOf(chapterId, webOrder) {
 export function buildTimeline(rows, position) {
   const { bookId, targetLang, chapterId, order, sourceHash, webOrder } = position;
   const records = rows.filter(r => r.bookId === bookId && r.targetLang === targetLang);
-  const settings = records.find(r => r.kind === 'settings') || {};
+  const savedSettings = records.find(r => r.kind === 'settings');
+  const settings = savedSettings || { suggest: true, inherit: false, useNotes: false, usePairs: false };
   const base = { bookId, targetLang, chapterId, order, sourceHash };
   const current = records.filter(r => r.chapterId === chapterId);
   const boundaries = new Set();
@@ -150,8 +151,10 @@ export function eventsAt(memory, block) {
   const latest = new Map();
   for (const e of active) {
     if (flashback && !e.flashback) continue;
-    // A later change replaces the same direction only. General scene notes can coexist.
+    // A later change replaces the same direction only. Manual locked notes always beat AI auto-learned ones.
     const pair = e.from && e.to ? JSON.stringify([key(e.from), key(e.to)]) : e.slot;
+    const existing = latest.get(pair);
+    if (existing?.manual && !e.manual) continue;
     latest.delete(pair);
     latest.set(pair, e);
   }

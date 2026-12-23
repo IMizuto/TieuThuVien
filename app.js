@@ -19,6 +19,10 @@ import { createExploreController } from './js/web-reader.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
+  MODEL_SUGGESTIONS,
+  MAX_ROUTING_RULES,
+  GENRE_PRESETS,
+  LANG_LABELS,
   DEFAULT_FALLBACK_MODELS,
   CUSTOM_PROVIDER_PRESETS,
   validateCustomBaseUrl,
@@ -61,37 +65,191 @@ const META_COLORS = { light: '#F5EFE1', sepia: '#E9DEC5', dark: '#120D08' };
 const reduceMotion = () =>
   window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/* Adapted from Lucian UX/UI Prompt #435 · MIT License (c) 2026 Seokwoooo */
 const toastEl = document.getElementById('toast');
-let toastTimer = null;
+const toastStack = [];
+const MAX_TOASTS = 3;
+let toastPaused = false;
+const TOAST_ERR_RE = /(lỗi|không thể|chưa có|không hợp lệ|thất bại|vui lòng)/i;
 
-function showToast(msg, ms = 2600) {
+function layoutToasts() {
+  const live = toastStack.filter((t) => !t.gone);
+  const n = live.length;
+  live.forEach((t, idx) => {
+    const pos = n - 1 - idx;
+    const y = toastPaused ? -pos * 64 : -pos * 8;
+    const s = toastPaused ? 1 : Math.max(0.88, 1 - pos * 0.05);
+    t.el.style.setProperty('--y', `${y}px`);
+    t.el.style.setProperty('--s', s.toFixed(3));
+    t.el.style.setProperty('--o', pos < MAX_TOASTS ? '1' : '0');
+    t.el.style.zIndex = String(20 - pos);
+    t.el.classList.toggle('is-back', !toastPaused && pos > 0);
+  });
+}
+
+function dismissToastItem(item, dir = 0) {
+  if (!item || item.gone) return;
+  item.gone = true;
+  clearTimeout(item.timer);
+  const el = item.el;
+  el.style.pointerEvents = 'none';
+  const finish = () => {
+    el.remove();
+    const i = toastStack.indexOf(item);
+    if (i >= 0) toastStack.splice(i, 1);
+    layoutToasts();
+  };
+  layoutToasts();
+  if (reduceMotion() || !el.animate) {
+    finish();
+    return;
+  }
+  const y = el.style.getPropertyValue('--y') || '0px';
+  const s = el.style.getPropertyValue('--s') || '1';
+  const x = dir ? dir * 280 : (item.dx || 0);
+  el.animate(
+    [
+      { transform: `translate3d(${item.dx || 0}px, ${y}, 0) scale(${s})`, opacity: 1 },
+      { transform: `translate3d(${x}px, calc(${y} + ${dir ? 0 : 10}px), 0) scale(${dir ? s : 0.94})`, opacity: 0 }
+    ],
+    { duration: dir ? 220 : 180, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' }
+  ).onfinish = finish;
+}
+
+function scheduleToastTimer(item) {
+  clearTimeout(item.timer);
+  item.t0 = Date.now();
+  if (!toastPaused) {
+    item.timer = setTimeout(() => dismissToastItem(item), item.left);
+  }
+}
+
+function setToastsPaused(paused) {
+  if (toastPaused === paused) return;
+  toastPaused = paused;
+  toastEl?.classList.toggle('is-paused', paused);
+  toastStack.forEach((t) => {
+    if (t.gone) return;
+    if (paused) {
+      clearTimeout(t.timer);
+      t.left = Math.max(600, t.left - (Date.now() - t.t0));
+    } else {
+      scheduleToastTimer(t);
+    }
+  });
+  layoutToasts();
+}
+
+if (toastEl) {
+  toastEl.addEventListener('pointerenter', () => setToastsPaused(true));
+  toastEl.addEventListener('pointerleave', () => setToastsPaused(false));
+  toastEl.addEventListener('focusin', () => setToastsPaused(true));
+  toastEl.addEventListener('focusout', (e) => {
+    if (!toastEl.contains(e.relatedTarget)) setToastsPaused(false);
+  });
+}
+
+function pushToast({ msg, ms = 2800, actionLabel = '', onAction = null }) {
   if (!toastEl) return;
-  toastEl.replaceChildren(document.createTextNode(msg));
-  toastEl.classList.add('is-show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), ms);
+  const text = String(msg ?? '');
+  const isError = TOAST_ERR_RE.test(text);
+  const el = document.createElement('div');
+  el.className = isError ? 'u435-t is-err' : 'u435-t';
+  el.setAttribute('role', isError ? 'alert' : 'status');
+
+  const ic = document.createElement('span');
+  ic.className = 'u435-ic';
+  ic.setAttribute('aria-hidden', 'true');
+  ic.innerHTML = isError
+    ? '<svg viewBox="0 0 24 24"><path d="M12 7v6M12 17h.01"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></svg>';
+
+  const tx = document.createElement('span');
+  tx.className = 'u435-tx';
+  tx.textContent = text;
+  el.append(ic, tx);
+
+  const item = { el, left: ms, t0: Date.now(), timer: null, gone: false, dx: 0 };
+
+  if (actionLabel && typeof onAction === 'function') {
+    const act = document.createElement('button');
+    act.type = 'button';
+    act.className = 'u435-un';
+    act.textContent = actionLabel;
+    act.addEventListener('click', () => {
+      dismissToastItem(item);
+      onAction();
+    });
+    el.append(act);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'u435-x';
+  closeBtn.setAttribute('aria-label', 'Đóng thông báo');
+  closeBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+  closeBtn.addEventListener('click', () => dismissToastItem(item));
+  el.append(closeBtn);
+
+  const pb = document.createElement('span');
+  pb.className = 'u435-pb';
+  pb.setAttribute('aria-hidden', 'true');
+  const bar = document.createElement('i');
+  bar.style.animationDuration = `${ms}ms`;
+  pb.append(bar);
+  el.append(pb);
+
+  // Horizontal swipe to dismiss
+  let dragging = false;
+  let x0 = 0;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button') || item.gone) return;
+    dragging = true;
+    x0 = e.clientX;
+    item.dx = 0;
+    el.classList.add('is-drag');
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    item.dx = e.clientX - x0;
+    el.style.setProperty('--x', `${item.dx.toFixed(1)}px`);
+    el.style.opacity = String(Math.max(0.35, 1 - Math.abs(item.dx) / 260));
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    el.style.opacity = '';
+    if (Math.abs(item.dx) > 72) {
+      dismissToastItem(item, item.dx > 0 ? 1 : -1);
+      return;
+    }
+    el.classList.remove('is-drag');
+    el.style.setProperty('--x', '0px');
+    item.dx = 0;
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+
+  toastStack.push(item);
+  toastEl.append(el);
+  if (!reduceMotion()) {
+    el.classList.add('is-in');
+  }
+  const live = toastStack.filter((t) => !t.gone);
+  if (live.length > MAX_TOASTS) {
+    dismissToastItem(live[0], 0);
+  }
+  scheduleToastTimer(item);
+  layoutToasts();
+}
+
+function showToast(msg, ms = 2800) {
+  pushToast({ msg, ms });
 }
 
 function showToastAction(msg, actionLabel, onAction, ms = 5200) {
-  if (!toastEl) return;
-  const wrap = document.createElement('span');
-  wrap.className = 'toast-undo';
-  const txt = document.createElement('span');
-  txt.textContent = msg;
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'toast-undo-btn';
-  btn.textContent = actionLabel;
-  btn.addEventListener('click', () => {
-    clearTimeout(toastTimer);
-    toastEl.classList.remove('is-show');
-    if (onAction) onAction();
-  });
-  wrap.append(txt, btn);
-  toastEl.replaceChildren(wrap);
-  toastEl.classList.add('is-show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), ms);
+  pushToast({ msg, ms, actionLabel, onAction });
 }
 
 function showToastUndo(msg, onUndo) {
@@ -232,7 +390,15 @@ function initPrefs() {
   const customPresetChips = Array.from(document.querySelectorAll('.custom-preset-chip[data-custom-preset]'));
   const byokKeyCards = Array.from(document.querySelectorAll('.byok-key-card[data-key-provider]'));
   const modelInput = document.getElementById('pref-model');
+  const prefModelChips = document.getElementById('pref-model-chips');
   const modelHint = document.getElementById('pref-model-hint');
+  const routingListEl = document.getElementById('tr-routing-list');
+  const routingEmptyEl = document.getElementById('tr-routing-empty');
+  const ruleSrcSel = document.getElementById('tr-rule-src');
+  const ruleGenreSel = document.getElementById('tr-rule-genre');
+  const ruleProviderSel = document.getElementById('tr-rule-provider');
+  const ruleModelInput = document.getElementById('tr-rule-model');
+  const btnRuleAdd = document.getElementById('btn-tr-rule-add');
   const defaultModelHint = modelHint?.textContent || '';
   const fallbackInput = document.getElementById('pref-fallback-models');
   const batchDelayInput = document.getElementById('pref-batch-delay');
@@ -372,6 +538,103 @@ function initPrefs() {
     });
   };
 
+  const renderPrefModelChips = (providerId, currentModel = '') => {
+    if (!prefModelChips) return;
+    const info = PROVIDERS[providerId];
+    const list = info?.isLLM ? (MODEL_SUGGESTIONS[providerId] || []) : [];
+    prefModelChips.hidden = !list.length;
+    prefModelChips.replaceChildren();
+    if (!list.length) return;
+    const activeModel = (currentModel || info.defaultModel || '').trim();
+    list.forEach((m) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'u029-sg';
+      const active = activeModel === m;
+      chip.classList.toggle('is-active', active);
+      chip.setAttribute('aria-pressed', String(active));
+      chip.textContent = m;
+      chip.addEventListener('click', () => {
+        saveTranslatePrefs({ models: { [providerId]: m } });
+        if (modelInput) modelInput.value = m;
+        renderPrefModelChips(providerId, m);
+        showToast(`Đã chọn model: ${m}`);
+      });
+      prefModelChips.append(chip);
+    });
+  };
+
+  const syncRuleModelInput = () => {
+    if (!ruleModelInput || !ruleProviderSel) return;
+    const info = PROVIDERS[ruleProviderSel.value] || PROVIDERS.free;
+    ruleModelInput.disabled = !info.isLLM;
+    if (!info.isLLM) {
+      ruleModelInput.value = '';
+      ruleModelInput.placeholder = 'Không dùng model';
+    } else {
+      ruleModelInput.placeholder = info.defaultModel || 'Model (tùy chọn)';
+    }
+  };
+
+  const renderRoutingRules = () => {
+    if (!routingListEl) return;
+    const rules = getTranslatePrefs().routingRules || [];
+    if (routingEmptyEl) routingEmptyEl.hidden = rules.length > 0;
+    routingListEl.replaceChildren();
+    rules.forEach((r) => {
+      const li = document.createElement('li');
+      li.className = 'tr-routing-item';
+      const meta = document.createElement('span');
+      meta.className = 'tr-routing-desc';
+      const srcTxt = r.sourceLang === '*' ? 'Mọi ngôn ngữ' : (LANG_LABELS[r.sourceLang] || r.sourceLang);
+      const genTxt = r.genre === '*' ? 'Mọi thể loại' : (GENRE_PRESETS[r.genre]?.shortLabel || r.genre);
+      const pInfo = PROVIDERS[r.provider] || PROVIDERS.free;
+      const pTxt = pInfo.label.replace(/\s*\(BYOK\)\s*$/i, '').replace(/^Google\s+/i, '');
+      const mTxt = pInfo.isLLM && r.model ? ` · ${r.model}` : '';
+      meta.textContent = `${srcTxt} + ${genTxt} → ${pTxt}${mTxt}`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn-mini tr-routing-del';
+      del.textContent = 'Xóa';
+      del.setAttribute('aria-label', `Xóa quy tắc ${srcTxt} + ${genTxt}`);
+      del.addEventListener('click', () => {
+        const next = (getTranslatePrefs().routingRules || []).filter((x) => !(x.sourceLang === r.sourceLang && x.genre === r.genre));
+        saveTranslatePrefs({ routingRules: next });
+        renderRoutingRules();
+        const active = reader?.getActive?.();
+        if (active?.meta) reader?.syncTranslateContext?.({ kind: 'book', id: active.meta.id, record: active.meta });
+        showToast('Đã xóa quy tắc định tuyến AI');
+      });
+      li.append(meta, del);
+      routingListEl.append(li);
+    });
+  };
+
+  ruleProviderSel?.addEventListener('change', syncRuleModelInput);
+  btnRuleAdd?.addEventListener('click', () => {
+    const src = ruleSrcSel?.value || '*';
+    const gen = ruleGenreSel?.value || '*';
+    const prov = ruleProviderSel?.value || 'gemini';
+    const mdl = PROVIDERS[prov]?.isLLM ? (ruleModelInput?.value?.trim() || '') : '';
+    if (src === '*' && gen === '*') {
+      showToast('Vui lòng chọn ít nhất Ngôn ngữ nguồn hoặc Thể loại');
+      return;
+    }
+    const existing = getTranslatePrefs().routingRules || [];
+    const isUpdate = existing.some((r) => r.sourceLang === src && r.genre === gen);
+    if (!isUpdate && existing.length >= MAX_ROUTING_RULES) {
+      showToast(`Tối đa ${MAX_ROUTING_RULES} quy tắc định tuyến`);
+      return;
+    }
+    const next = [...existing, { sourceLang: src, genre: gen, provider: prov, model: mdl }];
+    saveTranslatePrefs({ routingRules: next });
+    if (ruleModelInput) ruleModelInput.value = '';
+    renderRoutingRules();
+    const active = reader?.getActive?.();
+    if (active?.meta) reader?.syncTranslateContext?.({ kind: 'book', id: active.meta.id, record: active.meta });
+    showToast(isUpdate ? 'Đã cập nhật quy tắc định tuyến AI' : 'Đã lưu quy tắc định tuyến AI');
+  });
+
   const syncByokUI = () => {
     const p = provider?.value || 'free';
     const info = PROVIDERS[p] || PROVIDERS.free;
@@ -387,6 +650,9 @@ function initPrefs() {
       modelInput.placeholder = info.defaultModel || 'Mặc định theo nguồn';
       modelInput.value = curTr.models?.[p] || '';
     }
+    renderPrefModelChips(p, curTr.models?.[p] || '');
+    syncRuleModelInput();
+    renderRoutingRules();
     if (modelHint) {
       if (p === 'custom') {
         modelHint.textContent = 'Nhập tên model theo nhà cung cấp OpenAI-compatible (vd: llama-3.3-70b-versatile).';
@@ -527,6 +793,7 @@ function initPrefs() {
     if (!PROVIDERS[p]?.isLLM) return;
     const val = modelInput.value.trim() || PROVIDERS[p].defaultModel;
     saveTranslatePrefs({ models: { [p]: val } });
+    renderPrefModelChips(p, val);
     showToast('Đã lưu model dịch');
   });
 
@@ -834,8 +1101,7 @@ reader = createReader({
     });
   },
   onOpenTranslateProfile: (opts) => translateProfileSheet?.open(opts),
-  onToast: showToast,
-  onToastAction: showToastAction
+  onToast: showToast
 });
 
 const translateProfileSheet = createTranslateProfileSheet({

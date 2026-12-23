@@ -20,26 +20,26 @@ const glossaryItems = [
 ];
 
 // Exercise the public translation path with an in-process model response.
-async function run(memory, input = items, opts = {}, changes = []) {
-  const sent = [], written = [], suggestions = [];
+async function run(memory, input = items, opts = {}, memoryUpdates = []) {
+  const sent = [], written = [], updates = [];
   await translateBatch(input, {
     provider: 'ollama', model: 'mock', bookId: pos.bookId, chapterId: pos.chapterId,
     glossaryItems, autoLearnGlossary: false, batchDelayMs: 0, retryDelays: [],
     memory, storySummary: 'FUTURE_LEGACY', initialContext: [{ src: 'late', vi: 'FUTURE_CACHE' }],
     autoUpdateSummary: true, updateStorySummary: true,
     onMemoryProgress: (text, next) => written.push([text, next]),
-    onMemorySuggestion: e => suggestions.push(e),
+    onMemoryUpdate: e => updates.push(e),
     fetchImpl: async (_url, { body }) => {
       const payload = JSON.parse(body);
       const prompt = JSON.parse(payload.messages[1].content);
       sent.push({ prompt, body });
-      const result = { items: prompt.items.map(it => ({ id: it.id, vi: 'line ' + it.id })),
-        story_summary: 'snapshot ' + sent.length, changes };
+      const result = { items: prompt.items.map(it => ({ id: it.id, vi: 'line ' + it.id + ' X Rimuru' })),
+        story_summary: 'snapshot ' + sent.length, memory_updates: memoryUpdates };
       return Response.json({ message: { content: JSON.stringify(result) } });
     },
     ...opts
   });
-  return { sent, written, suggestions };
+  return { sent, written, updates };
 }
 
 test('chapter 10 can only see summaries through 9, same book and target', () => {
@@ -117,14 +117,42 @@ test('noncontiguous translations cannot replace a whole chapter, even when AI re
   assert.deepEqual((await run(timeline(draft), items, { autoUpdateSummary: false })).written, []);
 });
 
-test('only valid evidence becomes a suggestion after its source block', async () => {
+test('only valid Vietnamese memory_updates with self/call become auto-learned events', async () => {
   const m = timeline();
-  m.settings.suggest = true;
-  const change = { from: 'X', to: 'リムル', note: 'now allied', id: '2' };
-  const { suggestions } = await run(m, items, {}, [change, { ...change, id: '20' }, { ...change, from: 'unknown' }]);
-  assert.deepEqual(suggestions.map(r => [r.start, r.evidence]), [[3, 2]]);
-  assert.ok(buildGeminiBatchSchema({ includeChanges: true }).properties.changes);
-  assert.ok(!buildGeminiBatchSchema().properties.changes);
+  assert.equal(m.settings.suggest, true);
+  const valid = { id: '2', from: 'X', to: 'Rimuru', self: 'tôi', call: 'ngài', note: 'đồng minh' };
+  const rawCjk = { id: '2', from: 'X', to: 'リムル', self: 'tôi', call: 'ngài', note: 'raw jp' };
+  const missingPronouns = { id: '2', from: 'X', to: 'Rimuru', self: '', call: '', note: 'thiếu xưng hô' };
+  const outOfRange = { id: '20', from: 'X', to: 'Rimuru', self: 'tôi', call: 'ngài', note: 'bad id' };
+  const unmentioned = { id: '2', from: 'Ghost', to: 'Rimuru', self: 'tôi', call: 'ngài', note: 'not in text' };
+
+  const { updates } = await run(m, items, {}, [valid, rawCjk, missingPronouns, outOfRange, unmentioned]);
+  assert.deepEqual(updates.map(r => [r.start, r.evidence, r.from, r.to, r.self, r.call]), [
+    [3, 2, 'X', 'Rimuru', 'tôi', 'ngài']
+  ]);
+
+  const disabled = timeline(normalizeMemory({ ...pos, kind: 'settings', suggest: false }));
+  assert.equal(disabled.settings.suggest, false);
+  const disabledRun = await run(disabled, items, {}, [valid]);
+  assert.equal(disabledRun.updates.length, 0);
+
+  const schema = buildGeminiBatchSchema({ includeMemoryUpdates: true });
+  assert.ok(schema.properties.memory_updates);
+  assert.deepEqual(schema.properties.memory_updates.items.required, ['id', 'from', 'to', 'self', 'call', 'note']);
+  assert.ok(!buildGeminiBatchSchema().properties.memory_updates);
+});
+
+test('manual locked event always beats AI auto-learned update on the same direction', () => {
+  const locked = event(0, { slot: 'event:m1', from: 'X', to: 'Rimuru', self: 'em', call: 'anh', manual: true, updatedAt: 10 });
+  const aiLater = event(2, { slot: 'event:auto:1:x:rimuru', from: 'X', to: 'Rimuru', self: 'tao', call: 'mày', manual: false, updatedAt: 99 });
+  const m = timeline(locked, aiLater);
+  assert.equal(eventsAt(m, 3)[0].self, 'em');
+  assert.equal(eventsAt(m, 3)[0].manual, true);
+
+  // Two AI auto-learned updates still advance sequentially.
+  const ai1 = event(0, { slot: 'event:auto:0:a:b', from: 'A', to: 'B', self: 'tôi', call: 'cậu', manual: false, updatedAt: 10 });
+  const ai2 = event(2, { slot: 'event:auto:1:a:b', from: 'A', to: 'B', self: 'anh', call: 'em', manual: false, updatedAt: 20 });
+  assert.equal(eventsAt(timeline(ai1, ai2), 3)[0].self, 'anh');
 });
 
 test('manual snapshots survive a timeline correction, stale automatic ones do not', () => {

@@ -1,28 +1,6 @@
 import { listBooks, listMemory, saveMemory } from './db.js';
 import { buildTimeline, orderOf, previousVolume } from './story-memory.js';
 
-const chapterLabel = (chapterId, order) =>
-  `${String(chapterId || '').startsWith('pdf:') ? 'Trang' : 'Chương'} ${order + 1}`;
-
-export function countPendingMemory(rows, chapterId) {
-  let chapter = 0;
-  let other = 0;
-  const otherMap = new Map();
-  for (const r of rows || []) {
-    if (r?.kind !== 'event' || !r.pending || r.deleted) continue;
-    if (r.chapterId === chapterId) {
-      chapter += 1;
-    } else {
-      other += 1;
-      const ord = Number.isSafeInteger(r.order) ? r.order : 0;
-      const label = chapterLabel(r.chapterId, ord);
-      otherMap.set(r.chapterId, { chapterId: r.chapterId, order: ord, label });
-    }
-  }
-  const otherChapters = Array.from(otherMap.values()).sort((a, b) => a.order - b.order);
-  return { chapter, other, total: chapter + other, otherChapters };
-}
-
 export async function readTimeline(book, targetLang, chapterId, sourceHash, length, webOrder) {
   const cleanHash = typeof sourceHash === 'string' ? sourceHash.trim().slice(0, 64) : '';
   const base = { bookId: book.id, targetLang, chapterId, sourceHash: cleanHash, order: orderOf(chapterId, webOrder) };
@@ -43,7 +21,6 @@ export async function readTimeline(book, targetLang, chapterId, sourceHash, leng
   const settings = memory.settings;
   memory.length = length;
   memory.base = base;
-  memory.pending = countPendingMemory(rows, chapterId);
   if (settings.inherit && book.seriesId && base.order !== null && !memory.previous) {
     const prior = previousVolume(await listBooks(), book);
     if (prior) {
@@ -63,7 +40,7 @@ export async function readTimeline(book, targetLang, chapterId, sourceHash, leng
   return memory;
 }
 
-export function translationMemory(memory, { signal, isCurrent, warn, onSuggestionSaved }) {
+export function translationMemory(memory, { signal, isCurrent, warn, onMemoryUpdated } = {}) {
   const revisions = new Map(memory.current.map(r => [r.slot, r.updatedAt]));
   const write = async patch => {
     if (signal?.aborted || !isCurrent()) return null;
@@ -90,13 +67,23 @@ export function translationMemory(memory, { signal, isCurrent, warn, onSuggestio
     onMemoryProgress: (text, next) => write({
       kind: next === memory.length ? 'summary' : 'draft', text, next
     }),
-    onMemorySuggestion: async event => {
-      if (memory.order === null || !memory.settings.suggest) return;
-      const slot = `event:ai:${event.evidence}:${event.from}:${event.to}`;
-      if (!revisions.has(slot)) {
-        const saved = await write({ ...event, kind: 'event', slot, pending: true });
-        if (saved) onSuggestionSaved?.(saved);
-      }
+    onMemoryUpdate: async event => {
+      if (memory.order === null || memory.settings?.suggest === false) return null;
+      const norm = s => String(s || '').trim().normalize('NFC').toLowerCase().slice(0, 40);
+      const fromKey = norm(event.from);
+      const toKey = norm(event.to);
+      if (!fromKey || !toKey || (!event.self && !event.call)) return null;
+      const slot = `event:auto:${event.evidence}:${fromKey}:${toKey}`;
+      if (revisions.has(slot)) return null;
+      const saved = await write({
+        ...event,
+        kind: 'event',
+        slot,
+        manual: false,
+        pending: false
+      });
+      if (saved) onMemoryUpdated?.(saved);
+      return saved;
     }
   };
 }

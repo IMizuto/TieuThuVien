@@ -817,12 +817,23 @@ button {
 
 .lang-pair {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.lang-pair .field-input--compact {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+  text-overflow: ellipsis;
 }
 
 .lang-arrow {
+  flex: 0 0 auto;
   color: var(--ink-tertiary);
   font-size: 14px;
   font-weight: 600;
@@ -968,27 +979,317 @@ button {
   transform: scale(0.96);
 }
 
-/* Toast feedback */
-.toast {
+/* Adapted from Lucian UX/UI Prompt #435, #029, #132 · MIT License (c) 2026 Seokwoooo */
+/* #435 — Stacking toast notifications (Warm Folio tokens, no light-dark()) */
+.u435-rg {
   position: fixed;
   left: 50%;
   bottom: calc(82px + env(safe-area-inset-bottom, 0px));
-  transform: translateX(-50%) translateY(10px);
-  z-index: 30;
-  padding: 9px 16px;
-  border-radius: var(--radius-chip);
-  background: var(--ink);
-  color: var(--bg-page);
-  font-size: 13px;
-  opacity: 0;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: min(calc(100vw - 24px), 360px);
+  height: 0;
   pointer-events: none;
-  transition: opacity var(--dur-base) var(--ease-standard),
-              transform var(--dur-base) var(--ease-standard);
 }
 
-.toast.is-show {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
+.u435-t {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-radius: var(--radius-cover);
+  background: var(--ux-surface);
+  color: var(--ux-ink);
+  box-shadow: 0 0 0 1px var(--ux-line-2), var(--shadow-page);
+  transform-origin: 50% 100%;
+  transform: translate3d(var(--x, 0px), var(--y, 0px), 0) scale(var(--s, 1));
+  opacity: var(--o, 1);
+  pointer-events: auto;
+  overflow: hidden;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.36s var(--ux-spring), opacity 0.22s var(--ux-ease);
+}
+
+.u435-t.is-in {
+  animation: u435-rise 0.36s var(--ux-spring);
+}
+
+@keyframes u435-rise {
+  from { opacity: 0; transform: translate3d(0, 28px, 0) scale(0.92); }
+}
+
+.u435-t.is-drag {
+  transition: opacity 0.2s var(--ux-ease);
+  cursor: grabbing;
+}
+
+.u435-t.is-back > * {
+  opacity: 0;
+}
+
+.u435-ic {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--ux-mint);
+  color: var(--ux-accent-ink);
+}
+
+.u435-t.is-err .u435-ic {
+  background: var(--ux-danger);
+}
+
+.u435-ic svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u435-tx {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.u435-un {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-chip);
+  background: var(--ux-accent-soft);
+  color: var(--ux-accent);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.u435-x {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-chip);
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--ux-ink-3);
+  cursor: pointer;
+}
+
+.u435-x:hover {
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+}
+
+.u435-x svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.u435-pb {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+}
+
+.u435-pb i {
+  display: block;
+  height: 100%;
+  background: var(--ux-mint);
+  opacity: 0.72;
+  transform-origin: 0 50%;
+  animation: u435-pb linear forwards;
+}
+
+.u435-t.is-err .u435-pb i {
+  background: var(--ux-danger);
+}
+
+.u435-rg.is-paused .u435-pb i {
+  animation-play-state: paused;
+}
+
+@keyframes u435-pb {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+/* #029 — Quick model suggestion chips */
+.u029-sg-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--space-1);
+}
+
+.u029-sg-row[hidden] {
+  display: none;
+}
+
+.u029-sg {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--ux-line-2);
+  border-radius: var(--radius-chip);
+  background: var(--ux-surface);
+  color: var(--ux-ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.25s var(--ux-spring), background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.u029-sg:hover {
+  border-color: var(--ux-accent);
+  color: var(--ux-ink);
+}
+
+.u029-sg:active {
+  transform: scale(0.94);
+}
+
+.u029-sg.is-active {
+  background: var(--ux-accent-soft);
+  border-color: var(--ux-accent);
+  color: var(--ux-accent);
+}
+
+.u029-sg:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+/* #132 — Routing condition branch builder */
+.u132 {
+  width: 100%;
+  color: var(--ux-ink);
+}
+
+.u132-logic {
+  border-left: 2px solid var(--ux-accent);
+  padding-left: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.u132-rule {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.u132-rule .field-input--compact {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+  min-height: 38px;
+  font-size: 13px;
+}
+
+.u132-op {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ux-accent);
+}
+
+.tr-routing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tr-routing-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-thumb);
+  background: var(--ux-surface-2);
+  border: 1px solid var(--ux-line);
+}
+
+.tr-routing-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ux-ink);
+  word-break: break-word;
+}
+
+.tr-routing-del {
+  flex: 0 0 auto;
+  color: var(--ux-danger);
+}
+
+.tr-routing-empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ux-ink-3);
+}
+
+.tr-routing-empty[hidden] {
+  display: none;
+}
+
+.tr-routing-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u435-t,
+  .u435-t.is-in,
+  .u029-sg {
+    transition: none !important;
+    animation: none !important;
+  }
+  .u435-pb {
+    display: none;
+  }
 }
 
 @media (max-width: 440px) {

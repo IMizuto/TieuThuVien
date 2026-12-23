@@ -9,6 +9,7 @@
 import { getSeries, updateBook, updateSeries } from './db.js';
 import {
   PROVIDERS,
+  MODEL_SUGGESTIONS,
   LANG_LABELS,
   GENRE_PRESETS,
   MAX_STYLE_NOTE_LEN,
@@ -26,6 +27,7 @@ import {
 const SOURCE_LABELS = {
   book: 'Sách',
   series: 'Bộ',
+  rule: 'Quy tắc',
   global: 'Mặc định'
 };
 
@@ -41,9 +43,15 @@ export function formatTranslateSummary(effective, { includeOrigin = true } = {})
   if (!includeOrigin) return parts.join(' · ');
 
   let origin = 'Mặc định';
-  if (effective.hasBookOverride || effective.sources?.provider === 'book' || effective.sources?.model === 'book' || effective.sources?.genre === 'book' || effective.sources?.styleNote === 'book') {
+  if (effective.sources?.provider === 'book' || effective.sources?.model === 'book') {
     origin = 'Tùy chỉnh';
-  } else if (effective.hasSeriesOverride || effective.sources?.provider === 'series' || effective.sources?.model === 'series' || effective.sources?.genre === 'series' || effective.sources?.styleNote === 'series') {
+  } else if (effective.sources?.provider === 'series' || effective.sources?.model === 'series') {
+    origin = 'Kế thừa Bộ';
+  } else if (effective.sources?.provider === 'rule' || effective.sources?.model === 'rule') {
+    origin = 'Quy tắc';
+  } else if (effective.hasBookOverride || effective.sources?.genre === 'book' || effective.sources?.styleNote === 'book') {
+    origin = 'Tùy chỉnh';
+  } else if (effective.hasSeriesOverride || effective.sources?.genre === 'series' || effective.sources?.styleNote === 'series') {
     origin = 'Kế thừa Bộ';
   }
   return `${origin}: ${parts.join(' · ')}`;
@@ -75,6 +83,7 @@ export function createTranslateProfileSheet({ onSaved, onToast } = {}) {
   const keyWarn = document.getElementById('tr-profile-key-warn');
   const providerSel = document.getElementById('tr-profile-provider');
   const modelInput = document.getElementById('tr-profile-model');
+  const modelChipsEl = document.getElementById('tr-profile-model-chips');
   const modelHint = document.getElementById('tr-profile-model-hint');
   const srcSel = document.getElementById('tr-profile-src');
   const dstSel = document.getElementById('tr-profile-dst');
@@ -234,6 +243,29 @@ export function createTranslateProfileSheet({ onSaved, onToast } = {}) {
     return normalizeBookTranslatePrefs(raw);
   };
 
+  const renderModelChips = (providerId, effectiveModel, isLLM) => {
+    if (!modelChipsEl) return;
+    const list = isLLM ? (MODEL_SUGGESTIONS[providerId] || []) : [];
+    modelChipsEl.hidden = !list.length;
+    modelChipsEl.replaceChildren();
+    if (!list.length) return;
+    const current = (modelInput?.value?.trim() || effectiveModel || '').trim();
+    list.forEach((m) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'u029-sg';
+      const active = current === m;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      btn.textContent = m;
+      btn.addEventListener('click', () => {
+        if (modelInput) modelInput.value = m;
+        updatePreview();
+      });
+      modelChipsEl.append(btn);
+    });
+  };
+
   const updatePreview = () => {
     if (!state) return;
     const globalPrefs = getTranslatePrefs();
@@ -303,6 +335,7 @@ export function createTranslateProfileSheet({ onSaved, onToast } = {}) {
         ? (globalPrefs.models?.[eff.provider] || pInfo.defaultModel || 'Mặc định theo nguồn')
         : 'Không dùng model (nguồn miễn phí)';
     }
+    renderModelChips(eff.provider, eff.model, pInfo.isLLM);
     if (modelHint) {
       if (!pInfo.isLLM) {
         modelHint.textContent = 'Nguồn miễn phí không dùng model tùy chỉnh.';

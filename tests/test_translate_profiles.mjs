@@ -169,4 +169,80 @@ assert.match(chipSlime, /AI: Gemini · Light Novel/);
 const effGlobal = tr.resolveEffectiveTranslatePrefs({ globalPrefs });
 assert.equal(tp.formatTranslateChipLabel(effGlobal), '');
 
+// 10. Phase 14C.3: MODEL_SUGGESTIONS, routingRules normalization & 4-tier resolution (book > series > rule > global)
+for (const pid of ['gemini', 'deepseek', 'openrouter', 'openai', 'custom', 'ollama']) {
+  assert.ok(Array.isArray(tr.MODEL_SUGGESTIONS[pid]) && tr.MODEL_SUGGESTIONS[pid].length > 0, `missing suggestions for ${pid}`);
+}
+
+const rawRules = [
+  { sourceLang: '*', genre: '*', provider: 'openai', model: 'gpt-4o-mini' }, // dropped: double wildcard
+  { sourceLang: 'JA', genre: 'light-novel', provider: 'gemini', model: 'gemini-2.0-flash-lite', apiKey: 'leak-1' },
+  { sourceLang: 'ja', genre: 'light-novel', provider: 'gemini', model: 'gemini-3.1-flash-lite', secret: 'leak-2' }, // overrides duplicate
+  { sourceLang: 'ja', genre: '*', provider: 'openrouter', model: 'google/gemini-3.5-flash-lite' },
+  { sourceLang: '*', genre: 'xianxia', provider: 'deepseek', model: 'deepseek-reasoner' },
+  { sourceLang: 'zh', genre: 'xianxia', provider: 'deepseek', model: 'deepseek-chat' },
+  { sourceLang: 'invalid', genre: 'xianxia', provider: 'openai' } // dropped
+];
+const normRules = tr.normalizeRoutingRules(rawRules);
+assert.equal(normRules.length, 4);
+assert.equal(normRules[0].model, 'gemini-3.1-flash-lite');
+assert.equal(normRules[0].apiKey, undefined);
+assert.equal(normRules[0].secret, undefined);
+
+const manyRules = Array.from({ length: 18 }, (_, i) => ({
+  sourceLang: i < 9 ? 'ja' : 'zh',
+  genre: ['default', 'light-novel', 'xianxia', 'modern-zh', 'western-fantasy', 'nonfiction'][i % 6],
+  provider: 'gemini'
+}));
+assert.ok(tr.normalizeRoutingRules(manyRules).length <= tr.MAX_ROUTING_RULES);
+
+const globalWithRules = { ...globalPrefs, routingRules: normRules };
+
+// Priority: (ja, light-novel) > (ja, *)
+const effJaLn = tr.resolveEffectiveTranslatePrefs({
+  globalPrefs: globalWithRules,
+  bookMeta: { id: 'b_jaln', translatePrefs: { sourceLang: 'ja', genre: 'light-novel' } }
+});
+assert.equal(effJaLn.provider, 'gemini');
+assert.equal(effJaLn.model, 'gemini-3.1-flash-lite');
+assert.equal(effJaLn.sources.provider, 'rule');
+assert.equal(effJaLn.sources.model, 'rule');
+assert.match(tp.formatTranslateSummary(effJaLn), /^Quy tắc: /);
+
+// sourceLang: 'auto' matches only (*, genre), never (ja, *)
+const effAutoXianxia = tr.resolveEffectiveTranslatePrefs({
+  globalPrefs: globalWithRules,
+  bookMeta: { id: 'b_auto_xx', translatePrefs: { sourceLang: 'auto', genre: 'xianxia' } }
+});
+assert.equal(effAutoXianxia.provider, 'deepseek');
+assert.equal(effAutoXianxia.model, 'deepseek-reasoner');
+assert.equal(effAutoXianxia.sources.provider, 'rule');
+
+// Exact (zh, xianxia) beats (*, xianxia)
+const effZhXianxia = tr.resolveEffectiveTranslatePrefs({
+  globalPrefs: globalWithRules,
+  bookMeta: { id: 'b_zh_xx', translatePrefs: { sourceLang: 'zh', genre: 'xianxia' } }
+});
+assert.equal(effZhXianxia.provider, 'deepseek');
+assert.equal(effZhXianxia.model, 'deepseek-chat');
+
+// Series/Book override beats rule without leaking rule model to another provider
+const effBookOverRule = tr.resolveEffectiveTranslatePrefs({
+  globalPrefs: globalWithRules,
+  bookMeta: { id: 'b_over', translatePrefs: { sourceLang: 'ja', genre: 'light-novel', provider: 'openai' } }
+});
+assert.equal(effBookOverRule.provider, 'openai');
+assert.equal(effBookOverRule.model, 'gpt-4o-mini');
+assert.equal(effBookOverRule.sources.provider, 'book');
+assert.equal(effBookOverRule.sources.model, 'global');
+
+// Rule selecting DeepSeek without API key throws for DeepSeek (no cross-provider fallback)
+tr.setApiKey('deepseek', '');
+tr.saveTranslatePrefs({ provider: 'free', routingRules: [{ sourceLang: '*', genre: 'xianxia', provider: 'deepseek' }] });
+await assert.rejects(
+  () => tr.translateText('Test text', { bookMeta: { id: 'b_rule_nokey', translatePrefs: { genre: 'xianxia' } }, skipCache: true }),
+  /DeepSeek/i
+);
+tr.saveTranslatePrefs({ routingRules: [] });
+
 console.log('TRANSLATE_PROFILES_TEST_OK');

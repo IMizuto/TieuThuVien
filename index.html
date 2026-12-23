@@ -465,7 +465,6 @@
               <button type="button" class="hud-act-btn" id="btn-hud-translate">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
                 <span>Dịch</span>
-                <span class="pending-badge" id="hud-tr-pending-badge" hidden aria-live="polite"></span>
               </button>
               <button type="button" class="hud-act-btn" id="btn-hud-tts">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
@@ -528,7 +527,11 @@
               <p class="tr-mode-hint" id="tr-parallel-hint" hidden></p>
             </div>
             <div class="u336-group">
-              <span class="u336-group-label" id="tr-sheet-provider">Nguồn: Miễn phí (Google GTX / MyMemory)</span>
+              <button type="button" class="u414-pill" id="tr-sheet-provider" aria-label="Đổi nguồn dịch AI và văn phong">
+                <span class="u414-dot" aria-hidden="true"></span>
+                <span class="u414-txt" id="tr-sheet-provider-txt">Nguồn: Miễn phí (Google GTX / MyMemory)</span>
+                <span class="u414-cta">Đổi <i aria-hidden="true">→</i></span>
+              </button>
               <div class="lang-pair">
                 <select class="field-input field-input--compact" id="tr-sheet-src" aria-label="Ngôn ngữ nguồn trong trình đọc">
                   <option value="auto">Tự nhận diện</option>
@@ -555,11 +558,8 @@
               <button type="button" class="btn-mini" id="btn-tr-retranslate">Dịch lại chương</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
               <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
-              <button type="button" class="btn-mini" id="btn-tr-memory">
-                <span>Bộ nhớ truyện</span>
-                <span class="pending-badge pending-badge--inline" id="tr-memory-pending-badge" hidden aria-live="polite"></span>
-              </button>
-              <button type="button" class="btn-mini" id="btn-tr-profile">Cấu hình dịch</button>
+              <button type="button" class="btn-mini" id="btn-tr-memory">Bộ nhớ truyện</button>
+              <button type="button" class="btn-mini" id="btn-tr-profile">AI &amp; Văn phong</button>
             </div>
             <div class="tr-retranslate-confirm" id="tr-retranslate-confirm" hidden>
               <p id="tr-retranslate-msg">Chương có bản dịch sửa tay. Bạn muốn giữ lại không?</p>
@@ -848,6 +848,7 @@
                   <div class="byok-field" id="byok-model-row">
                     <label for="pref-model"><strong>Model sử dụng</strong></label>
                     <input type="text" class="field-input" id="pref-model" autocomplete="off" spellcheck="false" placeholder="Mặc định theo nguồn" />
+                    <div class="u029-sg-row tr-model-chips" id="pref-model-chips" role="group" aria-label="Chọn nhanh model gợi ý" hidden></div>
                     <small id="pref-model-hint">Để trống sẽ dùng model mặc định nhẹ &amp; tiết kiệm.</small>
                   </div>
                   <div class="byok-field" id="byok-fallback-row">
@@ -995,6 +996,59 @@
                       <option value="vi" selected>Tiếng Việt</option>
                       <option value="en">Tiếng Anh</option>
                     </select>
+                  </div>
+                </li>
+
+                <li class="settings-row settings-row--stack" id="tr-routing-row">
+                  <div class="byok-field">
+                    <strong>Quy tắc tự chọn AI theo Ngôn ngữ &amp; Thể loại</strong>
+                    <small>Thứ tự ưu tiên: <strong>Sách → Bộ → Quy tắc → Mặc định</strong>. Không tự chuyển hãng khi thiếu API key.</small>
+                  </div>
+                  <div class="u132 tr-routing-wrap" id="tr-routing-panel">
+                    <ul class="tr-routing-list" id="tr-routing-list" aria-label="Danh sách quy tắc định tuyến model"></ul>
+                    <p class="tr-routing-empty" id="tr-routing-empty">Chưa có quy tắc nào. Ví dụ: Tiếng Nhật + Light Novel → Google Gemini.</p>
+                    <div class="u132-logic tr-routing-builder" role="group" aria-label="Thêm quy tắc định tuyến AI">
+                      <div class="u132-rule">
+                        <select class="field-input field-input--compact" id="tr-rule-src" aria-label="Ngôn ngữ nguồn của quy tắc">
+                          <option value="*">Mọi ngôn ngữ</option>
+                          <option value="ja">Tiếng Nhật</option>
+                          <option value="zh">Tiếng Trung</option>
+                          <option value="en">Tiếng Anh</option>
+                          <option value="ko">Tiếng Hàn</option>
+                          <option value="fr">Tiếng Pháp</option>
+                          <option value="de">Tiếng Đức</option>
+                          <option value="ru">Tiếng Nga</option>
+                          <option value="es">Tiếng Tây Ban Nha</option>
+                          <option value="vi">Tiếng Việt</option>
+                        </select>
+                        <span class="u132-op" aria-hidden="true">+</span>
+                        <select class="field-input field-input--compact" id="tr-rule-genre" aria-label="Thể loại của quy tắc">
+                          <option value="*">Mọi thể loại</option>
+                          <option value="light-novel">Light Novel / Isekai</option>
+                          <option value="xianxia">Tiên hiệp / Huyền huyễn</option>
+                          <option value="modern-zh">Đô thị / Hiện đại Trung</option>
+                          <option value="western-fantasy">Kỳ huyễn Tây phương</option>
+                          <option value="nonfiction">Phi hư cấu / Học thuật</option>
+                          <option value="default">Văn học chung</option>
+                        </select>
+                      </div>
+                      <div class="u132-rule">
+                        <span class="u132-op" aria-hidden="true">→</span>
+                        <select class="field-input field-input--compact" id="tr-rule-provider" aria-label="Nguồn AI của quy tắc">
+                          <option value="gemini">Google Gemini</option>
+                          <option value="deepseek">DeepSeek</option>
+                          <option value="openrouter">OpenRouter</option>
+                          <option value="openai">OpenAI</option>
+                          <option value="custom">Custom OpenAI</option>
+                          <option value="ollama">Ollama cục bộ</option>
+                          <option value="free">Miễn phí (GTX)</option>
+                        </select>
+                        <input type="text" class="field-input field-input--compact" id="tr-rule-model" autocomplete="off" spellcheck="false" maxlength="120" placeholder="Model (tùy chọn)" aria-label="Model tùy chọn của quy tắc" />
+                      </div>
+                      <div class="tr-routing-actions">
+                        <button type="button" class="btn-mini btn-mini--active" id="btn-tr-rule-add">+ Thêm quy tắc</button>
+                      </div>
+                    </div>
                   </div>
                 </li>
 
@@ -1439,6 +1493,7 @@
       <div class="tr-profile-field">
         <label for="tr-profile-model"><strong>Tên model (tùy chọn)</strong></label>
         <input type="text" class="field-input" id="tr-profile-model" autocomplete="off" spellcheck="false" maxlength="120" />
+        <div class="u029-sg-row tr-model-chips" id="tr-profile-model-chips" role="group" aria-label="Chọn nhanh model gợi ý" hidden></div>
         <small id="tr-profile-model-hint"></small>
       </div>
       <div class="tr-profile-field">
@@ -1709,13 +1764,13 @@
         </form>
       </details>
       <details id="mem-list-wrap">
-        <summary id="mem-count">Mốc và đề xuất</summary>
+        <summary id="mem-count">Mốc &amp; Bộ nhớ AI</summary>
         <div id="mem-list"></div>
       </details>
       <details>
         <summary>Tùy chọn cho sách này</summary>
-        <label class="mem-check"><input type="checkbox" id="mem-suggest" />Đề xuất thay đổi quan hệ khi dịch lô AI</label>
-        <small>Đề xuất có đoạn dẫn chứng. Chỉ áp dụng sau khi bạn duyệt. Có thể tăng số token.</small>
+        <label class="mem-check"><input type="checkbox" id="mem-suggest" checked />AI tự học xưng hô &amp; quan hệ khi dịch lô</label>
+        <small>AI tự lưu thay đổi xưng hô bằng tên tiếng Việt theo glossary (tối đa 3 mục/lô). Mốc bạn tự tạo hoặc đã khóa luôn được ưu tiên.</small>
         <label class="mem-check"><input type="checkbox" id="mem-inherit" />Dùng tóm tắt tập trước nếu thiếu mốc trong sách</label>
         <label class="mem-check"><input type="checkbox" id="mem-usePairs" />Dùng bảng xưng hô cố định</label>
         <label class="mem-check"><input type="checkbox" id="mem-useNotes" />Gửi cả ghi chú glossary chưa gắn mốc</label>
@@ -1726,7 +1781,7 @@
     <footer><span id="mem-status" role="status"></span><button type="button" class="btn-mini" id="mem-undo" hidden>Hoàn tác</button></footer>
   </dialog>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <section class="u435-rg" id="toast" aria-label="Thông báo" aria-live="polite"></section>
 
   <script type="module" src="./app.js"></script>
 </body>

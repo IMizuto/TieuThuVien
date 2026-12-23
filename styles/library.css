@@ -2285,6 +2285,13 @@ body.is-bulk-selecting .u450-top {
   max-width: 100%;
 }
 
+.tr-profile-field .lang-pair .field-input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+}
+
 .tr-profile-label-row {
   display: flex;
   align-items: center;

@@ -2,10 +2,10 @@
 // request adapter. This does not emulate browser quota errors or transaction locking.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { saveMemory, listMemory, putTranslation, putTranslationsBatch, getTranslation,
+import { saveMemory, listMemory, clearAutoMemory, putTranslation, putTranslationsBatch, getTranslation,
   makeSegmentKey, makeChapterKey, dumpBackupData, deleteBook, restoreBook, planSmartMerge,
   listGlossary, putGlossaryBatch, deleteGlossaryByBook, replaceGlossaryByBook } from '../js/db.js';
-import { readTimeline, translationMemory, countPendingMemory } from '../js/memory-store.js';
+import { readTimeline, translationMemory } from '../js/memory-store.js';
 import { eventsAt } from '../js/story-memory.js';
 import { translateBatch, hashText } from '../js/translate.js';
 
@@ -62,17 +62,19 @@ test('optimistic writes protect manual summaries, stale responses, aborted reque
   assert.deepEqual(await listMemory('B', 'en'), []);
 });
 
-test('draft, suggestion, final snapshot, delete and undo round-trip', async () => {
+test('draft, auto-learned update, final snapshot, delete and undo round-trip', async () => {
   const chapterId = 'sec:2';
-  await saveMemory({ ...pos, kind: 'settings', suggest: true });
   const load = () => readTimeline({ id: 'B' }, 'vi', chapterId, 'source', 5);
   const opts = translationMemory(await load(), { isCurrent: () => true });
   await opts.onMemoryProgress('partial', 2);
   assert.equal((await load()).draft.next, 2);
   assert.ok(!(await dumpBackupData()).storyMemory.some(r => r.kind === 'draft'));
-  await opts.onMemorySuggestion({ evidence: 2, from: 'X', to: 'Rimuru', start: 3, text: 'ally' });
-  assert.equal((await load()).events.length, 0);
-  assert.ok((await load()).current.some(r => r.pending));
+  await opts.onMemoryUpdate({ evidence: 2, from: 'X', to: 'Rimuru', self: 'tôi', call: 'ngài', start: 3, text: 'ally' });
+  const loaded = await load();
+  assert.equal(loaded.events.length, 1);
+  assert.equal(loaded.events[0].manual, false);
+  assert.equal(loaded.events[0].pending, false);
+  assert.ok(loaded.events[0].slot.startsWith('event:auto:'));
   await opts.onMemoryProgress('complete', 5);
   assert.equal((await load()).draft, null);
   const snapshot = await deleteBook('B');
@@ -167,72 +169,63 @@ test('glossary replace and clear affect only target scope, reject empty input, a
   assert.equal(restored.find(it => it.id === 'g-b1')?.aliasMeta?.['リムルン']?.kind, 'spelling');
 });
 
-test('pending memory alerts: count splits current vs other chapters and onSuggestionSaved fires only on new writes', async () => {
+test('agent memory auto-learning: deduplicates slot, respects abort/stale/manual lock, and clearAutoMemory spares manual and other chapters', async () => {
   const ch1 = 'sec:10';
   const ch2 = 'sec:11';
-  await saveMemory({ bookId: 'B', targetLang: 'vi', chapterId: ch1, order: 10, kind: 'settings', suggest: true });
-
   const loadCh1 = () => readTimeline({ id: 'B' }, 'vi', ch1, 'h1', 6);
   const loadCh2 = () => readTimeline({ id: 'B' }, 'vi', ch2, 'h2', 6);
 
   const savedEvents = [];
   const mem1 = await loadCh1();
-  const baseOtherCh1 = mem1.pending.other;
   const opts1 = translationMemory(mem1, {
     isCurrent: () => true,
-    onSuggestionSaved: row => savedEvents.push(row)
+    onMemoryUpdated: row => savedEvents.push(row)
   });
 
-  await opts1.onMemorySuggestion({ evidence: 1, from: 'A', to: 'B', start: 2, text: 'đổi xưng hô' });
-  await opts1.onMemorySuggestion({ evidence: 1, from: 'A', to: 'B', start: 2, text: 'trùng slot' });
+  const saved1 = await opts1.onMemoryUpdate({ evidence: 1, from: 'A', to: 'B', self: 'tôi', call: 'cậu', start: 2, text: 'đổi xưng hô' });
+  const dup = await opts1.onMemoryUpdate({ evidence: 1, from: 'A', to: 'B', self: 'tao', call: 'mày', start: 2, text: 'trùng slot' });
+  assert.ok(saved1);
+  assert.equal(dup, null);
   assert.equal(savedEvents.length, 1);
 
-  const abortedEvents = [];
   const abortedOpts = translationMemory(await loadCh1(), {
     signal: AbortSignal.abort(),
     isCurrent: () => true,
-    onSuggestionSaved: row => abortedEvents.push(row)
+    onMemoryUpdated: row => savedEvents.push(row)
   });
-  await abortedOpts.onMemorySuggestion({ evidence: 2, from: 'C', to: 'D', start: 3, text: 'bị hủy' });
-  assert.equal(abortedEvents.length, 0);
+  await abortedOpts.onMemoryUpdate({ evidence: 2, from: 'C', to: 'D', self: 'em', call: 'anh', start: 3, text: 'bị hủy' });
+  assert.equal(savedEvents.length, 1);
 
-  const staleEvents = [];
   const staleOpts = translationMemory(await loadCh1(), {
     isCurrent: () => false,
-    onSuggestionSaved: row => staleEvents.push(row)
+    onMemoryUpdated: row => savedEvents.push(row)
   });
-  await staleOpts.onMemorySuggestion({ evidence: 3, from: 'E', to: 'F', start: 4, text: 'đã đổi chương' });
-  assert.equal(staleEvents.length, 0);
+  await staleOpts.onMemoryUpdate({ evidence: 3, from: 'E', to: 'F', self: 'con', call: 'chú', start: 4, text: 'đã đổi chương' });
+  assert.equal(savedEvents.length, 1);
 
-  const mem2 = await loadCh2();
-  const opts2 = translationMemory(mem2, {
-    isCurrent: () => true,
-    onSuggestionSaved: row => savedEvents.push(row)
-  });
-  await opts2.onMemorySuggestion({ evidence: 0, from: 'X', to: 'Y', start: 1, text: 'chương khác' });
-  assert.equal(savedEvents.length, 2);
+  // Lock the auto-learned item manually -> later auto-update cannot overwrite it.
+  const locked = await saveMemory({ ...saved1, manual: true, self: 'mình', call: 'bạn' }, { expected: saved1.updatedAt });
+  assert.ok(locked);
+  const overwrite = await saveMemory({ ...saved1, manual: false, self: 'tao', call: 'mày' }, { automatic: true, expected: locked.updatedAt });
+  assert.equal(overwrite, null);
 
-  // Deleted pending row must not be counted.
-  await saveMemory({ ...savedEvents[0], deleted: true, pending: true }, { expected: savedEvents[0].updatedAt });
-  await opts1.onMemorySuggestion({ evidence: 4, from: 'M', to: 'N', start: 5, text: 'còn chờ ở ch1' });
+  // Add a second auto-learned item and a manual summary in ch1, plus an auto-learned item in ch2.
+  await opts1.onMemoryUpdate({ evidence: 4, from: 'M', to: 'N', self: 'cháu', call: 'bác', start: 5, text: 'ai khác trong ch1' });
+  await saveMemory({ bookId: 'B', targetLang: 'vi', chapterId: ch1, order: 10, kind: 'summary', text: 'tóm tắt tay ch1', manual: true });
+  const opts2 = translationMemory(await loadCh2(), { isCurrent: () => true });
+  await opts2.onMemoryUpdate({ evidence: 0, from: 'X', to: 'Y', self: 'tôi', call: 'ngài', start: 1, text: 'chương khác' });
+
+  const cleared = await clearAutoMemory('B', 'vi', { chapterId: ch1 });
+  assert.equal(cleared.cleared, 1);
 
   const after1 = await loadCh1();
-  assert.equal(after1.pending.chapter, 1);
-  assert.equal(after1.pending.other, baseOtherCh1 + 1);
-  assert.equal(after1.pending.total, baseOtherCh1 + 2);
-  assert.ok(after1.pending.otherChapters.some(c => c.label === 'Chương 12'));
+  const ch1Events = after1.current.filter(r => r.kind === 'event' && !r.deleted);
+  assert.equal(ch1Events.length, 1);
+  assert.equal(ch1Events[0].manual, true);
+  assert.equal(ch1Events[0].self, 'mình');
+  assert.equal(after1.summary.text, 'tóm tắt tay ch1');
 
   const after2 = await loadCh2();
-  assert.equal(after2.pending.chapter, 1);
-  assert.equal(after2.pending.other, baseOtherCh1 + 1);
-  assert.ok(after2.pending.otherChapters.some(c => c.label === 'Chương 11'));
-
-  const direct = countPendingMemory([
-    { kind: 'event', chapterId: 'pdf:p3', order: 2, pending: true, deleted: false },
-    { kind: 'event', chapterId: 'pdf:p1', order: 0, pending: false, deleted: false },
-    { kind: 'event', chapterId: 'pdf:p4', order: 3, pending: true, deleted: true }
-  ], 'pdf:p1');
-  assert.equal(direct.chapter, 0);
-  assert.equal(direct.other, 1);
-  assert.equal(direct.otherChapters[0].label, 'Trang 3');
+  const ch2Auto = after2.current.filter(r => r.kind === 'event' && !r.deleted && !r.manual);
+  assert.equal(ch2Auto.length, 1);
 });

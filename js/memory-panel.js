@@ -1,4 +1,4 @@
-import { saveMemory, uid } from './db.js';
+import { clearAutoMemory, saveMemory, uid } from './db.js';
 import { eventsAt } from './story-memory.js';
 
 const label = row => `${row.chapterId.startsWith('pdf:') ? 'Trang' : 'Chương'} ${row.order + 1}`;
@@ -6,8 +6,7 @@ const describe = r => [[r.from, r.to].filter(Boolean).join(' → '),
   [r.self, r.call].filter(Boolean).join(' / '), r.text].filter(Boolean).join(' · ');
 
 export function showMemoryPanel({
-  memory, load, blocks, unplaced, selected, visible, isCurrent,
-  focusPending = false, onChanged
+  memory, load, blocks, unplaced, selected, visible, isCurrent
 }) {
   const dlg = document.getElementById('story-memory');
   if (!dlg || dlg.open) return;
@@ -34,8 +33,10 @@ export function showMemoryPanel({
     el('flashback').checked = !!row?.flashback;
     el('start').value = String((row?.start ?? (selected >= 0 ? selected + 1 : visible)) + 1);
     el('end').value = row?.end ?? '';
-    el('submit').textContent = row?.pending ? 'Duyệt và áp dụng' : 'Lưu mốc';
-    el('editor-title').textContent = row ? 'Chỉnh mốc theo đoạn' : 'Ghi chú theo đoạn';
+    el('submit').textContent = (row && !row.manual) ? 'Lưu & Khóa mốc' : 'Lưu mốc';
+    el('editor-title').textContent = row
+      ? (row.manual ? 'Chỉnh mốc đã khóa' : 'Sửa & Khóa mục AI')
+      : 'Ghi chú theo đoạn';
     preview();
   };
   const summaryRow = () => summaries[el('history').selectedIndex];
@@ -45,13 +46,43 @@ export function showMemoryPanel({
     el('remove').disabled = !r || r.deleted;
     el('import').hidden = !unplaced;
   }
-  function action(parent, title, fn) {
+  function action(parent, title, fn, cls = 'btn-mini') {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'btn-mini';
+    b.className = cls;
     b.textContent = title;
     b.onclick = fn;
     parent.append(b);
+  }
+  function renderRow(container, row, m) {
+    const item = document.createElement('section');
+    const title = document.createElement('strong');
+    const range = row.start === max ? 'Từ chương sau'
+      : `Đoạn ${row.start + 1}${row.end ? '–' + row.end : ' trở đi'}`;
+    title.textContent = [range, row.flashback && 'Hồi tưởng',
+      m.stale.includes(row) && 'Cần gắn lại'].filter(Boolean).join(' · ') + ' ';
+    const badge = document.createElement('span');
+    badge.className = row.manual ? 'mem-badge-lock' : 'mem-badge-ai';
+    badge.textContent = row.manual ? 'Đã khóa' : 'AI tự học';
+    title.append(badge);
+    const desc = document.createElement('p');
+    desc.textContent = describe(row);
+    item.append(title, desc);
+    if (row.evidence != null && blocks[row.evidence]) {
+      const source = document.createElement('small');
+      source.textContent = `Đoạn ${row.evidence + 1} · ${blocks[row.evidence].text.slice(0, 160)}`;
+      item.append(source);
+    }
+    const controls = document.createElement('div');
+    controls.className = 'mem-actions';
+    action(controls, row.manual ? 'Sửa' : 'Sửa & Khóa', () => {
+      edit(row);
+      el('editor').open = true;
+      el('editor').scrollIntoView({ block: 'nearest' });
+    });
+    action(controls, 'Xóa', () => commit({ ...row, deleted: true }, row));
+    item.append(controls);
+    container.append(item);
   }
   function draw() {
     const m = memory;
@@ -65,11 +96,6 @@ export function showMemoryPanel({
     if (prev && prev.volume == null && m.order > prev.order + 1) warnings.push('Có chương ở giữa chưa có tóm tắt.');
     if (m.stale.length) warnings.push(`${m.stale.length} mốc cần xem lại do nội dung hoặc ngữ cảnh đã đổi.`);
     if (m.draft && !m.summary) warnings.push(`Bản nháp đến đoạn ${m.draft.next}.`);
-    if (m.pending?.other > 0) {
-      const where = (m.pending.otherChapters || []).slice(0, 3).map(c => c.label).join(', ');
-      const extra = (m.pending.otherChapters?.length || 0) > 3 ? '…' : '';
-      warnings.push(`Còn ${m.pending.other} đề xuất chờ duyệt ở ${where || 'chương khác'}${extra}.`);
-    }
     el('warning').textContent = warnings.join(' ');
     const current = m.current.find(r => r.kind === 'summary');
     summaries = [current, ...m.history.slice().reverse()];
@@ -77,41 +103,68 @@ export function showMemoryPanel({
       `${label(r || m)}${i ? '' : ' · hiện tại'}${r && !r.deleted ? (r.manual ? ' · thủ công' : ' · AI') : ''}`, String(i))));
     el('history').selectedIndex = 0;
     displaySummary();
-    options.forEach(k => { el(k).checked = !!m.settings[k]; });
+    el('suggest').checked = m.settings.suggest !== false;
+    el('inherit').checked = !!m.settings.inherit;
+    el('useNotes').checked = !!m.settings.useNotes;
+    el('usePairs').checked = !!m.settings.usePairs;
     const list = el('list');
     list.replaceChildren();
     const active = eventsAt(m, selected >= 0 ? selected : visible);
-    const rows = m.current.filter(r => r.kind === 'event' && !r.deleted);
-    const proposed = rows.filter(r => r.pending).length;
-    el('count').textContent = `Mốc trong chương (${rows.length}) · Chờ duyệt (${proposed})`;
+    const rows = m.current
+      .filter(r => r.kind === 'event' && !r.deleted && !r.pending)
+      .sort((a, b) => a.start - b.start);
+    const manualRows = rows.filter(r => r.manual);
+    const autoRows = rows.filter(r => !r.manual);
+    el('count').textContent = `Mốc của bạn (${manualRows.length}) · AI tự học (${autoRows.length})`;
     const heading = document.createElement('p');
     heading.textContent = `Đang áp dụng ở đoạn ${(selected >= 0 ? selected : visible) + 1} · ${active.map(describe).join(' / ') || 'Chưa có mốc riêng'}`;
     list.append(heading);
-    for (const row of rows.sort((a, b) => a.start - b.start)) {
-      const item = document.createElement('section');
-      const title = document.createElement('strong');
-      const range = row.start === max ? 'Từ chương sau'
-        : `Đoạn ${row.start + 1}${row.end ? '–' + row.end : ' trở đi'}`;
-      title.textContent = [range, row.flashback && 'Hồi tưởng', row.pending && 'Đề xuất AI',
-        m.stale.includes(row) && 'Cần gắn lại'].filter(Boolean).join(' · ');
-      const desc = document.createElement('p');
-      desc.textContent = describe(row);
-      item.append(title, desc);
-      if (row.evidence != null && blocks[row.evidence]) {
-        const source = document.createElement('small');
-        source.textContent = `Đoạn ${row.evidence + 1} · ${blocks[row.evidence].text.slice(0, 160)}`;
-        item.append(source);
-      }
-      const controls = document.createElement('div');
-      controls.className = 'mem-actions';
-      action(controls, row.pending ? 'Xem và duyệt' : 'Sửa', () => {
-        edit(row);
-        el('editor').open = true;
-        el('editor').scrollIntoView({ block: 'nearest' });
-      });
-      action(controls, row.pending ? 'Bỏ qua' : 'Xóa', () => commit({ ...row, deleted: true }, row));
-      item.append(controls);
-      list.append(item);
+
+    const manualTitle = document.createElement('h3');
+    manualTitle.className = 'mem-group-title';
+    manualTitle.textContent = 'Mốc của bạn (đã khóa)';
+    list.append(manualTitle);
+    if (!manualRows.length) {
+      const empty = document.createElement('p');
+      empty.className = 'mem-empty';
+      empty.textContent = 'Chưa có mốc thủ công trong chương này.';
+      list.append(empty);
+    } else {
+      for (const row of manualRows) renderRow(list, row, m);
+    }
+
+    const aiHead = document.createElement('div');
+    aiHead.className = 'mem-group-head';
+    const aiTitle = document.createElement('h3');
+    aiTitle.className = 'mem-group-title';
+    aiTitle.textContent = 'Bộ nhớ AI đã tự học';
+    aiHead.append(aiTitle);
+    if (autoRows.length) {
+      action(aiHead, 'Xóa hết mục AI', async () => {
+        if (busy) return;
+        if (!isCurrent()) return status('Đã đổi chương. Hãy mở lại bộ nhớ.');
+        busy = true;
+        try {
+          const res = await clearAutoMemory(m.bookId, m.targetLang, { chapterId: m.chapterId });
+          undo = null;
+          memory = await load();
+          if (!dlg.open || !isCurrent()) return;
+          draw();
+          edit(null);
+          status(`Đã xóa ${res.cleared} mục AI tự học (giữ nguyên mốc thủ công).`);
+        } catch (err) {
+          status(err.message || 'Không xóa được mục AI.');
+        } finally { busy = false; }
+      }, 'btn-mini mem-btn-danger');
+    }
+    list.append(aiHead);
+    if (!autoRows.length) {
+      const empty = document.createElement('p');
+      empty.className = 'mem-empty';
+      empty.textContent = 'AI sẽ tự ghi nhận thay đổi xưng hô khi dịch chương này.';
+      list.append(empty);
+    } else {
+      for (const row of autoRows) renderRow(list, row, m);
     }
     el('undo').hidden = !undo;
   }
@@ -124,7 +177,6 @@ export function showMemoryPanel({
       if (!result) throw new Error('Mốc đã thay đổi. Đóng rồi mở lại để xem bản mới.');
       undo = reverting ? null : { before: old || { ...result, deleted: true }, after: result };
       memory = await load();
-      onChanged?.(memory);
       if (!dlg.open || !isCurrent()) return;
       const keepSummary = changes.kind !== 'summary';
       const draftText = el('summary').value;
@@ -173,25 +225,25 @@ export function showMemoryPanel({
     commit(event, editing);
   };
   options.forEach(k => {
-    el(k).onchange = () => commit({ ...memory.base, ...memory.settings, kind: 'settings', deleted: false,
-      [k]: el(k).checked }, memory.settings.key ? memory.settings : null);
+    el(k).onchange = () => commit({
+      ...memory.base,
+      kind: 'settings',
+      deleted: false,
+      suggest: el('suggest').checked,
+      inherit: el('inherit').checked,
+      useNotes: el('useNotes').checked,
+      usePairs: el('usePairs').checked
+    }, memory.settings.key ? memory.settings : null);
   });
   el('undo').onclick = () => { if (undo) commit(undo.before, undo.after, true); };
-  dlg.onclose = () => onChanged?.(memory);
+  dlg.onclose = null;
   el('close').onclick = () => dlg.close();
   dlg.querySelectorAll('details').forEach(d => { d.open = false; });
-  const hasPendingInChapter = memory.current.some(r => r.kind === 'event' && r.pending && !r.deleted);
-  if (focusPending || (selected < 0 && hasPendingInChapter)) {
-    el('list-wrap').open = true;
-  } else {
-    el('editor').open = selected >= 0;
-    el('summaries').open = selected < 0;
-  }
+  el('editor').open = selected >= 0;
+  el('summaries').open = selected < 0;
   draw();
   edit(null);
-  status(selected >= 0
-    ? `Mốc bắt đầu sau đoạn ${selected + 1}.`
-    : (hasPendingInChapter ? 'Có đề xuất thay đổi xưng hô đang chờ duyệt.' : ''));
+  status(selected >= 0 ? `Mốc bắt đầu sau đoạn ${selected + 1}.` : '');
   dlg.showModal();
   dlg.querySelector('.mem-body').scrollTop = 0;
 }
