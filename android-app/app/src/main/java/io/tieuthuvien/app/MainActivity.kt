@@ -513,6 +513,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                         auth = if (obj.isNull("auth")) null else obj.optString("auth"),
                         depth = if (obj.isNull("depth")) null else obj.optString("depth"),
                         contentType = if (obj.isNull("contentType")) null else obj.optString("contentType"),
+                        ifMatch = if (obj.isNull("ifMatch")) null else obj.optString("ifMatch"),
                         body = if (obj.isNull("body")) null else obj.optString("body")
                     )
                     val resp = NativeWebDavClient.execute(req)

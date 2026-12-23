@@ -1,7 +1,5 @@
 package io.tieuthuvien.app
 
-import java.io.ByteArrayOutputStream
-import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -29,21 +27,25 @@ object NativeWebDavClient {
         val location: String = ""
     )
 
+    private const val WEBDAV_OVERFLOW_MSG = "Phản hồi từ máy chủ WebDAV vượt quá giới hạn cho phép"
+
     data class WebDavRequest(
         val method: String,
         val url: String,
         val auth: String? = null,
         val depth: String? = null,
         val contentType: String? = null,
+        val ifMatch: String? = null,
         val body: String? = null
     )
 
     fun execute(req: WebDavRequest): WebDavResponse {
         val method = WebDavSecurity.validateMethod(req.method)
         var currentUrl = req.url.trim()
-        var currentAuth = sanitizeHeaderValue(req.auth, 4096)
-        val depthHeader = sanitizeHeaderValue(req.depth, 32)
-        val contentTypeHeader = sanitizeHeaderValue(req.contentType, 256)
+        var currentAuth = NativeHttpIo.sanitizeHeaderValue(req.auth, 4096, "WebDAV")
+        val depthHeader = NativeHttpIo.sanitizeHeaderValue(req.depth, 32, "WebDAV")
+        val contentTypeHeader = NativeHttpIo.sanitizeHeaderValue(req.contentType, 256, "WebDAV")
+        val ifMatchHeader = NativeHttpIo.sanitizeHeaderValue(req.ifMatch, 512, "WebDAV")
         val bodyBytes = if (method == "PUT" && req.body != null) {
             req.body.toByteArray(StandardCharsets.UTF_8).also {
                 if (it.size > WebDavSecurity.MAX_BODY_BYTES) {
@@ -65,6 +67,7 @@ object NativeWebDavClient {
                 auth = currentAuth,
                 depth = depthHeader,
                 contentType = contentTypeHeader,
+                ifMatch = ifMatchHeader,
                 bodyBytes = bodyBytes
             )
 
@@ -93,6 +96,7 @@ object NativeWebDavClient {
         auth: String?,
         depth: String?,
         contentType: String?,
+        ifMatch: String?,
         bodyBytes: ByteArray
     ): WebDavResponse {
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
@@ -101,7 +105,7 @@ object NativeWebDavClient {
             tls.soTimeout = WebDavSecurity.TIMEOUT_MS
             val params = tls.sslParameters
             params.endpointIdentificationAlgorithm = "HTTPS"
-            if (!isIpLiteral(target.host)) {
+            if (!NativeHttpIo.isIpLiteral(target.host)) {
                 params.serverNames = listOf(SNIHostName(target.host))
             }
             tls.sslParameters = params
@@ -137,6 +141,9 @@ object NativeWebDavClient {
                 if (!contentType.isNullOrEmpty()) {
                     sb.append("Content-Type: ").append(contentType).append("\r\n")
                 }
+                if (!ifMatch.isNullOrEmpty()) {
+                    sb.append("If-Match: ").append(ifMatch).append("\r\n")
+                }
                 sb.append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             }
             sb.append("\r\n")
@@ -161,7 +168,7 @@ object NativeWebDavClient {
         headOnly: Boolean,
         maxBytes: Int = WebDavSecurity.MAX_BODY_BYTES
     ): WebDavResponse {
-        val statusLine = readAsciiLine(input)
+        val statusLine = NativeHttpIo.readAsciiLine(input)
             ?: throw IOException("Phản hồi từ máy chủ WebDAV rỗng")
         val parts = statusLine.trim().split(Regex("\\s+"), limit = 3)
         if (parts.size < 2 || !parts[0].startsWith("HTTP/")) {
@@ -172,7 +179,7 @@ object NativeWebDavClient {
 
         val headers = HashMap<String, String>()
         while (true) {
-            val line = readAsciiLine(input) ?: break
+            val line = NativeHttpIo.readAsciiLine(input) ?: break
             if (line.isEmpty()) break
             val colon = line.indexOf(':')
             if (colon > 0) {
@@ -201,11 +208,11 @@ object NativeWebDavClient {
                     throw IOException("Header Content-Length không hợp lệ")
                 }
                 if (expectedLen > maxBytes) {
-                    throw IOException("Phản hồi từ máy chủ WebDAV vượt quá giới hạn cho phép")
+                    throw IOException(WEBDAV_OVERFLOW_MSG)
                 }
-                readExactBytes(input, expectedLen)
+                NativeHttpIo.readExactBytes(input, expectedLen)
             } else {
-                readBoundedToEof(input, maxBytes)
+                NativeHttpIo.readBoundedToEof(input, maxBytes, WEBDAV_OVERFLOW_MSG)
             }
         }
 
@@ -217,102 +224,11 @@ object NativeWebDavClient {
         )
     }
 
-    internal fun decodeChunkedStream(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (true) {
-            val sizeLine = readAsciiLine(input) ?: break
-            val cleanHex = sizeLine.substringBefore(';').trim()
-            if (cleanHex.isEmpty()) continue
-            val chunkSize = cleanHex.toIntOrNull(16)
-                ?: throw IOException("Phản hồi chunked không hợp lệ từ máy chủ WebDAV")
-            if (chunkSize < 0) {
-                throw IOException("Kích thước chunk âm không hợp lệ")
-            }
-            if (chunkSize == 0) {
-                // Consume optional trailer lines until empty line
-                while (true) {
-                    val trailer = readAsciiLine(input) ?: break
-                    if (trailer.isEmpty()) break
-                }
-                break
-            }
-            if (out.size() + chunkSize > maxBytes) {
-                throw IOException("Phản hồi từ máy chủ WebDAV vượt quá giới hạn cho phép")
-            }
-            var remaining = chunkSize
-            while (remaining > 0) {
-                val toRead = minOf(remaining, buf.size)
-                val read = input.read(buf, 0, toRead)
-                if (read < 0) throw EOFException("Luồng phản hồi chunked bị ngắt giữa chừng")
-                out.write(buf, 0, read)
-                remaining -= read
-            }
-            // Consume trailing CRLF after each chunk
-            readAsciiLine(input)
-        }
-        return out.toByteArray()
-    }
-
-    private fun readExactBytes(input: InputStream, count: Int): ByteArray {
-        val data = ByteArray(count)
-        var offset = 0
-        while (offset < count) {
-            val read = input.read(data, offset, count - offset)
-            if (read < 0) break
-            offset += read
-        }
-        return if (offset == count) data else data.copyOf(offset)
-    }
-
-    private fun readBoundedToEof(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (true) {
-            val read = input.read(buf)
-            if (read < 0) break
-            if (out.size() + read > maxBytes) {
-                throw IOException("Phản hồi từ máy chủ WebDAV vượt quá giới hạn cho phép")
-            }
-            out.write(buf, 0, read)
-        }
-        return out.toByteArray()
-    }
-
-    private fun readAsciiLine(input: InputStream): String? {
-        val out = ByteArrayOutputStream(64)
-        var any = false
-        while (true) {
-            val b = input.read()
-            if (b < 0) {
-                return if (!any) null else out.toString(StandardCharsets.ISO_8859_1.name())
-            }
-            any = true
-            if (b == '\n'.code) break
-            if (b != '\r'.code) out.write(b)
-            if (out.size() > 16_384) {
-                throw IOException("Dòng header phản hồi quá dài")
-            }
-        }
-        return out.toString(StandardCharsets.ISO_8859_1.name())
-    }
-
-    private fun sanitizeHeaderValue(value: String?, maxLen: Int): String? {
-        if (value.isNullOrBlank()) return null
-        if (value.contains('\r') || value.contains('\n')) {
-            throw IllegalArgumentException("Header WebDAV chứa ký tự không hợp lệ")
-        }
-        val trimmed = value.trim()
-        return if (trimmed.length > maxLen) {
-            throw IllegalArgumentException("Header WebDAV vượt quá độ dài cho phép")
-        } else {
-            trimmed
-        }
-    }
-
-    private fun isIpLiteral(host: String): Boolean {
-        if (host.contains(':')) return true // IPv6 literal
-        val parts = host.split('.')
-        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
-    }
+    internal fun decodeChunkedStream(input: InputStream, maxBytes: Int): ByteArray =
+        NativeHttpIo.decodeChunkedStream(
+            input,
+            maxBytes,
+            WEBDAV_OVERFLOW_MSG,
+            "Phản hồi chunked không hợp lệ từ máy chủ WebDAV"
+        )
 }

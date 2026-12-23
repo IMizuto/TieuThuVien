@@ -14,6 +14,8 @@ const MAX_OCR_WIDTH = 1600;
 export const OCR_LOOKAHEAD_KEY = 'ttv.ocrLookahead';
 
 let serverHasRapidOcr = null;
+let rapidOcrCheckedAt = 0;
+const HEALTH_RETRY_TTL_MS = 30_000;
 let tessModulePromise = null;
 
 export function getOcrLookaheadEnabled() {
@@ -48,7 +50,11 @@ export function makeOcrKey(bookId, pageNum, lang = 'vie+eng') {
 }
 
 async function probeRapidOcr() {
-  if (serverHasRapidOcr !== null) return serverHasRapidOcr;
+  if (serverHasRapidOcr === true) return true;
+  if (serverHasRapidOcr === false && Date.now() - rapidOcrCheckedAt < HEALTH_RETRY_TTL_MS) {
+    return false;
+  }
+  rapidOcrCheckedAt = Date.now();
   try {
     const res = await fetch('./api/health', { cache: 'no-store' });
     if (!res.ok) throw new Error('no-api');
@@ -232,6 +238,7 @@ export async function runPageOcr({
         if (err?.name === 'AbortError') throw err;
         // Seamless fallback to Tesseract.js
         serverHasRapidOcr = false;
+        rapidOcrCheckedAt = Date.now();
       }
     }
 

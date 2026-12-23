@@ -285,6 +285,20 @@ class Updater(private val context: Context) {
         updateDir.listFiles()?.forEach(File::delete)
     }
 
+    private fun atomicMoveOrRename(source: File, target: File, failMessage: String) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            if (target.exists()) target.delete()
+            check(source.renameTo(target)) { failMessage }
+        }
+    }
+
     fun savePendingUpdate(info: UpdateInfo) {
         val json = JSONObject().apply {
             put("versionCode", info.versionCode)
@@ -297,12 +311,7 @@ class Updater(private val context: Context) {
         val temp = File.createTempFile("pending_update-", ".tmp", updateDir)
         try {
             temp.writeText(json, Charsets.UTF_8)
-            Files.move(
-                temp.toPath(),
-                pendingUpdateFile.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            )
+            atomicMoveOrRename(temp, pendingUpdateFile, "Không lưu được thông tin bản cập nhật chờ cài.")
         } finally {
             temp.delete()
         }
@@ -399,17 +408,7 @@ class Updater(private val context: Context) {
             verifyApkPackageAndSignature(downloaded, info.versionCode)
             currentCoroutineContext().ensureActive()
             updateDir.mkdirs()
-            try {
-                Files.move(
-                    downloaded.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (target.exists()) target.delete()
-                check(downloaded.renameTo(target)) { "Không lưu được tệp cài đặt." }
-            }
+            atomicMoveOrRename(downloaded, target, "Không lưu được tệp cài đặt.")
             savePendingUpdate(info)
             updateDir.listFiles()?.forEach { file ->
                 if (file != target && file.name.startsWith("update-") && file.name.endsWith(".apk")) {

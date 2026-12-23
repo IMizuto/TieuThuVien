@@ -1116,6 +1116,10 @@ export function createReader({
     if (active.ocrAbort) {
       try { active.ocrAbort.abort(); } catch (_) {}
     }
+    if (active.webPrefetchAbort) {
+      try { active.webPrefetchAbort.abort(); } catch (_) {}
+      active.webPrefetchAbort = null;
+    }
     if (stageEl) {
       stageEl.replaceChildren();
       stageEl.classList.remove('is-foliate');
@@ -1880,7 +1884,7 @@ export function createReader({
     active.webTocList = webToc;
     active.toc = webToc.map((it) => ({ label: it.title, href: it.url }));
 
-    let prefetchAbort = null;
+    let webRenderSeq = 0;
 
     active.extractChaptersForExport = async (onProgress) => {
       const cached = await listWebChapters(meta.id).catch(() => []);
@@ -1908,6 +1912,8 @@ export function createReader({
 
     const renderWebChapter = async (chapterUrl, { forceRefresh = false, toEnd = false, restoreAnchor = null } = {}) => {
       if (!active || active.mode !== 'web') return;
+      const seq = ++webRenderSeq;
+      const bookId = meta.id;
       const safeUrl = resolveSafeHttpsUrl(chapterUrl || meta.webCurrentUrl || meta.webOriginUrl);
       if (!safeUrl) throw new Error('Không tìm thấy URL chương hợp lệ');
 
@@ -1927,6 +1933,7 @@ export function createReader({
           forceRefresh
         });
       } catch (err) {
+        if (!active || active.mode !== 'web' || active.meta?.id !== bookId || seq !== webRenderSeq) return;
         const box = document.createElement('div');
         box.className = 'web-notice web-notice--error';
         const p = document.createElement('p');
@@ -1950,6 +1957,8 @@ export function createReader({
         setHudOpen(true);
         return;
       }
+
+      if (!active || active.mode !== 'web' || active.meta?.id !== bookId || seq !== webRenderSeq) return;
 
       if (res.blocked) {
         const box = document.createElement('div');
@@ -2035,29 +2044,31 @@ export function createReader({
       prefetchBtn.textContent = upcoming.length ? `Lưu trước +${upcoming.length} chương` : 'Hết mục lục';
       prefetchBtn.disabled = !upcoming.length;
       prefetchBtn.addEventListener('click', async () => {
-        if (prefetchAbort) {
-          prefetchAbort.abort();
+        if (!active || active.mode !== 'web') return;
+        if (active.webPrefetchAbort) {
+          active.webPrefetchAbort.abort();
           return;
         }
-        prefetchAbort = new AbortController();
+        const ctrl = new AbortController();
+        active.webPrefetchAbort = ctrl;
         prefetchBtn.textContent = 'Dừng tải…';
         try {
           const out = await prefetchWebChapters({
             meta,
             items: upcoming,
             charset: meta.webCharset || 'auto',
-            signal: prefetchAbort.signal,
+            signal: ctrl.signal,
             onProgress: ({ done, total: tot }) => {
               prefetchBtn.textContent = `Dừng (${done}/${tot})`;
             }
           });
           if (out.blockedInfo) {
             onToast?.(`Đã dừng tải trước: ${out.blockedInfo.message}`, 4200);
-          } else {
+          } else if (!out.aborted) {
             onToast?.(`Đã lưu offline thêm ${out.saved} chương (đã có ${out.skipped})`);
           }
         } finally {
-          prefetchAbort = null;
+          if (active && active.webPrefetchAbort === ctrl) active.webPrefetchAbort = null;
           prefetchBtn.textContent = upcoming.length ? `Lưu trước +${upcoming.length} chương` : 'Hết mục lục';
         }
       });

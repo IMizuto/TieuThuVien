@@ -21,6 +21,8 @@ const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 
 let proxyAvailable = null;
+let proxyCheckedAt = 0;
+const HEALTH_RETRY_TTL_MS = 30_000;
 let syncInFlight = false;
 let lastAutoAttemptAt = 0;
 
@@ -243,7 +245,11 @@ export async function decryptSyncPayload(rawText, passphrase) {
 /* ---- Hybrid transport (local zero-log proxy first, direct fetch fallback) ---- */
 
 async function hasLocalWebDavProxy() {
-  if (proxyAvailable !== null) return proxyAvailable;
+  if (proxyAvailable === true) return true;
+  if (proxyAvailable === false && Date.now() - proxyCheckedAt < HEALTH_RETRY_TTL_MS) {
+    return false;
+  }
+  proxyCheckedAt = Date.now();
   try {
     const res = await fetch('./api/health', { cache: 'no-store' });
     if (!res.ok) throw new Error('no-health');
@@ -255,11 +261,11 @@ async function hasLocalWebDavProxy() {
   return proxyAvailable;
 }
 
-async function webdavRequest(cfg, { method, url, depth, contentType, body }) {
+async function webdavRequest(cfg, { method, url, depth, contentType, ifMatch, body }) {
   const auth = makeAuthHeader(cfg);
 
   if (isAndroidApp()) {
-    return androidWebDavRequest({ method, url, auth, depth, contentType, body });
+    return androidWebDavRequest({ method, url, auth, depth, contentType, ifMatch, body });
   }
 
   const useProxy = await hasLocalWebDavProxy();
@@ -269,7 +275,7 @@ async function webdavRequest(cfg, { method, url, depth, contentType, body }) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify({ method, url, auth, depth, contentType, body })
+      body: JSON.stringify({ method, url, auth, depth, contentType, ifMatch, body })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok) {
@@ -288,6 +294,7 @@ async function webdavRequest(cfg, { method, url, depth, contentType, body }) {
   if (auth) headers.Authorization = auth;
   if (depth !== undefined) headers.Depth = String(depth);
   if (contentType) headers['Content-Type'] = contentType;
+  if (method === 'PUT' && ifMatch) headers['If-Match'] = String(ifMatch);
   try {
     const res = await fetch(url, {
       method,
@@ -364,6 +371,7 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
     onProgress?.(0.1);
     let counts = { books: 0, bookmarks: 0, translations: 0, ocrCache: 0, glossary: 0, dictCache: 0, shelves: 0, series: 0 };
     let remoteExists = false;
+    let remoteEtag = '';
     let via = 'proxy';
     let exportedAt = '';
     let bytes = 0;
@@ -381,12 +389,20 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
         }
       } else if (getRes.status >= 200 && getRes.status < 300) {
         remoteExists = true;
+        remoteEtag = getRes.etag || '';
         onProgress?.(0.35);
         const rawText = getRes.body || '';
-        const remoteObj = isEncryptedEnvelope(rawText)
+        const encrypted = isEncryptedEnvelope(rawText);
+        if (cfg.e2eeEnabled && !encrypted) {
+          throw new Error('Tệp trên WebDAV không được mã hóa E2EE trong khi máy đang bật E2EE — đã chặn để tránh hạ cấp bảo mật.');
+        }
+        const remoteObj = encrypted
           ? await decryptSyncPayload(rawText, cfg.e2eePassphrase)
           : JSON.parse(rawText);
-        const merged = await restoreFromBackupObject(remoteObj, { allowApiKeys: false });
+        const merged = await restoreFromBackupObject(remoteObj, {
+          allowApiKeys: false,
+          localPrefsUpdatedAt: cfg.lastSyncAt || ''
+        });
         counts = merged.counts;
         exportedAt = merged.exportedAt || '';
       } else {
@@ -408,9 +424,13 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
         method: 'PUT',
         url: fileUrl,
         contentType: 'application/json;charset=utf-8',
+        ifMatch: direction === 'merge' && remoteExists && remoteEtag ? remoteEtag : undefined,
         body: bodyStr
       });
       via = putRes.via;
+      if (putRes.status === 412) {
+        throw new Error('Tệp trên WebDAV vừa được thiết bị khác cập nhật (HTTP 412) — hãy bấm Đồng bộ lại để gộp an toàn.');
+      }
       if (putRes.status === 401 || putRes.status === 403) {
         throw new Error('Không có quyền ghi tệp lên WebDAV (HTTP 401/403)');
       }

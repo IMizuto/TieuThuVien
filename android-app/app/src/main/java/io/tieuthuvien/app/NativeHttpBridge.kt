@@ -1,8 +1,6 @@
 package io.tieuthuvien.app
 
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
@@ -243,13 +241,15 @@ object NativeHttpBridge {
 
     fun execute(req: SourceRequest): SourceResponse {
         val maxBytes = req.maxBytes.coerceIn(1024, HARD_MAX_BYTES)
-        val acceptHeader = sanitizeHeaderValue(
+        val acceptHeader = NativeHttpIo.sanitizeHeaderValue(
             req.accept ?: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
-            256
+            256,
+            "yêu cầu"
         ) ?: "text/html,application/xhtml+xml,*/*;q=0.8"
-        val acceptLangHeader = sanitizeHeaderValue(
+        val acceptLangHeader = NativeHttpIo.sanitizeHeaderValue(
             req.acceptLanguage ?: "vi,en;q=0.9,ja;q=0.8,zh-CN;q=0.8",
-            128
+            128,
+            "yêu cầu"
         ) ?: "vi,en;q=0.9"
 
         var currentUrl = req.url.trim()
@@ -335,7 +335,7 @@ object NativeHttpBridge {
             tls.soTimeout = TIMEOUT_MS
             val params = tls.sslParameters
             params.endpointIdentificationAlgorithm = "HTTPS"
-            if (!isIpLiteral(target.host)) {
+            if (!NativeHttpIo.isIpLiteral(target.host)) {
                 params.serverNames = listOf(SNIHostName(target.host))
             }
             tls.sslParameters = params
@@ -373,7 +373,7 @@ object NativeHttpBridge {
     }
 
     internal fun parseRawHttpResponse(input: InputStream, maxBytes: Int = DEFAULT_MAX_BYTES): RawHttpResponse {
-        val statusLine = readAsciiLine(input)
+        val statusLine = NativeHttpIo.readAsciiLine(input)
             ?: throw IOException("Phản hồi từ nguồn truyện rỗng")
         val parts = statusLine.trim().split(Regex("\\s+"), limit = 3)
         if (parts.size < 2 || !parts[0].startsWith("HTTP/")) {
@@ -384,7 +384,7 @@ object NativeHttpBridge {
 
         val headers = HashMap<String, String>()
         while (true) {
-            val line = readAsciiLine(input) ?: break
+            val line = NativeHttpIo.readAsciiLine(input) ?: break
             if (line.isEmpty()) break
             val colon = line.indexOf(':')
             if (colon > 0) {
@@ -400,7 +400,12 @@ object NativeHttpBridge {
         } else {
             val transferEnc = headers["transfer-encoding"]?.lowercase(Locale.ROOT).orEmpty()
             if (transferEnc.contains("chunked")) {
-                decodeChunkedStream(input, maxBytes)
+                NativeHttpIo.decodeChunkedStream(
+                    input,
+                    maxBytes,
+                    SOURCE_OVERFLOW_MSG,
+                    "Phản hồi chunked không hợp lệ từ nguồn truyện"
+                )
             } else {
                 val contentLenHeader = headers["content-length"]
                 if (contentLenHeader != null) {
@@ -409,11 +414,11 @@ object NativeHttpBridge {
                         throw IOException("Header Content-Length không hợp lệ")
                     }
                     if (expectedLen > maxBytes) {
-                        throw IOException("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+                        throw IOException(SOURCE_OVERFLOW_MSG)
                     }
-                    readExactBytes(input, expectedLen)
+                    NativeHttpIo.readExactBytes(input, expectedLen)
                 } else {
-                    readBoundedToEof(input, maxBytes)
+                    NativeHttpIo.readBoundedToEof(input, maxBytes, SOURCE_OVERFLOW_MSG)
                 }
             }
         }
@@ -443,14 +448,14 @@ object NativeHttpBridge {
                 // Handle both zlib-wrapped deflate and raw deflate
                 try {
                     val first = InflaterInputStream(ByteArrayInputStream(rawBytes))
-                    return readBoundedToEof(first, maxBytes)
+                    return NativeHttpIo.readBoundedToEof(first, maxBytes, SOURCE_OVERFLOW_MSG)
                 } catch (_: IOException) {
                     InflaterInputStream(ByteArrayInputStream(rawBytes), Inflater(true))
                 }
             }
             else -> return rawBytes
         }
-        stream.use { return readBoundedToEof(it, maxBytes) }
+        stream.use { return NativeHttpIo.readBoundedToEof(it, maxBytes, SOURCE_OVERFLOW_MSG) }
     }
 
     internal fun normalizeCharsetLabel(raw: String?): String? {
@@ -649,99 +654,5 @@ object NativeHttpBridge {
         return BlockInfo(blocked = false)
     }
 
-    private fun decodeChunkedStream(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (true) {
-            val sizeLine = readAsciiLine(input) ?: break
-            val cleanHex = sizeLine.substringBefore(';').trim()
-            if (cleanHex.isEmpty()) continue
-            val chunkSize = cleanHex.toIntOrNull(16)
-                ?: throw IOException("Phản hồi chunked không hợp lệ từ nguồn truyện")
-            if (chunkSize < 0) {
-                throw IOException("Kích thước chunk âm không hợp lệ")
-            }
-            if (chunkSize == 0) {
-                while (true) {
-                    val trailer = readAsciiLine(input) ?: break
-                    if (trailer.isEmpty()) break
-                }
-                break
-            }
-            if (out.size() + chunkSize > maxBytes) {
-                throw IOException("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
-            }
-            var remaining = chunkSize
-            while (remaining > 0) {
-                val toRead = minOf(remaining, buf.size)
-                val read = input.read(buf, 0, toRead)
-                if (read < 0) throw EOFException("Luồng phản hồi chunked bị ngắt giữa chừng")
-                out.write(buf, 0, read)
-                remaining -= read
-            }
-            readAsciiLine(input)
-        }
-        return out.toByteArray()
-    }
-
-    private fun readExactBytes(input: InputStream, count: Int): ByteArray {
-        val data = ByteArray(count)
-        var offset = 0
-        while (offset < count) {
-            val read = input.read(data, offset, count - offset)
-            if (read < 0) break
-            offset += read
-        }
-        return if (offset == count) data else data.copyOf(offset)
-    }
-
-    private fun readBoundedToEof(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (true) {
-            val read = input.read(buf)
-            if (read < 0) break
-            if (out.size() + read > maxBytes) {
-                throw IOException("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
-            }
-            out.write(buf, 0, read)
-        }
-        return out.toByteArray()
-    }
-
-    private fun readAsciiLine(input: InputStream): String? {
-        val out = ByteArrayOutputStream(64)
-        var any = false
-        while (true) {
-            val b = input.read()
-            if (b < 0) {
-                return if (!any) null else out.toString(StandardCharsets.ISO_8859_1.name())
-            }
-            any = true
-            if (b == '\n'.code) break
-            if (b != '\r'.code) out.write(b)
-            if (out.size() > 16_384) {
-                throw IOException("Dòng header phản hồi quá dài")
-            }
-        }
-        return out.toString(StandardCharsets.ISO_8859_1.name())
-    }
-
-    private fun sanitizeHeaderValue(value: String?, maxLen: Int): String? {
-        if (value.isNullOrBlank()) return null
-        if (value.contains('\r') || value.contains('\n')) {
-            throw IllegalArgumentException("Header yêu cầu chứa ký tự không hợp lệ")
-        }
-        val trimmed = value.trim()
-        if (trimmed.length > maxLen) {
-            throw IllegalArgumentException("Header yêu cầu vượt quá độ dài cho phép")
-        }
-        return trimmed
-    }
-
-    private fun isIpLiteral(host: String): Boolean {
-        if (host.contains(':')) return true
-        val parts = host.split('.')
-        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
-    }
+    private const val SOURCE_OVERFLOW_MSG = "Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB"
 }

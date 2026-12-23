@@ -34,7 +34,7 @@ import zlib
 from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("TTV_HOST", "127.0.0.1")
@@ -285,8 +285,95 @@ def _run_rapidocr_image(image_b64: str) -> tuple[str, list[str]]:
     return "\n".join(lines).strip(), lines
 
 
-def _validate_webdav_target(url_str: str) -> tuple[str, str, int, str]:
-    """Validate WebDAV target URL against SSRF (blocks link-local/metadata and loopback by default)."""
+_ALLOWED_STATIC_FILES = frozenset({
+    "/",
+    "/index.html",
+    "/app.js",
+    "/sw.js",
+    "/manifest.webmanifest",
+    "/favicon.ico",
+})
+_ALLOWED_STATIC_PREFIXES = ("/js/", "/styles/", "/icons/", "/data/", "/vendor/")
+
+
+def _allowed_local_hostnames() -> set[str]:
+    allowed = {"127.0.0.1", "localhost", "::1"}
+    env_host = str(HOST or "").strip().lower().strip("[]").rstrip(".")
+    if env_host and env_host not in ("0.0.0.0", "::"):
+        allowed.add(env_host)
+    return allowed
+
+
+def _extract_host_header_hostname(host_header: str) -> str:
+    raw = str(host_header or "").strip()
+    if not raw or any(ch in raw for ch in ("/", "\\", "@", " ", "\t", "\r", "\n")):
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end <= 1:
+            return ""
+        rest = raw[end + 1:]
+        if rest and not re.match(r"^:\d{1,5}$", rest):
+            return ""
+        return raw[1:end].lower().rstrip(".")
+    if raw.count(":") > 1:
+        # Bare IPv6 without brackets (e.g. ::1)
+        return raw.lower().rstrip(".")
+    if ":" in raw:
+        host, port_s = raw.rsplit(":", 1)
+        if not port_s.isdigit():
+            return ""
+        return host.lower().rstrip(".")
+    return raw.lower().rstrip(".")
+
+
+def _is_allowed_local_host(host_header: str) -> bool:
+    hostname = _extract_host_header_hostname(host_header)
+    return bool(hostname) and hostname in _allowed_local_hostnames()
+
+
+def _is_allowed_api_origin(origin_header: str, sec_fetch_site: str = "") -> bool:
+    sfs = str(sec_fetch_site or "").strip().lower()
+    if sfs and sfs not in ("same-origin", "none"):
+        return False
+    origin = str(origin_header or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    parsed = urlparse(origin)
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    return bool(host) and host in _allowed_local_hostnames()
+
+
+def _is_allowed_static_path(clean_path: str) -> bool:
+    decoded = unquote(str(clean_path or ""))
+    if not decoded.startswith("/") or "\x00" in decoded or "\\" in decoded:
+        return False
+    if "//" in decoded:
+        return False
+    segments = [seg for seg in decoded.split("/") if seg]
+    for seg in segments:
+        if seg in (".", "..") or seg.startswith("."):
+            return False
+    if decoded in _ALLOWED_STATIC_FILES:
+        return True
+    if not any(decoded.startswith(prefix) for prefix in _ALLOWED_STATIC_PREFIXES):
+        return False
+    try:
+        real_root = os.path.realpath(ROOT)
+        rel = decoded.lstrip("/")
+        real_target = os.path.realpath(os.path.join(real_root, rel))
+        prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
+        return real_target.startswith(prefix)
+    except OSError:
+        return False
+
+
+def _validate_webdav_target(url_str: str) -> tuple[str, str, int, str, str]:
+    """Validate WebDAV target URL against SSRF (blocks link-local/metadata, loopback, and IPv4-mapped IPv6)."""
     parsed = urlparse(str(url_str or "").strip())
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
@@ -313,23 +400,30 @@ def _validate_webdav_target(url_str: str) -> tuple[str, str, int, str]:
     if not infos:
         raise ValueError("Không tìm thấy địa chỉ IP cho máy chủ WebDAV")
 
+    pinned_ip: str | None = None
     for info in infos:
         ip_str = info[4][0]
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+        check_ip = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None else ip
+        if check_ip.is_unspecified or check_ip.is_multicast or check_ip.is_link_local or check_ip.is_reserved:
             raise PermissionError("Chặn địa chỉ IP nội bộ không an toàn (metadata/link-local)")
-        if ip.is_loopback and not WEBDAV_ALLOW_LOOPBACK:
+        if check_ip.is_loopback and not WEBDAV_ALLOW_LOOPBACK:
             raise PermissionError("Chặn địa chỉ loopback 127.0.0.1/::1 (chống SSRF)")
+        if pinned_ip is None:
+            pinned_ip = ip_str
+
+    if not pinned_ip:
+        raise ValueError("Không tìm thấy địa chỉ IP hợp lệ cho máy chủ WebDAV")
 
     path = parsed.path or "/"
     if not path.startswith("/"):
         path = "/" + path
     if parsed.query:
         path = f"{path}?{parsed.query}"
-    return scheme, host, port, path
+    return scheme, host, port, path, pinned_ip
 
 
 def _is_forbidden_source_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -406,6 +500,17 @@ def _resolve_public_source_ip(host: str, port: int) -> str:
     if not valid_ip:
         raise ValueError("Không tìm thấy địa chỉ IP hợp lệ cho nguồn truyện")
     return valid_ip
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect directly to a pre-validated IP (prevents DNS rebinding on HTTP WebDAV LAN targets)."""
+
+    def __init__(self, host: str, port: int, pinned_ip: str, timeout: int):
+        super().__init__(host, port=port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -801,7 +906,7 @@ def _fetch_external_source_image(url_str: str, max_bytes: int = MAX_SOURCE_IMAGE
 
         decompressed = _decompress_source_body(raw_bytes, content_encoding, capped)
         sniffed = _sniff_raster_image_mime(decompressed)
-        if not sniffed or (content_type and content_type.startswith("image/") and content_type not in ALLOWED_SOURCE_IMAGE_MIMES and sniffed not in ALLOWED_SOURCE_IMAGE_MIMES):
+        if not sniffed:
             raise ValueError("Phản hồi không phải ảnh bìa raster hợp lệ (chỉ hỗ trợ JPG/PNG/WebP/GIF)")
         return {
             "ok": True,
@@ -954,9 +1059,29 @@ class TTVHandler(SimpleHTTPRequestHandler):
         except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
             pass
 
+    def _check_local_host(self) -> bool:
+        if not _is_allowed_local_host(self.headers.get("Host", "")):
+            self._send_json(403, {"ok": False, "error": "Host header không hợp lệ"})
+            return False
+        return True
+
+    def _check_api_origin(self) -> bool:
+        if not _is_allowed_api_origin(
+            self.headers.get("Origin", ""),
+            self.headers.get("Sec-Fetch-Site", ""),
+        ):
+            self._send_json(403, {"ok": False, "error": "Chặn yêu cầu khác nguồn (Origin)"})
+            return False
+        return True
+
     def do_GET(self) -> None:
+        if not self._check_local_host():
+            return
         parsed = urlparse(self.path)
         clean_path = parsed.path
+        if clean_path.startswith("/api/"):
+            if not self._check_api_origin():
+                return
         if clean_path == "/api/health":
             cbr_kind, _ = _detect_cbr_tool()
             self._send_json(200, {
@@ -980,9 +1105,23 @@ class TTVHandler(SimpleHTTPRequestHandler):
         if clean_path == "/api/cbr/page":
             self._handle_cbr_page_get(parse_qs(parsed.query))
             return
+        if not _is_allowed_static_path(clean_path):
+            self.send_error(404, "Not Found")
+            return
         super().do_GET()
 
+    def do_HEAD(self) -> None:
+        if not self._check_local_host():
+            return
+        clean_path = urlparse(self.path).path
+        if not _is_allowed_static_path(clean_path):
+            self.send_error(404, "Not Found")
+            return
+        super().do_HEAD()
+
     def do_DELETE(self) -> None:
+        if not self._check_local_host() or not self._check_api_origin():
+            return
         parsed = urlparse(self.path)
         if parsed.path != "/api/cbr/session":
             self._send_json(404, {"ok": False, "error": "Không tìm thấy endpoint"})
@@ -1024,7 +1163,11 @@ class TTVHandler(SimpleHTTPRequestHandler):
             if not real_target.startswith(prefix) or not os.path.isfile(real_target):
                 self._send_json(403, {"ok": False, "error": "Đường dẫn trang không hợp lệ"})
                 return
+        try:
             data = Path(real_target).read_bytes()
+        except OSError:
+            self._send_json(404, {"ok": False, "error": "Trang không còn khả dụng"})
+            return
         mime = mimetypes.guess_type(real_target)[0] or "application/octet-stream"
         try:
             self.send_response(200)
@@ -1052,15 +1195,25 @@ class TTVHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "Kích thước tệp CBR không hợp lệ (tối đa 150 MB)"})
             return
 
-        raw_bytes = self.rfile.read(length)
         tmpdir = tempfile.TemporaryDirectory(prefix="ttv_cbr_")
         base_path = Path(tmpdir.name)
         archive_path = base_path / "input.cbr"
         out_dir = base_path / "pages"
         out_dir.mkdir(exist_ok=True)
         try:
-            archive_path.write_bytes(raw_bytes)
-            del raw_bytes
+            # Stream upload in 64 KB chunks directly to disk to keep RAM low on 8 GB machines
+            remaining = length
+            with open(archive_path, "wb") as out_f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                tmpdir.cleanup()
+                self._send_json(400, {"ok": False, "error": "Dữ liệu tệp CBR tải lên bị gián đoạn"})
+                return
             _extract_cbr_to_dir(archive_path, out_dir, tool_kind, tool_bin)
             # Remove uploaded archive right after extraction to halve disk usage
             try:
@@ -1157,7 +1310,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
 
         try:
-            scheme, host, port, path = _validate_webdav_target(req.get("url") or "")
+            scheme, host, port, path, pinned_ip = _validate_webdav_target(req.get("url") or "")
         except PermissionError as exc:
             self._send_json(403, {"ok": False, "error": str(exc)})
             return
@@ -1186,6 +1339,14 @@ class TTVHandler(SimpleHTTPRequestHandler):
         if isinstance(ct, str) and ct.strip() and "\r" not in ct and "\n" not in ct:
             headers["Content-Type"] = ct.strip()
 
+        if_match = req.get("ifMatch")
+        if method == "PUT" and isinstance(if_match, str) and if_match.strip():
+            clean_etag = if_match.strip()
+            if "\r" in clean_etag or "\n" in clean_etag or len(clean_etag) > 512:
+                self._send_json(400, {"ok": False, "error": "Header If-Match không hợp lệ"})
+                return
+            headers["If-Match"] = clean_etag
+
         body_raw = req.get("body")
         body_bytes = b""
         if method == "PUT" and body_raw is not None:
@@ -1202,9 +1363,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
         try:
             if scheme == "https":
                 ctx = ssl.create_default_context()
-                conn = http.client.HTTPSConnection(host, port, timeout=WEBDAV_TIMEOUT_SEC, context=ctx)
+                conn = _PinnedHTTPSConnection(host, port, pinned_ip, WEBDAV_TIMEOUT_SEC, ctx)
             else:
-                conn = http.client.HTTPConnection(host, port, timeout=WEBDAV_TIMEOUT_SEC)
+                conn = _PinnedHTTPConnection(host, port, pinned_ip, WEBDAV_TIMEOUT_SEC)
             conn.request(method, path, body=body_bytes if method == "PUT" else None, headers=headers)
             resp = conn.getresponse()
             raw_resp = resp.read(MAX_WEBDAV_BODY + 1)
@@ -1305,6 +1466,8 @@ class TTVHandler(SimpleHTTPRequestHandler):
             self._send_json(502, {"ok": False, "error": "Không thể tải ảnh bìa từ nguồn truyện"})
 
     def do_POST(self) -> None:
+        if not self._check_local_host() or not self._check_api_origin():
+            return
         clean_path = self.path.split("?", 1)[0]
         if clean_path == "/api/webdav/proxy":
             self._handle_webdav_proxy_post()

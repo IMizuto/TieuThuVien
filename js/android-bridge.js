@@ -151,7 +151,7 @@ export async function saveBinaryFile(data, fileName, mimeType = 'application/oct
   };
 }
 
-export async function androidWebDavRequest({ method, url, auth, depth, contentType, body }) {
+export async function androidWebDavRequest({ method, url, auth, depth, contentType, ifMatch, body }) {
   if (!isAndroidApp()) {
     throw new Error('Không chạy trong môi trường Android');
   }
@@ -162,6 +162,7 @@ export async function androidWebDavRequest({ method, url, auth, depth, contentTy
     auth: auth || null,
     depth: depth !== undefined ? String(depth) : null,
     contentType: contentType || null,
+    ifMatch: method === 'PUT' && ifMatch ? String(ifMatch) : null,
     body: method === 'PUT' && body !== undefined ? String(body) : null
   });
   const wait = waitForNativeEvent(
@@ -184,10 +185,16 @@ export async function androidWebDavRequest({ method, url, auth, depth, contentTy
 }
 
 let sourceProxyAvailable = null;
+let sourceProxyCheckedAt = 0;
+const HEALTH_RETRY_TTL_MS = 30_000;
 
 export async function isSourceProxyAvailable() {
   if (isAndroidApp()) return true;
-  if (sourceProxyAvailable !== null) return sourceProxyAvailable;
+  if (sourceProxyAvailable === true) return true;
+  if (sourceProxyAvailable === false && Date.now() - sourceProxyCheckedAt < HEALTH_RETRY_TTL_MS) {
+    return false;
+  }
+  sourceProxyCheckedAt = Date.now();
   try {
     const res = await fetch('./api/health', { cache: 'no-store' });
     if (!res.ok) {

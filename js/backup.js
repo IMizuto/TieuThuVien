@@ -7,7 +7,7 @@
  */
 
 import { dumpBackupData, ensureBookFingerprints, smartMergeSyncData } from './db.js';
-import { TR_PREFS_KEY, LEGACY_PREF_KEY, API_KEYS_STORAGE } from './translate.js';
+import { TR_PREFS_KEY, LEGACY_PREF_KEY, API_KEYS_STORAGE, validateCustomBaseUrl } from './translate.js';
 import { saveTextFile } from './android-bridge.js';
 
 const BACKUP_FORMAT = 'tieu-thu-vien-backup';
@@ -22,6 +22,42 @@ const SAFE_LS_KEYS = [
   'ttv.comicPrefs',
   'ttv.libraryPrefs'
 ];
+const JSON_PREF_KEYS = new Set([
+  LEGACY_PREF_KEY,
+  TR_PREFS_KEY,
+  'ttv.ttsPrefs',
+  'ttv.comicPrefs',
+  'ttv.libraryPrefs'
+]);
+const ENUM_PREF_VALUES = {
+  'ttv.theme': new Set(['light', 'sepia', 'dark']),
+  'ttv.readerFlow': new Set(['paginated', 'scrolled']),
+  'ttv.bilingualMode': new Set(['off', 'tap', 'interleave', 'parallel'])
+};
+
+function sanitizePrefValue(key, rawVal) {
+  if (typeof rawVal !== 'string') return null;
+  const enumSet = ENUM_PREF_VALUES[key];
+  if (enumSet) return enumSet.has(rawVal) ? rawVal : null;
+  if (JSON_PREF_KEYS.has(key)) {
+    let obj;
+    try {
+      obj = JSON.parse(rawVal);
+    } catch (_) {
+      return null;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    if (key === TR_PREFS_KEY && typeof obj.customBaseUrl === 'string' && obj.customBaseUrl.trim()) {
+      const checked = validateCustomBaseUrl(obj.customBaseUrl);
+      if (!checked.ok) {
+        obj.customBaseUrl = '';
+        return JSON.stringify(obj);
+      }
+    }
+    return rawVal;
+  }
+  return rawVal;
+}
 
 export async function buildBackupPayload({
   includeApiKeys = false,
@@ -74,18 +110,36 @@ export async function triggerJsonDownload(payload) {
   return saveTextFile(json, fileName, 'application/json;charset=utf-8');
 }
 
-export async function restoreFromBackupObject(parsed, { allowApiKeys = true } = {}) {
+export function applyBackupPrefs(prefs, { exportedAt = '', localPrefsUpdatedAt = '' } = {}) {
+  if (!prefs || typeof prefs !== 'object') return false;
+  if (localPrefsUpdatedAt) {
+    const localTs = Date.parse(localPrefsUpdatedAt);
+    const remoteTs = Date.parse(exportedAt || '');
+    if (Number.isFinite(localTs) && (!Number.isFinite(remoteTs) || remoteTs <= localTs)) {
+      return false;
+    }
+  }
+  for (const k of SAFE_LS_KEYS) {
+    const cleanVal = sanitizePrefValue(k, prefs[k]);
+    if (cleanVal !== null) {
+      try { localStorage.setItem(k, cleanVal); } catch (_) {}
+    }
+  }
+  return true;
+}
+
+export async function restoreFromBackupObject(parsed, {
+  allowApiKeys = true,
+  applyPrefs = true,
+  localPrefsUpdatedAt = ''
+} = {}) {
   if (!parsed || parsed.format !== BACKUP_FORMAT || typeof parsed.data !== 'object') {
     throw new Error('Không đúng định dạng sao lưu của Tiểu Thư Viện');
   }
 
-  // Restore non-secret local preferences
-  if (parsed.prefs && typeof parsed.prefs === 'object') {
-    for (const k of SAFE_LS_KEYS) {
-      if (typeof parsed.prefs[k] === 'string') {
-        try { localStorage.setItem(k, parsed.prefs[k]); } catch (_) {}
-      }
-    }
+  // Restore non-secret local preferences only when valid and newer than local sync marker
+  if (applyPrefs) {
+    applyBackupPrefs(parsed.prefs, { exportedAt: parsed.exportedAt, localPrefsUpdatedAt });
   }
 
   // Only restore API keys if explicitly allowed & bundled in the backup file

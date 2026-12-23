@@ -126,6 +126,23 @@ class NativeBridgesTest {
         )
     }
 
+    @Test(expected = IOException::class)
+    fun rejectsChunkedIntOverflowAttempt() {
+        val raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+            "5\r\nhello\r\n" +
+            "7fffffff\r\nboom"
+        NativeWebDavClient.parseHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.ISO_8859_1)),
+            headOnly = false,
+            maxBytes = 64
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsCrlfInjectionInIfMatchHeader() {
+        NativeHttpIo.sanitizeHeaderValue("\"etag\"\r\nX-Injected: 1", 512, "WebDAV")
+    }
+
     @Test
     fun clampsTtsPlaybackRate() {
         assertEquals(0.5f, NativeTtsManager.clampRate(0.1f), 0.001f)

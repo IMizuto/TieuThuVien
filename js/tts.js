@@ -6,7 +6,7 @@
  * Memory-safe for 8 GB RAM: prefetches at most 1 next paragraph, max 4 blob URLs in RAM.
  */
 
-import { detectSourceLang } from './translate.js';
+import { detectSourceLang, hashText } from './translate.js';
 import { getTranslationsByChapter, isTransientTranslationText } from './db.js';
 import {
   isAndroidApp,
@@ -20,6 +20,10 @@ const TTS_PREFS_KEY = 'ttv.ttsPrefs';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 export const READ_MODES = ['src', 'dst', 'both'];
+
+export function makeTtsChunkKey(text, voice, rate, pitch = '+0Hz') {
+  return `${voice}|${rate}|${pitch}|${text.length}|${hashText(text)}`;
+}
 export const READ_MODE_LABELS = {
   src: 'Chỉ gốc',
   dst: 'Chỉ dịch',
@@ -328,6 +332,8 @@ export function createTtsController({
 
   let prefs = loadTtsPrefs();
   let serverHasEdge = null; // null = unchecked, true/false
+  let edgeCheckedAt = 0;
+  const HEALTH_RETRY_TTL_MS = 30_000;
   let availableVoices = FALLBACK_VOICES;
 
   let queue = []; // [{ text, el, isDst }]
@@ -372,18 +378,21 @@ export function createTtsController({
   }
 
   function makeChunkKey(text, voice, rate, pitch = '+0Hz') {
-    return `${voice}|${rate}|${pitch}|${text.length}|${text.slice(0, 48)}`;
+    return makeTtsChunkKey(text, voice, rate, pitch);
   }
 
   async function probeVoices() {
     if (isAndroidApp()) {
       serverHasEdge = false;
+      edgeCheckedAt = Date.now();
       const nativeVoices = getAndroidTtsVoices();
       availableVoices = nativeVoices.length ? nativeVoices : FALLBACK_VOICES;
       populateVoiceSelect();
       return false;
     }
-    if (serverHasEdge !== null) return serverHasEdge;
+    if (serverHasEdge === true) return true;
+    if (serverHasEdge === false && Date.now() - edgeCheckedAt < HEALTH_RETRY_TTL_MS) return false;
+    edgeCheckedAt = Date.now();
     try {
       const res = await fetch('./api/tts/voices', { cache: 'no-store' });
       if (!res.ok) throw new Error('no-api');

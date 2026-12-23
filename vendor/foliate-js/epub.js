@@ -765,7 +765,7 @@ class Loader {
         const { href, mediaType } = item
 
         const isScript = MIME.JS.test(item.mediaType)
-        const detail = { type: mediaType, isScript, allow: true}
+        const detail = { type: mediaType, isScript, allow: !isScript }
         const event = new CustomEvent('load', { detail })
         this.eventTarget.dispatchEvent(event)
         const allow = await event.detail.allow
@@ -858,7 +858,23 @@ class Loader {
             for (const el of doc.querySelectorAll('[style]'))
                 el.setAttribute('style',
                     await this.replaceCSS(el.getAttribute('style'), href, parents))
-            // TODO: replace inline scripts? probably not worth the trouble
+            // Strip active content (scripts, embedded frames/objects, inline handlers, unsafe URLs)
+            for (const el of doc.querySelectorAll('script, iframe, object, embed, base')) el.remove()
+            for (const el of doc.querySelectorAll('*')) {
+                for (const attr of Array.from(el.attributes)) {
+                    const name = attr.name.toLowerCase()
+                    if (name.startsWith('on')) {
+                        el.removeAttributeNode(attr)
+                        continue
+                    }
+                    if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'formaction') {
+                        const clean = attr.value.replace(/[\u0000-\u0020]+/g, '').toLowerCase()
+                        if (clean.startsWith('javascript:') || clean.startsWith('vbscript:') || clean.startsWith('data:text/html')) {
+                            el.removeAttributeNode(attr)
+                        }
+                    }
+                }
+            }
             const result = new XMLSerializer().serializeToString(doc)
             return this.createURL(href, result, item.mediaType, parent)
         }

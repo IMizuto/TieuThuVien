@@ -184,6 +184,17 @@ class NativeHttpBridgeTest {
         )
     }
 
+    @Test(expected = IOException::class)
+    fun rejectsChunkedIntOverflowAttempt() {
+        val raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+            "5\r\nhello\r\n" +
+            "7fffffff\r\nboom"
+        NativeHttpBridge.parseRawHttpResponse(
+            ByteArrayInputStream(raw.toByteArray(StandardCharsets.ISO_8859_1)),
+            maxBytes = 64
+        )
+    }
+
     @Test
     fun detectsCloudflareCaptchaAuthPaywallAndRateLimitPassively() {
         val cf = NativeHttpBridge.detectBlockedResponse(
