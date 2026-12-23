@@ -995,6 +995,30 @@ body.reader-hud-open .comic-toolbar {
   pointer-events: auto;
 }
 
+.comic-toolbar.has-remote {
+  flex-wrap: wrap;
+  justify-content: center;
+  border-radius: 18px;
+  gap: 5px;
+  padding: 6px 8px;
+  max-width: calc(100vw - 16px);
+}
+
+.comic-toolbar.has-remote .comic-remote-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 100%;
+  min-width: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-hairline);
+}
+
+.comic-toolbar.has-remote .comic-btn {
+  min-height: 36px;
+}
+
 .comic-btn {
   border: 1px solid transparent;
   background: var(--bg-well);
@@ -1099,5 +1123,435 @@ body.reader-hud-open .comic-toolbar {
   .u085-gate,
   .reader-ambient-line i {
     transition: none !important;
+  }
+}
+
+/* Comic translation — Warm Folio */
+
+.comic-tr-controls,
+.comic-tr-tray,
+.comic-overlay-layer {
+  font-family: var(--font-sans);
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+.comic-tr-controls [hidden],
+.comic-tr-tray[hidden],
+.comic-tr-tray [hidden] {
+  display: none !important;
+}
+
+.comic-tr-controls,
+.comic-tr-actions,
+.comic-tr-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.comic-tr-controls {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.comic-tr-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-btn);
+  background: var(--bg-well);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms var(--ease-standard),
+    border-color 160ms var(--ease-standard);
+}
+
+.comic-tr-btn.comic-tr-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.comic-tr-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.comic-tr-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.comic-tr-btn:focus-visible,
+.comic-tr-item:focus-visible,
+.comic-bubble-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Khay nằm trong luồng bố cục để dành chỗ cho HUD và nút lật trang. */
+
+.comic-tr-tray {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: 44vh;
+  max-height: 44dvh;
+  overflow: hidden;
+  background: var(--bg-page);
+  border-top: 1px solid var(--line-strong);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  box-shadow: var(--shadow-tab);
+  isolation: isolate;
+}
+
+.comic-tr-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line-hairline);
+}
+
+.comic-tr-heading {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.comic-tr-title {
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.comic-tr-badge {
+  padding: 3px 7px;
+  border-radius: var(--radius-btn);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.comic-tr-actions {
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+}
+
+.comic-tr-privacy {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 7px 12px;
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.comic-tr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) var(--bg-page);
+}
+
+.comic-tr-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 6px;
+  text-align: center;
+}
+
+.comic-tr-message {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.comic-tr-state[role="alert"] .comic-tr-message {
+  color: var(--flag);
+}
+
+.comic-tr-loading .comic-tr-message {
+  flex: 1 1 120px;
+  text-align: start;
+}
+
+.comic-tr-spinner {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: var(--radius-btn);
+  animation: comic-tr-spin 800ms linear infinite;
+}
+
+@keyframes comic-tr-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Danh sách lời thoại */
+
+.comic-tr-item {
+  appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms var(--ease-standard),
+    border-color 160ms var(--ease-standard);
+}
+
+.comic-tr-item + .comic-tr-item {
+  margin-top: 6px;
+}
+
+.comic-tr-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.comic-tr-number,
+.comic-bubble-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 24px;
+  min-height: 24px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+  border-radius: var(--radius-btn);
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.comic-tr-item.is-active .comic-tr-number,
+.comic-bubble-number {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.comic-tr-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.comic-tr-vi {
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.comic-tr-src {
+  color: var(--ink-tertiary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+/* Khung thoại theo tọa độ chuẩn hóa 0–1000 của ảnh. */
+
+.comic-page-frame[data-page-idx] {
+  position: relative;
+}
+
+.comic-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.comic-bubble-box {
+  appearance: none;
+  position: absolute;
+  display: block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-thumb);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms var(--ease-standard),
+    box-shadow 160ms var(--ease-standard);
+}
+
+.comic-bubble-box::before {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: max(100%, 36px);
+  height: max(100%, 36px);
+  transform: translate(-50%, -50%);
+}
+
+.comic-bubble-number {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  box-shadow: var(--shadow-tab);
+  pointer-events: none;
+}
+
+.comic-bubble-box.is-active {
+  z-index: 2;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow:
+    0 0 0 2px var(--bg-page),
+    0 0 0 4px var(--accent);
+}
+
+@media (hover: hover) {
+  .comic-tr-btn:not(:disabled):hover,
+  .comic-tr-item:hover {
+    border-color: var(--accent);
+  }
+
+  .comic-bubble-box:hover {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+}
+
+@media (max-width: 480px) {
+  .comic-tr-controls,
+  .comic-tr-actions {
+    gap: 4px;
+  }
+
+  .comic-tr-btn {
+    padding-inline: 8px;
+    font-size: 0.75rem;
+  }
+
+  .comic-tr-header {
+    gap: 5px;
+    padding: 7px 10px;
+  }
+
+  .comic-tr-heading {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .comic-tr-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .comic-tr-actions .comic-tr-btn {
+    flex: 1 1 auto;
+  }
+
+  .comic-tr-item {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .comic-tr-privacy {
+    padding: 5px 10px;
+  }
+}
+
+@media (max-height: 480px) {
+  .comic-tr-tray {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .comic-tr-header {
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+
+  .comic-tr-heading,
+  .comic-tr-actions {
+    width: auto;
+  }
+
+  .comic-tr-body {
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comic-tr-btn,
+  .comic-tr-item,
+  .comic-bubble-box {
+    transition: none;
+  }
+
+  .comic-tr-spinner {
+    animation: none;
+  }
+
+  .comic-tr-body {
+    scroll-behavior: auto;
   }
 }

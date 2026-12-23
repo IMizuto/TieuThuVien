@@ -2539,3 +2539,214 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- MangaDex Official API Panel (Phase 16 · Step 16.2) ---- */
+.md-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  min-width: 0;
+  font-family: var(--font-sans);
+  color: var(--ink);
+}
+.md-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.md-panel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.md-panel-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.md-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-chip);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.md-panel-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+.md-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 190px) auto;
+  gap: var(--space-2);
+  align-items: end;
+}
+.md-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.md-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+.md-input,
+.md-select,
+.md-search-btn,
+.md-save-read,
+.md-detail-close {
+  min-height: 38px;
+}
+.md-status.is-error {
+  color: var(--flag);
+}
+.md-results {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+  max-height: 360px;
+  overflow-y: auto;
+}
+.md-result-item,
+.md-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+}
+.md-result-title,
+.md-detail-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.md-result-meta,
+.md-detail-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+  overflow-wrap: anywhere;
+}
+.md-result-desc,
+.md-detail-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.md-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.md-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.md-save-read {
+  align-self: flex-start;
+}
+.md-chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(46dvh, 320px);
+  overflow-y: auto;
+  margin-top: 4px;
+}
+.md-chapter-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  text-align: left;
+  font-family: var(--font-sans);
+  color: var(--ink);
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  cursor: pointer;
+}
+.md-chapter-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.md-chapter-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.md-chapter-meta {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+}
+.md-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.md-btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.md-btn-secondary:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+@media (max-width: 639px) {
+  .md-search-row {
+    grid-template-columns: 1fr;
+  }
+  .md-search-btn,
+  .md-save-read {
+    width: 100%;
+  }
+}
+@media (min-width: 900px) {
+  .md-results {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .md-chapter-btn {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-panel * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -37,7 +37,7 @@ object NativeHttpBridge {
     const val DEFAULT_MAX_BYTES = 4 * 1024 * 1024
     const val HARD_MAX_BYTES = 4 * 1024 * 1024
     const val DEFAULT_IMAGE_MAX_BYTES = 2 * 1024 * 1024
-    const val HARD_IMAGE_MAX_BYTES = 2 * 1024 * 1024
+    const val HARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024
     const val TIMEOUT_MS = 20_000
     const val MAX_REDIRECTS = 5
 

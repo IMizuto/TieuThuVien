@@ -61,7 +61,8 @@ WEBDAV_ALLOWED_METHODS = {"PROPFIND", "MKCOL", "GET", "PUT", "HEAD", "OPTIONS"}
 WEBDAV_TIMEOUT_SEC = 20
 WEBDAV_ALLOW_LOOPBACK = os.environ.get("TTV_WEBDAV_ALLOW_LOOPBACK", "0") == "1"
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
-MAX_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024
+DEFAULT_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_SOURCE_IMAGE_BYTES = 8 * 1024 * 1024
 SOURCE_TIMEOUT_SEC = 20
 SOURCE_MAX_REDIRECTS = 5
 ALLOWED_SOURCE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
@@ -856,9 +857,9 @@ def _sniff_raster_image_mime(data: bytes) -> str:
     return ""
 
 
-def _fetch_external_source_image(url_str: str, max_bytes: int = MAX_SOURCE_IMAGE_BYTES) -> dict:
+def _fetch_external_source_image(url_str: str, max_bytes: int = DEFAULT_SOURCE_IMAGE_BYTES) -> dict:
     """Stateless zero-log HTTPS image fetcher with SSRF/DNS-rebinding guard and magic-byte validation."""
-    capped = max(1024, min(int(max_bytes or MAX_SOURCE_IMAGE_BYTES), MAX_SOURCE_IMAGE_BYTES))
+    capped = max(1024, min(int(max_bytes or DEFAULT_SOURCE_IMAGE_BYTES), MAX_SOURCE_IMAGE_BYTES))
     current_url = str(url_str or "").strip()
     ctx = ssl.create_default_context()
     redirects = 0
@@ -897,7 +898,9 @@ def _fetch_external_source_image(url_str: str, max_bytes: int = MAX_SOURCE_IMAGE
                 return {"ok": False, "status": status, "error": f"Không tải được ảnh bìa (HTTP {status})"}
             raw_bytes = resp.read(capped + 1)
             if len(raw_bytes) > capped:
-                raise OverflowError("Ảnh bìa vượt quá giới hạn 2 MB")
+                cap_mb = capped / (1024 * 1024)
+                cap_label = f"{cap_mb:.0f} MB" if cap_mb >= 1 and cap_mb.is_integer() else f"{cap_mb:.1f} MB"
+                raise OverflowError(f"Ảnh vượt quá giới hạn tối đa {cap_label}")
         finally:
             try:
                 conn.close()
@@ -1450,7 +1453,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
         try:
             result = _fetch_external_source_image(
                 url_str=str(req.get("url") or ""),
-                max_bytes=req.get("maxBytes") if isinstance(req.get("maxBytes"), int) else MAX_SOURCE_IMAGE_BYTES,
+                max_bytes=req.get("maxBytes") if isinstance(req.get("maxBytes"), int) else DEFAULT_SOURCE_IMAGE_BYTES,
             )
             code = 200 if result.get("ok") else 502
             self._send_json(code, result)

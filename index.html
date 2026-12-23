@@ -324,6 +324,76 @@
           </div>
         </div>
 
+        <!-- MangaDex Official JSON API Panel (Phase 16 · Step 16.2) -->
+        <section
+          class="explore-sources-panel md-panel"
+          aria-labelledby="md-panel-title"
+        >
+          <header class="md-panel-header">
+            <div class="md-panel-heading">
+              <h3 id="md-panel-title" class="md-panel-title">MangaDex</h3>
+              <span class="md-badge">Truyện tranh</span>
+            </div>
+            <p class="md-panel-note">
+              API công khai chính thức <strong>api.mangadex.org</strong>
+              · HTTPS-only
+              · Chỉ hiển thị nội dung <strong>safe</strong>/<strong>suggestive</strong>
+              · Ảnh đi qua tầng mạng an toàn zero-log
+            </p>
+          </header>
+
+          <div class="md-search-row" role="search" aria-label="Tìm truyện MangaDex">
+            <label class="md-field md-query-field" for="md-search-input">
+              <span class="md-field-label">Tên truyện</span>
+              <input
+                id="md-search-input"
+                class="modal-field md-input"
+                type="search"
+                placeholder="Nhập tên manga…"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                enterkeyhint="search"
+                maxlength="200"
+                aria-controls="md-results"
+              />
+            </label>
+
+            <label class="md-field md-lang-field" for="md-lang-select">
+              <span class="md-field-label">Ngôn ngữ chương</span>
+              <select id="md-lang-select" class="modal-field md-select">
+                <option value="" selected>Tất cả (VI, EN, JA, ZH)</option>
+                <option value="vi">Tiếng Việt</option>
+                <option value="en">Tiếng Anh</option>
+                <option value="ja">Tiếng Nhật</option>
+                <option value="zh">Tiếng Trung</option>
+              </select>
+            </label>
+
+            <button
+              id="btn-md-search"
+              class="btn-primary btn-primary--sm md-search-btn"
+              type="button"
+              aria-controls="md-results"
+            >Tìm MangaDex</button>
+          </div>
+
+          <p id="md-status" class="explore-status md-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+
+          <div id="md-results" class="md-results" aria-label="Kết quả tìm kiếm MangaDex" aria-busy="false"></div>
+
+          <section id="md-detail-card" class="md-detail-card" aria-labelledby="md-detail-title" aria-busy="false" hidden>
+            <header class="md-detail-header">
+              <h4 id="md-detail-title" class="md-detail-title"></h4>
+              <button id="btn-md-detail-close" class="btn-mini md-detail-close" type="button" aria-label="Đóng chi tiết và quay lại kết quả">Quay lại</button>
+            </header>
+            <p id="md-detail-meta" class="md-detail-meta"></p>
+            <p id="md-detail-desc" class="md-detail-desc" hidden></p>
+            <button id="btn-md-save-read" class="btn-primary btn-primary--sm md-save-read" type="button" disabled>Lưu vào tủ &amp; đọc chương đầu</button>
+            <div id="md-detail-chapters" class="md-chapter-list" role="region" aria-label="Danh sách chương MangaDex" tabindex="0"></div>
+          </section>
+        </section>
+
         <div class="explore-sources-panel">
           <div class="explore-sources-head">
             <h3>Nguồn khai báo JSON / CSS Selector</h3>

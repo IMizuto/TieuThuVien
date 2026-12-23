@@ -36,6 +36,7 @@ import {
   importSourcesFromJson,
   resolveSafeHttpsUrl
 } from './sources.js';
+import { createMangaDexExploreController } from './mangadex-ui.js';
 
 export const POLITE_PREFETCH_DELAY_MS = 1200;
 
@@ -1256,6 +1257,8 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     }
   });
 
+  const mangaDexExplore = createMangaDexExploreController({ onOpenBook, onLibraryChanged, onToast });
+
   refreshSources().catch(() => {});
 
   return {
@@ -1269,6 +1272,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
         importUrlBar.hidden = true;
         return true;
       }
+      if (mangaDexExplore?.handleBack?.()) return true;
       return false;
     }
   };

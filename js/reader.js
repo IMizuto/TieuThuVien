@@ -40,6 +40,8 @@ import {
   setOcrLookaheadEnabled
 } from './ocr.js';
 import { mountComicReader } from './comic.js';
+import { getChapterPages } from './mangadex.js';
+import { fetchExternalSourceImage } from './android-bridge.js';
 import { openDocxBlob } from './docx.js';
 import { loadOrFetchWebChapter, prefetchWebChapters, makeWebChapterId, checkWebBookUpdates } from './web-reader.js';
 import { extractParagraphBlocksFromHtml, resolveSafeHttpsUrl, MAX_WEB_TOC } from './sources.js';
@@ -1308,6 +1310,11 @@ export function createReader({
           active.renderDocxChapter(item.href);
         } else if (active.mode === 'web' && active.renderWebChapter) {
           active.renderWebChapter(item.href);
+        } else if (active.mode === 'comic' && active.openMangaDexChapter) {
+          const curActive = active;
+          active.openMangaDexChapter(item.href).catch((err) => {
+            if (active === curActive) onToast?.(err?.message || 'Không tải được chương MangaDex');
+          });
         } else if (active.mode === 'comic' && active.comicCtrl) {
           active.comicCtrl.goToPage(item.href);
         } else {
@@ -2664,17 +2671,20 @@ export function createReader({
     }
 
     const ext = getExt(meta.fileName || meta.format);
-    const mode = String(meta.format || '').toLowerCase() === 'web'
+    const fmt = String(meta.format || '').toLowerCase();
+    const mode = fmt === 'web'
       ? 'web'
-      : ['txt', 'md', 'html', 'htm'].includes(ext)
-        ? 'text'
-        : ext === 'pdf'
-          ? 'pdf'
-          : ['cbz', 'cbr'].includes(ext)
-            ? 'comic'
-            : ext === 'docx'
-              ? 'docx'
-              : 'foliate';
+      : fmt === 'mangadex'
+        ? 'comic'
+        : ['txt', 'md', 'html', 'htm'].includes(ext)
+          ? 'text'
+          : ext === 'pdf'
+            ? 'pdf'
+            : ['cbz', 'cbr'].includes(ext)
+              ? 'comic'
+              : ext === 'docx'
+                ? 'docx'
+                : 'foliate';
 
     const bookmarks = await listBookmarks(meta.id).catch(() => []);
     const seriesMeta = meta.seriesId ? await getSeries(meta.seriesId).catch(() => null) : null;
@@ -2718,37 +2728,169 @@ export function createReader({
       else if (mode === 'pdf') await openPdfBook(meta, blob);
       else if (mode === 'docx') await openDocxBook(meta, blob);
       else if (mode === 'comic') {
-        const ctrl = await mountComicReader({
-          stageEl,
-          bookId: meta.id,
-          ext,
-          blob,
-          initialPage: Math.max(1, Number(meta.location) || 1),
-          onPageChange: ({ pageNum, numPages, fraction, label }) => {
-            if (!active) return;
-            active.pageNum = pageNum;
-            active.numPages = numPages;
-            active.currentLocation = pageNum;
-            active.currentFraction = fraction;
-            active.currentChapter = label || `Trang ${pageNum}/${numPages}`;
-            updateProgressUI(fraction, `Trang ${pageNum}/${numPages}`);
-            scheduleSave();
-          },
-          onToggleHud: () => setHudOpen(!hudOpen),
-          onToast
-        });
-        active.comicCtrl = ctrl;
-        active.numPages = ctrl.count;
-        active.toc = ctrl.names.map((name, i) => ({ label: `Trang ${i + 1} · ${name}`, href: i + 1 }));
-        active.toggleFlow = () => ctrl.toggleFlow();
-        renderTocPanel();
-        if (!meta.coverDataUrl && ext === 'cbz') {
-          extractCbzCover(blob).then((coverUrl) => {
-            if (coverUrl) {
-              meta.coverDataUrl = coverUrl;
-              updateBook(meta.id, { coverDataUrl: coverUrl }).catch(() => {});
+        const isMangaDex = fmt === 'mangadex';
+        if (isMangaDex) {
+          const chapters = Array.isArray(meta.mangaDexChapters) ? meta.mangaDexChapters : [];
+          if (!chapters.length) {
+            throw new Error('Truyện MangaDex này chưa có danh sách chương. Hãy tìm lại trong tab Khám phá.');
+          }
+          const myActive = active;
+          let mdOpenSeq = 0;
+          const renderMangaDexError = (err, retryFn) => {
+            const box = document.createElement('div');
+            box.className = 'status-note';
+            box.style.padding = '32px';
+            box.style.textAlign = 'center';
+            const p = document.createElement('p');
+            p.textContent = `Không tải được chương MangaDex: ${err?.message || err}`;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn-primary btn-primary--sm';
+            btn.textContent = 'Thử lại';
+            btn.addEventListener('click', () => {
+              retryFn().catch((retryErr) => {
+                if (active === myActive) renderMangaDexError(retryErr, retryFn);
+              });
+            });
+            box.append(p, btn);
+            stageEl.replaceChildren(box);
+            setHudOpen(true);
+          };
+          const openMangaDexChapter = async (nextIdx, startPage = 1, nextQuality = meta.mangaDexQuality || 'data-saver') => {
+            if (!active || active !== myActive) return;
+            const mySeq = ++mdOpenSeq;
+            const chIdx = Math.max(0, Math.min(chapters.length - 1, Number(nextIdx) || 0));
+            const ch = chapters[chIdx];
+            if (!ch?.id) throw new Error('Mã chương MangaDex không hợp lệ.');
+            const quality = nextQuality === 'data' ? 'data' : 'data-saver';
+            if (active.comicCtrl) {
+              try { active.comicCtrl.destroy(); } catch (_) {}
+              active.comicCtrl = null;
             }
-          }).catch(() => {});
+            const loadingEl = document.createElement('p');
+            loadingEl.className = 'status-note';
+            loadingEl.style.padding = '32px';
+            loadingEl.textContent = `Đang tải ${ch.label || `chương ${chIdx + 1}`} từ MangaDex…`;
+            stageEl.replaceChildren(loadingEl);
+
+            let ctrl;
+            try {
+              ctrl = await mountComicReader({
+                stageEl,
+                bookId: meta.id,
+                chapterId: ch.id,
+                bookMeta: meta,
+                seriesMeta,
+                ext: 'mangadex',
+                blob: null,
+                initialPage: Math.max(1, Number(startPage) || 1),
+                remoteManga: {
+                  chapterId: ch.id,
+                  quality,
+                  chapters,
+                  chapterIndex: chIdx,
+                  loadPages: (chapterId, q) => getChapterPages(chapterId, { quality: q }),
+                  fetchImage: ({ url, maxBytes }) => fetchExternalSourceImage({ url, maxBytes }),
+                  onSwitchChapter: async (targetIdx) => {
+                    if (active !== myActive || mySeq !== mdOpenSeq) return;
+                    await openMangaDexChapter(targetIdx, 1, meta.mangaDexQuality || 'data-saver');
+                  },
+                  onChangeQuality: async (q) => {
+                    if (active !== myActive || mySeq !== mdOpenSeq) return;
+                    const curPage = Math.max(1, (active?.comicCtrl?.getCurrentIndex?.() ?? 0) + 1);
+                    await openMangaDexChapter(chIdx, curPage, q);
+                  }
+                },
+                onPageChange: ({ pageNum, numPages, fraction }) => {
+                  if (!active || active !== myActive || mySeq !== mdOpenSeq) return;
+                  active.pageNum = pageNum;
+                  active.numPages = numPages;
+                  const chapBase = chapters.length > 1 ? chIdx / chapters.length : 0;
+                  const chapSpan = chapters.length > 1 ? 1 / chapters.length : 1;
+                  const totalFraction = Math.max(0, Math.min(1, chapBase + (Number(fraction) || 0) * chapSpan));
+                  active.currentLocation = pageNum;
+                  active.currentFraction = totalFraction;
+                  active.currentChapter = `${ch.label || `Chương ${chIdx + 1}`} · Tr. ${pageNum}/${numPages}`;
+                  updateProgressUI(totalFraction, active.currentChapter);
+                  scheduleSave(pageNum, totalFraction, {
+                    mangaDexChapterIndex: chIdx,
+                    mangaDexQuality: quality
+                  });
+                },
+                onToggleHud: () => setHudOpen(!hudOpen),
+                onToast
+              });
+            } catch (err) {
+              if (active === myActive && mySeq === mdOpenSeq) {
+                renderMangaDexError(err, () => openMangaDexChapter(chIdx, startPage, quality));
+                onToast?.(err?.message || 'Không tải được chương MangaDex');
+              }
+              throw err;
+            }
+            if (!active || active !== myActive || mySeq !== mdOpenSeq) {
+              try { ctrl.destroy(); } catch (_) {}
+              return;
+            }
+            meta.mangaDexChapterIndex = chIdx;
+            meta.mangaDexQuality = quality;
+            active.currentTocHref = chIdx;
+            active.currentChapter = ch.label || `Chương ${chIdx + 1}`;
+            active.comicCtrl = ctrl;
+            active.numPages = ctrl.count;
+            active.toggleFlow = () => ctrl.toggleFlow();
+            active.openMangaDexChapter = (idx) => openMangaDexChapter(idx, 1, meta.mangaDexQuality || 'data-saver');
+            active.toc = chapters.map((item, i) => ({
+              label: item.label || `Chương ${i + 1}`,
+              href: i
+            }));
+            renderTocPanel();
+            await updateBook(meta.id, {
+              mangaDexChapterIndex: chIdx,
+              mangaDexQuality: quality,
+              lastChapter: active.currentChapter
+            }).catch(() => {});
+          };
+          await openMangaDexChapter(
+            Math.max(0, Math.min(chapters.length - 1, Number(meta.mangaDexChapterIndex) || 0)),
+            Math.max(1, Number(meta.location) || 1),
+            meta.mangaDexQuality || 'data-saver'
+          );
+        } else {
+          const ctrl = await mountComicReader({
+            stageEl,
+            bookId: meta.id,
+            chapterId: 'comic',
+            bookMeta: meta,
+            seriesMeta,
+            ext,
+            blob,
+            initialPage: Math.max(1, Number(meta.location) || 1),
+            onPageChange: ({ pageNum, numPages, fraction, label }) => {
+              if (!active) return;
+              active.pageNum = pageNum;
+              active.numPages = numPages;
+              active.currentLocation = pageNum;
+              active.currentFraction = fraction;
+              active.currentChapter = label || `Trang ${pageNum}/${numPages}`;
+              updateProgressUI(fraction, `Trang ${pageNum}/${numPages}`);
+              scheduleSave();
+            },
+            onToggleHud: () => setHudOpen(!hudOpen),
+            onToast
+          });
+          active.comicCtrl = ctrl;
+          active.numPages = ctrl.count;
+          active.toc = ctrl.names.map((name, i) => ({ label: `Trang ${i + 1} · ${name}`, href: i + 1 }));
+          active.toggleFlow = () => ctrl.toggleFlow();
+          renderTocPanel();
+          if (!meta.coverDataUrl && ext === 'cbz') {
+            extractCbzCover(blob).then((coverUrl) => {
+              if (coverUrl) {
+                meta.coverDataUrl = coverUrl;
+                updateBook(meta.id, { coverDataUrl: coverUrl }).catch(() => {});
+              }
+            }).catch(() => {});
+          }
         }
       } else await openFoliateBook(meta, blob);
       await updateBook(meta.id, { lastOpenedAt: Date.now() }).catch(() => {});

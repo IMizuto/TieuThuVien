@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ttv-shell-v53';
+const CACHE_NAME = 'ttv-shell-v54';
 const RUNTIME_VENDOR_CACHE = 'ttv-vendor-v1';
 const RUNTIME_DICT_CACHE = 'ttv-dict-v1';
 
@@ -12,6 +12,10 @@ const SHELL_ASSETS = [
   './js/glossary.js',
   './js/dict.js',
   './js/comic.js',
+  './js/comic-translate.js',
+  './js/comic-translate-ui.js',
+  './js/mangadex.js',
+  './js/mangadex-ui.js',
   './js/docx.js',
   './js/sources.js',
   './js/web-reader.js',

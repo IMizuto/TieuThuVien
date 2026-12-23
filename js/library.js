@@ -1200,9 +1200,10 @@ export function createLibrary({
     }
     const meta = fresh || cachedBooks.find((b) => b.id === id);
     if (!meta) return;
-    const isWeb = String(meta.format || '').toLowerCase() === 'web';
-    const blob = isWeb ? null : await getBookFile(id);
-    if (!isWeb && !blob) {
+    const fmt = String(meta.format || '').toLowerCase();
+    const isRemote = fmt === 'web' || fmt === 'mangadex';
+    const blob = isRemote ? null : await getBookFile(id);
+    if (!isRemote && !blob) {
       onToast?.('Chưa có tệp sách trên máy này — hãy dùng "Thêm sách" để nạp lại tệp gốc (tiến độ đã đồng bộ sẽ tự ghép)');
       return;
     }

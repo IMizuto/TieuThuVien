@@ -1868,6 +1868,83 @@ export async function callGemini({
   return { text, usageMetadata, model };
 }
 
+/** Multimodal Gemini Vision call (explicit user action only, reuses Global FIFO Pacer & thinkingConfig fallback). */
+export async function callGeminiVision({
+  apiKey,
+  model,
+  systemPrompt,
+  userPrompt,
+  imageBase64,
+  mimeType = 'image/jpeg',
+  signal,
+  temperature = 0.25,
+  responseSchema = null,
+  useThinkingConfig = true,
+  fetchImpl = fetch,
+  beforeRequest = null
+}) {
+  const cleanB64 = String(imageBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+  if (!cleanB64) throw new Error('Thiếu dữ liệu ảnh trang truyện để gửi Vision AI.');
+  const url = `${PROVIDERS.gemini.endpoint}/${encodeURIComponent(model)}:generateContent`;
+  const generationConfig = { temperature };
+  if (responseSchema) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = responseSchema;
+  }
+  const thinkingConfig = useThinkingConfig ? buildGeminiThinkingConfig(model) : null;
+  if (thinkingConfig) {
+    generationConfig.thinkingConfig = thinkingConfig;
+  }
+
+  if (beforeRequest) await beforeRequest();
+
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{
+        role: 'user',
+        parts: [
+          { text: userPrompt },
+          { inlineData: { mimeType: String(mimeType || 'image/jpeg'), data: cleanB64 } }
+        ]
+      }],
+      generationConfig
+    })
+  });
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errJson = await res.json();
+      detail = errJson?.error?.message || '';
+    } catch (_) {}
+    if (useThinkingConfig && thinkingConfig && isThinkingConfigError(res.status, detail)) {
+      return callGeminiVision({
+        apiKey, model, systemPrompt, userPrompt, imageBase64: cleanB64, mimeType,
+        signal, temperature, responseSchema, useThinkingConfig: false, fetchImpl, beforeRequest
+      });
+    }
+    const safeDetail = apiKey
+      ? String(detail || '').split(apiKey).join('[ĐÃ ẨN]').slice(0, 240)
+      : String(detail || '').slice(0, 240);
+    throw makeHttpError(`Gemini Vision HTTP ${res.status}${safeDetail ? ': ' + safeDetail : ''}`, res.status, {
+      model,
+      retryAfterMs: parseRetryAfterMs(res)
+    });
+  }
+  const data = await res.json();
+  const usageMetadata = data?.usageMetadata || null;
+  const parts = data?.candidates?.[0]?.content?.parts;
+  const text = Array.isArray(parts) ? parts.map((p) => p.text || '').join('').trim() : '';
+  if (!text) throw new Error('Gemini Vision trả về nội dung rỗng');
+  return { text, usageMetadata, model };
+}
+
 async function callOllama({
   ollamaUrl,
   model,

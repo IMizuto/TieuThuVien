@@ -44,6 +44,8 @@ foreach ($d in $rootDirs) {
 $requiredChecks = @(
     'index.html',
     'js\reader.js',
+    'js\mangadex.js',
+    'js\comic-translate.js',
     'data\hanviet-core.json',
     'vendor\foliate-js\vendor\pdfjs\pdf.mjs',
     'icons\favicon.svg',
