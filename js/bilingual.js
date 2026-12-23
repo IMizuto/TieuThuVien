@@ -1160,6 +1160,11 @@ export function createBilingualController({
     const token = viewportCtxToken;
     const { blocks, hits, missing } = await hydrateCachedChapter(ctx);
     if (token !== viewportCtxToken) return;
+    if (hits.size > 0 && typeof ctx.onHydrated === 'function') {
+      requestAnimationFrame(() => {
+        if (token === viewportCtxToken) ctx.onHydrated(hits.size);
+      });
+    }
     if (!blocks.length || !missing.length) return;
 
     ctx.blocks = blocks;
@@ -1484,7 +1489,7 @@ export function createBilingualController({
   }
 
   /** Attach selection & double-tap listeners + reapply highlights + instant DB hydration when bilingual is active. */
-  function attachDocument(root, { bookId, chapterId = '', isIframe = false, iframe = null, webOrder } = {}) {
+  function attachDocument(root, { bookId, chapterId = '', isIframe = false, iframe = null, webOrder, onHydrated } = {}) {
     const doc = isIframe ? root : (root?.ownerDocument || document);
     currentCtx = {
       root,
@@ -1493,7 +1498,8 @@ export function createBilingualController({
       chapterId: normalizeStableChapterId(chapterId),
       webOrder,
       isIframe,
-      iframe
+      iframe,
+      onHydrated: typeof onHydrated === 'function' ? onHydrated : null
     };
     if (sheetPdfWrap) sheetPdfWrap.hidden = true;
     if (sheetReConfirm) sheetReConfirm.hidden = true;

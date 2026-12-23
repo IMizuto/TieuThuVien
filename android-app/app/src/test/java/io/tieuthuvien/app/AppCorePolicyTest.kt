@@ -40,4 +40,77 @@ class AppCorePolicyTest {
         assertTrue(BackNavigationPolicy.shouldInterceptBack(webHandledBack = false, webViewCanGoBack = false, isExitArmed = false))
         assertFalse(BackNavigationPolicy.shouldInterceptBack(webHandledBack = false, webViewCanGoBack = false, isExitArmed = true))
     }
+
+    @Test
+    fun webViewNavigationPolicyAllowsAppAndBlobAndBlocksUnsafeSchemes() {
+        val host = MainActivity.APP_HOST
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("https://$host/assets/www/index.html", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("https://$host/assets/www/js/reader.js", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("blob:https://$host/550e8400-e29b-41d4-a716-446655440000", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("blob:https://$host/550e8400-e29b-41d4-a716-446655440000", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("about:blank", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.ALLOW_IN_WEBVIEW,
+            WebViewNavigationPolicy.decide("about:srcdoc", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("about:blank", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("about:srcdoc", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("blob:https://evil.example/abc", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("blob:http://$host/abc", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("blob:null/abc", host, false)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("file:///etc/hosts", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("javascript:alert(1)", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.BLOCK,
+            WebViewNavigationPolicy.decide("data:text/html,<script>", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.OPEN_EXTERNAL,
+            WebViewNavigationPolicy.decide("https://github.com/IMizuto/TieuThuVien", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.OPEN_EXTERNAL,
+            WebViewNavigationPolicy.decide("http://example.com", host, true)
+        )
+        assertEquals(
+            WebViewNavAction.OPEN_EXTERNAL,
+            WebViewNavigationPolicy.decide("mailto:test@example.com", host, true)
+        )
+    }
 }

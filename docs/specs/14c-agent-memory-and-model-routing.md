@@ -1,0 +1,21 @@
+# Spec: Tiểu Thư Viện — Đợt 14C (Bộ Nhớ AI Tự Học Kiểu Agent + UX Chọn Model & Định Tuyến Theo Ngôn Ngữ/Thể Loại)
+
+- **Mục tiêu:**
+  1. Xóa sạch luồng đề xuất xưng hô thủ công `pending` kém chất lượng (badge vàng `#hud-tr-pending-badge` / `#tr-memory-pending-badge`, toast `Xem & duyệt`, kiểu đề xuất tên Nhật thô từ Đợt 12).
+  2. Chuyển sang **Bộ nhớ AI tự học kiểu Agent (Phương án A — 2 lớp):** `story_summary` (mạch truyện) + `memory_updates` (`from, to, self, call, note` bằng **tên tiếng Việt theo `active_glossary`**, hậu kiểm bắt buộc có `self`/`call` & loại bỏ tên Nhật/Kana thô, tự lưu `manual: false, pending: false`, mốc `manual: true` luôn thắng, có nút *Sửa & Khóa* / *Xóa hết mục AI*).
+  3. Cải thiện UX chọn model dễ thấy (dòng `Nguồn:` bấm mở thẳng bảng chọn AI, đổi nhãn `#btn-tr-profile` thành **`AI & Văn phong`**, chip chọn nhanh model theo từng hãng, sửa xếp dọc cụm ngôn ngữ trên `432px`) và thêm **Bảng Quy tắc tự chọn model theo `(Ngôn ngữ nguồn, Thể loại)`** (`Sách → Bộ → Quy tắc → Mặc định toàn app`).
+- **Nền hiện tại:** Sau khi hoàn tất `14b-android-epub-swipe-read-anchor.md` (`ttv-db v6`, không đổi schema IndexedDB). Hoàn tất cả `14b` và `14c` rồi mới đồng bộ `sync-www.ps1` và build APK **`v1.2.6 (code 10)`**.
+- **Ràng buộc kỹ thuật:** Vanilla ES module thuần, 100% token `styles/tokens.css` (0 hex lạc), Mobile-First `375px`, RAM `8 GB`, Zero-PII **Luật 91/2025/QH15** (`routingRules` lưu trong `localStorage['ttv.translatePrefs']`, phi bí mật, không tự fallback chéo hãng khi thiếu API key).
+
+## Bảng bước & Tiêu chí nghiệm thu
+
+| Bước | Đầu việc | Tệp dự kiến | Tiêu chí đạt (Verify) | Trạng thái |
+| :-: | :--- | :--- | :--- | :---: |
+| **14C.1** | **Gỡ luồng duyệt tay `pending` (dọn sạch Đợt 12):** Xóa `#hud-tr-pending-badge`, `#tr-memory-pending-badge`, `.pending-badge*`, `applyPendingBadge()`, `refreshPendingBadge()`, `notifyPendingAdded()`, `syncPendingBadge`. | `index.html`, `styles/reader.css`, `styles/bilingual.css`, `app.js`, `js/reader.js`, `js/bilingual.js` | `fast_check` (`js-syntax`) xanh, 0 tham chiếu thừa tới badge chờ duyệt cũ. | `[ ]` |
+| **14C.2** | **Bộ nhớ AI tự học kiểu Agent (Phương án A — 2 lớp):** Đổi schema `changes` → `memory_updates: [{ id, from, to, self, call, note }]`; prompt bắt buộc tên tiếng Việt theo `active_glossary`, hậu kiểm có `self`/`call` & bỏ tên CJK/Kana thô; tự lưu thẳng `manual: false, pending: false` (`slot: 'event:auto:...'`), bảo vệ mốc `manual: true`; cô lập tương lai (`<= order`); `#story-memory` tách rõ **Mốc của bạn (đã khóa)** vs **Bộ nhớ AI đã tự học** + nút *Sửa & Khóa* / *Xóa hết mục AI*. | `js/translate.js`, `js/story-memory.js`, `js/memory-store.js`, `js/memory-panel.js`, `index.html` | Unit test Node xác nhận không còn `pending`, lọc bỏ tên Nhật thô, mốc `manual` luôn thắng bản tự học, xóa sạch mục AI không chạm mục thủ công. | `[ ]` |
+| **14C.3** | **UX chọn model dễ thấy + Quy tắc định tuyến `(Ngôn ngữ nguồn, Thể loại)`:** Biến dòng `Nguồn:` (`#tr-sheet-provider`) thành nút bấm mở bảng AI; đổi nhãn `#btn-tr-profile` → **`AI & Văn phong`**; thêm chip chọn nhanh model theo hãng dưới `#tr-profile-model`; sửa căn ngang cụm ngôn ngữ trên `432px`; thêm bảng quy tắc `routingRules` trong Cài đặt nối vào `resolveEffectiveTranslatePrefs()` (`Sách → Bộ → Quy tắc → Mặc định`). | `index.html`, `js/bilingual.js`, `js/translate-profile.js`, `js/translate.js`, `app.js`, `styles/library.css` | Test `test_translate_profiles.mjs` xác nhận kế thừa 4 tầng & không fallback chéo hãng; `375px` & `432px` gọn đẹp, 0 hex lạc. | `[ ]` |
+| **14C.4** | **Kiểm thử, Bump SW, Sync Android & Build APK `v1.2.6 (code 10)`:** Cập nhật tests memory/story/profiles, chạy toàn bộ JS/Python/Kotlin tests + `fast_check`, Privacy Gate Luật 91/2025/QH15, bump `sw.js` (`ttv-shell-v51`), cập nhật `AGENTS.md`, tick `Converge [x]`, chạy `sync-www.ps1` và đóng gói APK khi đủ điều kiện. | `tests/`, `sw.js`, `AGENTS.md`, `android-app/`, `docs/specs/14c-agent-memory-and-model-routing.md` | 100% test xanh, `SYNC_WWW_OK`, 0 rò PII/key. | `[ ]` |
+
+## Đối chiếu lệch (Converge khi hoàn tất)
+- [ ] Mọi mục tiêu & ràng buộc đã khớp code thực tế.
+- [ ] Các điểm lệch / giới hạn chưa kiểm chứng trên thiết bị thật đã ghi rõ.

@@ -149,6 +149,54 @@ export function inferBookStatus(progress = 0) {
   return 'unread';
 }
 
+const READ_ANCHOR_MODES = new Set(['foliate', 'docx', 'web', 'text', 'pdf', 'comic']);
+const round4 = (v) => Math.round(v * 10000) / 10000;
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+export function normalizeReadAnchor(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const mode = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : '';
+  if (!READ_ANCHOR_MODES.has(mode)) return null;
+  const out = { mode };
+  if (typeof raw.cfi === 'string') {
+    const cfi = raw.cfi.trim().slice(0, 400);
+    if (cfi) out.cfi = cfi;
+  }
+  if (Number.isSafeInteger(raw.sectionIndex) && raw.sectionIndex >= 0) {
+    out.sectionIndex = raw.sectionIndex;
+  }
+  if (Number.isSafeInteger(raw.chapterIdx) && raw.chapterIdx >= 0) {
+    out.chapterIdx = raw.chapterIdx;
+  }
+  if (typeof raw.url === 'string') {
+    const url = raw.url.trim().slice(0, 1024);
+    if (url.startsWith('https://')) out.url = url;
+  }
+  if (Number.isSafeInteger(raw.pageNum) && raw.pageNum >= 1) {
+    out.pageNum = raw.pageNum;
+  }
+  if (Number.isSafeInteger(raw.blockIndex) && raw.blockIndex >= 0) {
+    out.blockIndex = raw.blockIndex;
+  }
+  if (typeof raw.blockOffset === 'number' && Number.isFinite(raw.blockOffset)) {
+    out.blockOffset = round4(clamp01(raw.blockOffset));
+  }
+  if (typeof raw.scrollRatio === 'number' && Number.isFinite(raw.scrollRatio)) {
+    out.scrollRatio = round4(clamp01(raw.scrollRatio));
+  }
+  const savedAt = Number(raw.savedAt);
+  out.savedAt = Number.isFinite(savedAt) && savedAt > 0 ? Math.floor(savedAt) : 0;
+  return out;
+}
+
+export function pickNewerReadAnchor(a, b) {
+  const na = normalizeReadAnchor(a);
+  const nb = normalizeReadAnchor(b);
+  if (!na) return nb;
+  if (!nb) return na;
+  return nb.savedAt > na.savedAt ? nb : na;
+}
+
 export function normalizeBookMeta(meta, now = Date.now()) {
   if (!meta || typeof meta !== 'object') return meta;
   const hasVolOrder = meta.volumeOrder !== null && meta.volumeOrder !== undefined && meta.volumeOrder !== '';
@@ -162,6 +210,7 @@ export function normalizeBookMeta(meta, now = Date.now()) {
     favorite: Boolean(meta.favorite),
     status: BOOK_STATUSES.includes(meta.status) ? meta.status : inferBookStatus(meta.progress),
     translatePrefs: normalizeBookTranslatePrefs(meta.translatePrefs),
+    readAnchor: normalizeReadAnchor(meta.readAnchor),
     updatedAt: meta.updatedAt || meta.lastOpenedAt || meta.addedAt || now
   };
 }
@@ -1686,6 +1735,9 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
         title: incWins ? (inc.title || loc.title) : (loc.title || inc.title),
         progress: mergedProgress,
         location: incWins ? (inc.location ?? loc.location) : (loc.location ?? inc.location),
+        readAnchor: incWins
+          ? (normalizeReadAnchor(inc.readAnchor) || normalizeReadAnchor(loc.readAnchor))
+          : (normalizeReadAnchor(loc.readAnchor) || normalizeReadAnchor(inc.readAnchor)),
         lastOpenedAt: incWins ? (inc.lastOpenedAt ?? loc.lastOpenedAt) : (loc.lastOpenedAt ?? inc.lastOpenedAt),
         shelfIds: (incWins && hasIncShelves) ? remappedIncShelves : (Array.isArray(loc.shelfIds) ? loc.shelfIds : []),
         seriesId: (incWins && hasIncSeries) ? remappedIncSeriesId : (loc.seriesId ?? null),

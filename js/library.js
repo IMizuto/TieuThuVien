@@ -8,6 +8,7 @@
 import {
   uid,
   saveBook,
+  getBook,
   listBooks,
   getBookFile,
   updateBook,
@@ -1191,7 +1192,12 @@ export function createLibrary({
   }
 
   async function openById(id) {
-    const meta = cachedBooks.find((b) => b.id === id);
+    const fresh = await getBook(id).catch(() => null);
+    if (fresh) {
+      const idx = cachedBooks.findIndex((b) => b.id === id);
+      if (idx >= 0) cachedBooks[idx] = fresh;
+    }
+    const meta = fresh || cachedBooks.find((b) => b.id === id);
     if (!meta) return;
     const isWeb = String(meta.format || '').toLowerCase() === 'web';
     const blob = isWeb ? null : await getBookFile(id);

@@ -8,7 +8,17 @@
  *    #275 Scroll-following TOC & Bookmarks drawer, #058 Ambient hairline progress footer.
  */
 
-import { updateBook, getSeries, listBookmarks, addBookmark, deleteBookmark, getTranslationsByBook, listWebChapters } from './db.js';
+import {
+  updateBook,
+  getSeries,
+  listBookmarks,
+  addBookmark,
+  deleteBookmark,
+  getTranslationsByBook,
+  listWebChapters,
+  normalizeReadAnchor,
+  pickNewerReadAnchor
+} from './db.js';
 import { getTranslatePrefs } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
@@ -42,7 +52,97 @@ const THEME_PALETTE = {
 
 const FLOW_KEY = 'ttv.readerFlow';
 const HINT_KEY = 'ttv.tapHintShown';
+const LAST_ANCHOR_KEY = 'ttv.lastReadAnchor';
+const ANCHOR_BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
 const PULL_THRESHOLD = 72;
+const TOUCH_PULL_GAIN = 1.35;
+const getTouchY = (t) => (Number.isFinite(t?.screenY) ? t.screenY : (t?.clientY ?? 0));
+
+const clamp01 = (v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+
+function readLocalAnchorMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_ANCHOR_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function readLocalAnchor(bookId) {
+  if (!bookId) return null;
+  const entry = readLocalAnchorMap()[bookId];
+  return entry && typeof entry === 'object' ? entry : null;
+}
+
+function writeLocalAnchor(bookId, snap) {
+  if (!bookId || !snap) return;
+  try {
+    const map = readLocalAnchorMap();
+    map[bookId] = {
+      location: snap.location ?? null,
+      progress: clamp01(Number(snap.progress) || 0),
+      lastChapter: String(snap.lastChapter || '').slice(0, 120),
+      readAnchor: normalizeReadAnchor(snap.readAnchor),
+      savedAt: Number(snap.savedAt) || Date.now()
+    };
+    const entries = Object.entries(map)
+      .sort((a, b) => (Number(b[1]?.savedAt) || 0) - (Number(a[1]?.savedAt) || 0))
+      .slice(0, 20);
+    localStorage.setItem(LAST_ANCHOR_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (_) {}
+}
+
+function collectAnchorBlocks(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  const scope = root.body || root;
+  return Array.from(scope.querySelectorAll(ANCHOR_BLOCK_SELECTOR)).filter((el) => {
+    if (!el || el.classList?.contains('ttv-bi-dst')) return false;
+    if (el.closest?.('.ttv-bi-dst, .docx-chap-nav, .web-chap-nav, .web-chap-meta, .web-loading')) return false;
+    return true;
+  });
+}
+
+function captureScrollBlockAnchor(scrollEl, contentRoot) {
+  if (!scrollEl) return { scrollRatio: 0 };
+  const max = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  const scrollRatio = max > 0 ? clamp01(scrollEl.scrollTop / max) : 0;
+  const out = { scrollRatio };
+  const containerRect = scrollEl.getBoundingClientRect();
+  const blocks = collectAnchorBlocks(contentRoot || scrollEl);
+  for (let i = 0; i < blocks.length; i++) {
+    const r = blocks[i].getBoundingClientRect();
+    if (r.height <= 0) continue;
+    if (r.bottom > containerRect.top + 8) {
+      out.blockIndex = i;
+      out.blockOffset = clamp01((containerRect.top - r.top) / r.height);
+      break;
+    }
+  }
+  return out;
+}
+
+function restoreScrollBlockAnchor(scrollEl, contentRoot, anchor) {
+  if (!scrollEl || !anchor) return false;
+  const max = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  if (Number.isSafeInteger(anchor.blockIndex) && anchor.blockIndex >= 0) {
+    const blocks = collectAnchorBlocks(contentRoot || scrollEl);
+    const target = blocks[anchor.blockIndex];
+    if (target) {
+      const containerRect = scrollEl.getBoundingClientRect();
+      const elRect = target.getBoundingClientRect();
+      const offset = (Number(anchor.blockOffset) || 0) * elRect.height;
+      const nextTop = scrollEl.scrollTop + (elRect.top - containerRect.top) + offset;
+      scrollEl.scrollTop = Math.max(0, Math.min(max, Math.round(nextTop)));
+      return true;
+    }
+  }
+  if (typeof anchor.scrollRatio === 'number' && Number.isFinite(anchor.scrollRatio) && max > 0) {
+    scrollEl.scrollTop = Math.round(clamp01(anchor.scrollRatio) * max);
+    return true;
+  }
+  return false;
+}
 
 const isReducedMotion = () =>
   window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -156,6 +256,7 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', paral
       font-family: "Lora", Georgia, "Times New Roman", serif !important;
       font-size: ${fs}px !important;
       line-height: ${lh} !important;
+      overscroll-behavior-y: contain !important;
       -webkit-font-smoothing: antialiased;
       ${pad}
     }
@@ -446,17 +547,28 @@ export function createReader({
 
   function updateEdgeNav() {
     if (!edgeNavEl) return;
-    if (!active || active.mode !== 'foliate' || active.prefs.flow !== 'scrolled') {
+    if (!active) {
       edgeNavEl.hidden = true;
       return;
     }
-    const r = active.view?.renderer;
-    if (!r || typeof r.start !== 'number' || typeof r.viewSize !== 'number') {
+    let atTop = false;
+    let atBottom = false;
+    if (active.mode === 'foliate' && active.prefs.flow === 'scrolled') {
+      const r = active.view?.renderer;
+      if (!r || typeof r.start !== 'number' || typeof r.viewSize !== 'number') {
+        edgeNavEl.hidden = true;
+        return;
+      }
+      atTop = r.start <= 12;
+      atBottom = r.viewSize <= r.size + 4 || r.end >= r.viewSize - 28;
+    } else if ((active.mode === 'docx' || active.mode === 'web') && stageEl) {
+      const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+      atTop = stageEl.scrollTop <= 12;
+      atBottom = max <= 4 || stageEl.scrollTop >= max - 28;
+    } else {
       edgeNavEl.hidden = true;
       return;
     }
-    const atTop = r.start <= 10;
-    const atBottom = r.end >= r.viewSize - 16;
     const canPrev = canMoveSection('prev');
     const canNext = canMoveSection('next');
     const show = (atTop && canPrev) || (atBottom && canNext);
@@ -488,28 +600,59 @@ export function createReader({
    * - via scroll/pull DOWN, TOC drawer, or buttons -> lands at the TOP of the chapter (anchor: 0)
    */
   async function triggerSectionMove(dir, { toEnd = false } = {}) {
-    if (!active || active.mode !== 'foliate' || !active.view?.renderer) return;
-    const targetIdx = getAdjacentSectionIndex(dir);
-    if (targetIdx == null) {
-      if (onToast) onToast(dir === 'prev' ? 'Đang ở chương đầu tiên' : 'Đã đến cuối sách');
+    if (!active) return;
+    const resetMoveState = () => {
+      sectionSwitchCooldownUntil = Date.now() + 800;
+      clearTimeout(wheelArmTimer);
+      clearTimeout(wheelDecayTimer);
+      wheelPullDir = null;
+      wheelArmedDir = null;
+      wheelAccum = 0;
+      resetGate();
+      try { navigator.vibrate?.(12); } catch (_) {}
+    };
+    if (active.mode === 'foliate' && active.view?.renderer) {
+      const targetIdx = getAdjacentSectionIndex(dir);
+      if (targetIdx == null) {
+        if (onToast) onToast(dir === 'prev' ? 'Đang ở chương đầu tiên' : 'Đã đến cuối sách');
+        return;
+      }
+      resetMoveState();
+      await active.view.renderer.goTo({ index: targetIdx, anchor: dir === 'prev' && toEnd ? 1 : 0 });
+    } else if (active.mode === 'docx' && active.renderDocxChapter) {
+      if (!canMoveSection(dir)) {
+        if (onToast) onToast(dir === 'prev' ? 'Đang ở chương đầu tiên' : 'Đã đến cuối sách');
+        return;
+      }
+      resetMoveState();
+      active.renderDocxChapter(active.sectionIndex + (dir === 'next' ? 1 : -1), { toEnd: dir === 'prev' && toEnd });
+    } else if (active.mode === 'web' && active.renderWebChapter) {
+      const targetUrl = dir === 'next' ? active.webNextUrl : active.webPrevUrl;
+      if (!targetUrl) {
+        if (onToast) onToast(dir === 'prev' ? 'Đang ở chương đầu tiên' : 'Đã đến cuối sách');
+        return;
+      }
+      resetMoveState();
+      await active.renderWebChapter(targetUrl, { toEnd: dir === 'prev' && toEnd });
+    } else {
       return;
     }
-    // Lock out leftover wheel/touch momentum so it never skips 2 chapters
-    sectionSwitchCooldownUntil = Date.now() + 800;
-    clearTimeout(wheelArmTimer);
-    clearTimeout(wheelDecayTimer);
-    wheelPullDir = null;
-    wheelArmedDir = null;
-    wheelAccum = 0;
-    resetGate();
-    try { navigator.vibrate?.(12); } catch (_) {}
-    await active.view.renderer.goTo({ index: targetIdx, anchor: dir === 'prev' && toEnd ? 1 : 0 });
     setHudOpen(false);
     updateEdgeNav();
   }
 
   function canMoveSection(dir) {
-    return getAdjacentSectionIndex(dir) != null;
+    if (!active) return false;
+    if (active.mode === 'foliate') return getAdjacentSectionIndex(dir) != null;
+    if (active.mode === 'docx') {
+      const total = active.docxData?.chapters?.length || 0;
+      const cur = active.sectionIndex ?? 0;
+      return dir === 'next' ? cur < total - 1 : cur > 0;
+    }
+    if (active.mode === 'web') {
+      return Boolean(dir === 'next' ? active.webNextUrl : active.webPrevUrl);
+    }
+    return false;
   }
 
   /** Detect clean single-tap (no selection, no link/button, no drag) to toggle HUD */
@@ -543,8 +686,8 @@ export function createReader({
     const isAtEdge = (dir) => {
       const r = getRenderer();
       if (!r || typeof r.start !== 'number' || typeof r.viewSize !== 'number') return false;
-      if (dir === 'prev') return r.start <= 10;
-      return r.end >= r.viewSize - 16;
+      if (dir === 'prev') return r.start <= 12;
+      return r.viewSize <= r.size + 4 || r.end >= r.viewSize - 28;
     };
 
     // Touch drag (Android / iOS / Touch screen)
@@ -559,7 +702,7 @@ export function createReader({
         touchStartY = null;
         return;
       }
-      touchStartY = e.touches[0].clientY;
+      touchStartY = getTouchY(e.touches[0]);
       const atPrev = isAtEdge('prev');
       const atNext = isAtEdge('next');
       touchStartEdge = atPrev && atNext ? 'both' : atPrev ? 'prev' : atNext ? 'next' : null;
@@ -568,16 +711,16 @@ export function createReader({
     }, { passive: true });
     doc.addEventListener('touchmove', (e) => {
       if (touchStartY == null || e.touches.length !== 1 || active?.prefs.flow !== 'scrolled') return;
-      const dy = e.touches[0].clientY - touchStartY;
+      const dy = getTouchY(e.touches[0]) - touchStartY;
       const allowPrev = touchStartEdge === 'prev' || touchStartEdge === 'both';
       const allowNext = touchStartEdge === 'next' || touchStartEdge === 'both';
       if (dy > 10 && allowPrev && isAtEdge('prev')) {
         activeDir = 'prev';
-        currentPull = rubberPull(dy);
+        currentPull = rubberPull(dy * TOUCH_PULL_GAIN);
         setGate('prev', currentPull, canMoveSection('prev'));
       } else if (dy < -10 && allowNext && isAtEdge('next')) {
         activeDir = 'next';
-        currentPull = rubberPull(-dy);
+        currentPull = rubberPull(-dy * TOUCH_PULL_GAIN);
         setGate('next', currentPull, canMoveSection('next'));
       } else if (activeDir) {
         resetGate(activeDir);
@@ -585,22 +728,25 @@ export function createReader({
         currentPull = 0;
       }
     }, { passive: true });
-    const finishTouch = () => {
-      if (activeDir && currentPull >= PULL_THRESHOLD && canMoveSection(activeDir)) {
-        const dir = activeDir;
-        resetGate(dir);
-        // Pulling UP into previous chapter lands at the END of that chapter
-        triggerSectionMove(dir, { toEnd: dir === 'prev' });
-      } else {
-        resetGate(activeDir);
-      }
+    const resetTouch = () => {
+      resetGate(activeDir);
       touchStartY = null;
       touchStartEdge = null;
       activeDir = null;
       currentPull = 0;
     };
+    const finishTouch = () => {
+      if (activeDir && currentPull >= PULL_THRESHOLD && canMoveSection(activeDir)) {
+        const dir = activeDir;
+        resetTouch();
+        // Pulling UP into previous chapter lands at the END of that chapter
+        triggerSectionMove(dir, { toEnd: dir === 'prev' });
+      } else {
+        resetTouch();
+      }
+    };
     doc.addEventListener('touchend', finishTouch, { passive: true });
-    doc.addEventListener('touchcancel', finishTouch, { passive: true });
+    doc.addEventListener('touchcancel', resetTouch, { passive: true });
 
     // Mouse / Trackpad wheel overscroll (PC) — mathematically GUARANTEED stop-at-edge:
     // 1. onWheel NEVER arms itself. Only wheelArmTimer (420ms of silence AFTER stopping at edge) arms it.
@@ -692,6 +838,9 @@ export function createReader({
         if (hudOpen && Math.abs(cur - lastStart) > 28) setHudOpen(false);
         lastStart = cur;
         updateEdgeNav();
+        if (active?.mode === 'foliate' && Math.abs(cur) >= 0) {
+          scheduleSave(active.currentLocation, active.currentFraction);
+        }
       });
     }
   }
@@ -734,6 +883,9 @@ export function createReader({
       } else if (active?.mode === 'docx' && active.renderDocxChapter) {
         e.preventDefault();
         active.renderDocxChapter(active.sectionIndex + 1);
+      } else if (active?.mode === 'web') {
+        e.preventDefault();
+        triggerSectionMove('next');
       }
     } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       if (active?.mode === 'foliate') {
@@ -750,8 +902,150 @@ export function createReader({
       } else if (active?.mode === 'docx' && active.renderDocxChapter) {
         e.preventDefault();
         active.renderDocxChapter(active.sectionIndex - 1);
+      } else if (active?.mode === 'web') {
+        e.preventDefault();
+        triggerSectionMove('prev');
       }
     }
+  }
+
+  /** Attach #085 Overscroll Gate on `stageEl` for DOCX and Web chapters (bound once). */
+  function attachStageOverscrollGate(el) {
+    if (!el || el.dataset.ttvStageGateBound) return;
+    el.dataset.ttvStageGateBound = '1';
+    const isStageChapMode = () => active && (active.mode === 'docx' || active.mode === 'web');
+    const isAtEdge = (dir) => {
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (dir === 'prev') return el.scrollTop <= 12;
+      return max <= 4 || el.scrollTop >= max - 28;
+    };
+
+    let touchStartY = null;
+    let touchStartEdge = null;
+    let activeDir = null;
+    let currentPull = 0;
+
+    el.addEventListener('touchstart', (e) => {
+      if (!isStageChapMode() || e.touches.length !== 1) return;
+      if (Date.now() < sectionSwitchCooldownUntil) {
+        touchStartY = null;
+        return;
+      }
+      touchStartY = getTouchY(e.touches[0]);
+      const atPrev = isAtEdge('prev');
+      const atNext = isAtEdge('next');
+      touchStartEdge = atPrev && atNext ? 'both' : atPrev ? 'prev' : atNext ? 'next' : null;
+      activeDir = null;
+      currentPull = 0;
+    }, { passive: true });
+    el.addEventListener('touchmove', (e) => {
+      if (!isStageChapMode() || touchStartY == null || e.touches.length !== 1) return;
+      const dy = getTouchY(e.touches[0]) - touchStartY;
+      const allowPrev = touchStartEdge === 'prev' || touchStartEdge === 'both';
+      const allowNext = touchStartEdge === 'next' || touchStartEdge === 'both';
+      if (dy > 10 && allowPrev && isAtEdge('prev')) {
+        activeDir = 'prev';
+        currentPull = rubberPull(dy * TOUCH_PULL_GAIN);
+        setGate('prev', currentPull, canMoveSection('prev'));
+      } else if (dy < -10 && allowNext && isAtEdge('next')) {
+        activeDir = 'next';
+        currentPull = rubberPull(-dy * TOUCH_PULL_GAIN);
+        setGate('next', currentPull, canMoveSection('next'));
+      } else if (activeDir) {
+        resetGate(activeDir);
+        activeDir = null;
+        currentPull = 0;
+      }
+    }, { passive: true });
+    const resetTouch = () => {
+      resetGate(activeDir);
+      touchStartY = null;
+      touchStartEdge = null;
+      activeDir = null;
+      currentPull = 0;
+    };
+    const finishTouch = () => {
+      if (isStageChapMode() && activeDir && currentPull >= PULL_THRESHOLD && canMoveSection(activeDir)) {
+        const dir = activeDir;
+        resetTouch();
+        triggerSectionMove(dir, { toEnd: dir === 'prev' });
+      } else {
+        resetTouch();
+      }
+    };
+    el.addEventListener('touchend', finishTouch, { passive: true });
+    el.addEventListener('touchcancel', resetTouch, { passive: true });
+
+    const scheduleArm = (dir) => {
+      clearTimeout(wheelArmTimer);
+      wheelArmTimer = setTimeout(() => {
+        if (!isStageChapMode()) return;
+        if (isAtEdge(dir) && canMoveSection(dir)) {
+          wheelArmedDir = dir;
+        }
+      }, 420);
+    };
+    el.addEventListener('wheel', (e) => {
+      if (!isStageChapMode() || Math.abs(e.deltaY) < 4) return;
+      if (Date.now() < sectionSwitchCooldownUntil) return;
+      const dir = e.deltaY > 0 ? 'next' : 'prev';
+      if (!isAtEdge(dir)) {
+        clearTimeout(wheelArmTimer);
+        clearTimeout(wheelDecayTimer);
+        wheelPullDir = null;
+        wheelArmedDir = null;
+        wheelAccum = 0;
+        resetGate();
+        return;
+      }
+      if (wheelArmedDir !== dir) {
+        updateEdgeNav();
+        scheduleArm(dir);
+        return;
+      }
+      if (wheelPullDir !== dir) { wheelPullDir = dir; wheelAccum = 0; }
+      const step = Math.min(55, Math.abs(e.deltaY) * 0.6);
+      wheelAccum = Math.min(280, wheelAccum + step);
+      const pull = rubberPull(wheelAccum);
+      const canGo = canMoveSection(dir);
+      setGate(dir, pull, canGo);
+      clearTimeout(wheelDecayTimer);
+      if (pull >= PULL_THRESHOLD && canGo) {
+        const moveDir = dir;
+        wheelPullDir = null;
+        wheelArmedDir = null;
+        wheelAccum = 0;
+        setTimeout(() => {
+          resetGate(moveDir);
+          triggerSectionMove(moveDir, { toEnd: moveDir === 'prev' });
+        }, 120);
+        return;
+      }
+      wheelDecayTimer = setTimeout(() => {
+        wheelPullDir = null;
+        wheelAccum = 0;
+        resetGate();
+        scheduleArm(dir);
+      }, 950);
+    }, { passive: true });
+
+    let lastTop = el.scrollTop || 0;
+    el.addEventListener('scroll', () => {
+      if (!isStageChapMode()) return;
+      const cur = el.scrollTop || 0;
+      if (Math.abs(cur - lastTop) > 2) {
+        if (wheelArmedDir) {
+          wheelArmedDir = null;
+          wheelPullDir = null;
+          wheelAccum = 0;
+          resetGate();
+        }
+        if (isAtEdge('next')) scheduleArm('next');
+        else if (isAtEdge('prev')) scheduleArm('prev');
+      }
+      lastTop = cur;
+      updateEdgeNav();
+    }, { passive: true });
   }
 
   function showFirstTimeHint() {
@@ -771,6 +1065,7 @@ export function createReader({
   }
 
   function exitFullscreenChrome() {
+    flushSave();
     document.body.classList.remove('is-reading', 'reader-hud-open');
     if (edgeNavEl) edgeNavEl.hidden = true;
     bilingual?.hideAllPopups();
@@ -783,6 +1078,7 @@ export function createReader({
   }
 
   function clearStage() {
+    if (active && stageEl && stageEl.clientHeight > 0) flushSave();
     bilingual?.clear();
     tts?.clear();
     if (!active) return;
@@ -834,24 +1130,139 @@ export function createReader({
     active = null;
   }
 
+  function captureReadAnchor() {
+    if (!active) return null;
+    const savedAt = Date.now();
+    if (active.mode === 'text') {
+      return normalizeReadAnchor({
+        mode: 'text',
+        ...captureScrollBlockAnchor(stageEl, stageEl),
+        savedAt
+      });
+    }
+    if (active.mode === 'docx') {
+      return normalizeReadAnchor({
+        mode: 'docx',
+        chapterIdx: active.sectionIndex ?? 0,
+        ...captureScrollBlockAnchor(stageEl, stageEl),
+        savedAt
+      });
+    }
+    if (active.mode === 'web') {
+      const bodyRoot = stageEl?.querySelector('.web-chap-body') || stageEl;
+      return normalizeReadAnchor({
+        mode: 'web',
+        url: typeof active.currentLocation === 'string' ? active.currentLocation : '',
+        ...captureScrollBlockAnchor(stageEl, bodyRoot),
+        savedAt
+      });
+    }
+    if (active.mode === 'foliate') {
+      const raw = {
+        mode: 'foliate',
+        cfi: typeof active.currentLocation === 'string' ? active.currentLocation : '',
+        sectionIndex: active.sectionIndex ?? 0,
+        savedAt
+      };
+      const r = active.view?.renderer;
+      if (active.prefs.flow === 'scrolled' && r && typeof r.start === 'number' && typeof r.viewSize === 'number') {
+        const max = Math.max(0, r.viewSize - (r.size || 0));
+        raw.scrollRatio = max > 0 ? clamp01(r.start / max) : 0;
+        const doc = active.currentDocCtx?.root;
+        const blocks = collectAnchorBlocks(doc);
+        for (let i = 0; i < blocks.length; i++) {
+          const rect = blocks[i].getBoundingClientRect();
+          if (rect.height <= 0) continue;
+          if (rect.bottom > r.start + 8) {
+            raw.blockIndex = i;
+            raw.blockOffset = clamp01((r.start - rect.top) / rect.height);
+            break;
+          }
+        }
+      }
+      return normalizeReadAnchor(raw);
+    }
+    if (active.mode === 'pdf') {
+      const max = stageEl ? Math.max(0, stageEl.scrollHeight - stageEl.clientHeight) : 0;
+      return normalizeReadAnchor({
+        mode: 'pdf',
+        pageNum: active.pageNum || 1,
+        scrollRatio: (active.prefs.flow === 'scrolled' && max > 0) ? clamp01(stageEl.scrollTop / max) : 0,
+        savedAt
+      });
+    }
+    if (active.mode === 'comic') {
+      return normalizeReadAnchor({
+        mode: 'comic',
+        pageNum: active.pageNum || 1,
+        savedAt
+      });
+    }
+    return null;
+  }
+
+  function persistReadState(extra = {}) {
+    if (!active) return Promise.resolve();
+    const now = Date.now();
+    const id = active.meta.id;
+    const location = active.currentLocation ?? null;
+    const progress = active.currentFraction ?? 0;
+    const lastChapter = active.currentChapter || '';
+    const readAnchor = active.currentReadAnchor || null;
+    active.meta.location = location;
+    active.meta.progress = progress;
+    active.meta.lastChapter = lastChapter;
+    active.meta.readAnchor = readAnchor;
+    active.meta.lastOpenedAt = now;
+    writeLocalAnchor(id, { location, progress, lastChapter, readAnchor, savedAt: now });
+    return updateBook(id, {
+      location,
+      progress,
+      lastChapter,
+      readAnchor,
+      lastOpenedAt: now,
+      ...extra
+    }).catch(() => {});
+  }
+
   function scheduleSave(location, fraction, extra = {}) {
     if (!active) return;
     active.currentLocation = location;
     active.currentFraction = Math.max(0, Math.min(1, Number(fraction) || 0));
+    const anchor = captureReadAnchor();
+    if (anchor) active.currentReadAnchor = anchor;
     updateProgressUI(active.currentFraction, active.currentChapter || '');
 
+    const now = Date.now();
+    active.meta.location = active.currentLocation ?? null;
+    active.meta.progress = active.currentFraction;
+    active.meta.lastChapter = active.currentChapter || '';
+    active.meta.readAnchor = active.currentReadAnchor || null;
+    active.meta.lastOpenedAt = now;
+    writeLocalAnchor(active.meta.id, {
+      location: active.meta.location,
+      progress: active.meta.progress,
+      lastChapter: active.meta.lastChapter,
+      readAnchor: active.meta.readAnchor,
+      savedAt: now
+    });
+
     clearTimeout(active.saveTimer);
-    const id = active.meta.id;
-    const chapLabel = active.currentChapter || '';
     active.saveTimer = setTimeout(() => {
-      updateBook(id, {
-        location: active?.currentLocation ?? null,
-        progress: active?.currentFraction ?? 0,
-        lastChapter: chapLabel,
-        lastOpenedAt: Date.now(),
-        ...extra
-      }).catch(() => {});
+      if (active) active.saveTimer = null;
+      persistReadState(extra);
     }, 300);
+  }
+
+  function flushSave() {
+    if (!active) return Promise.resolve();
+    clearTimeout(active.saveTimer);
+    active.saveTimer = null;
+    if (stageEl && stageEl.clientHeight > 0 && document.body.classList.contains('is-reading')) {
+      const anchor = captureReadAnchor();
+      if (anchor) active.currentReadAnchor = anchor;
+    }
+    return persistReadState();
   }
 
   function isCurrentBookmarked() {
@@ -1093,19 +1504,41 @@ export function createReader({
     };
     updateFlowButtonUI('scrolled');
     active.currentDocCtx = { root: stageEl, isIframe: false };
-    bilingual?.attachDocument(stageEl, { bookId: meta.id, chapterId: 'txt:0', isIframe: false });
-
+    const initAnchor = active.initialAnchor?.mode === 'text' ? active.initialAnchor : null;
     const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
+    let userScrolled = false;
+    let restoringPos = false;
+    const markUserScrolled = () => { userScrolled = true; };
+    const restorePos = () => {
+      if (!active || active.mode !== 'text' || !stageEl) return;
+      restoringPos = true;
+      if (initAnchor) {
+        restoreScrollBlockAnchor(stageEl, stageEl, initAnchor);
+      } else if (savedRatio > 0) {
+        const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+        if (max > 0) stageEl.scrollTop = Math.round(savedRatio * max);
+      }
+      requestAnimationFrame(() => { restoringPos = false; });
+    };
+    stageEl.addEventListener('wheel', markUserScrolled, { passive: true, once: true });
+    stageEl.addEventListener('touchstart', markUserScrolled, { passive: true, once: true });
+    bilingual?.attachDocument(stageEl, {
+      bookId: meta.id,
+      chapterId: 'txt:0',
+      isIframe: false,
+      onHydrated: () => { if (!userScrolled) restorePos(); }
+    });
+
     requestAnimationFrame(() => {
-      const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
-      if (savedRatio > 0 && max > 0) stageEl.scrollTop = Math.round(savedRatio * max);
-      scheduleSave(savedRatio, savedRatio);
+      restorePos();
       emitBookmarkUI();
     });
+    setTimeout(() => { userScrolled = true; }, 1600);
 
     let lastY = 0;
     active.scrollHandler = () => {
       if (!active || active.mode !== 'text') return;
+      if (restoringPos) return;
       const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
       const ratio = Math.max(0, Math.min(1, stageEl.scrollTop / max));
       if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
@@ -1128,6 +1561,9 @@ export function createReader({
     stageEl.append(wrap);
     active.view = view;
 
+    const initAnchor = active.initialAnchor?.mode === 'foliate' ? active.initialAnchor : null;
+    const initialLoc = initAnchor?.cfi || (typeof meta.location === 'string' && meta.location ? meta.location : null);
+
     view.addEventListener('load', ({ detail }) => {
       const secIdx = typeof detail?.index === 'number' ? detail.index : (active.sectionIndex ?? 0);
       active.sectionIndex = secIdx;
@@ -1137,7 +1573,35 @@ export function createReader({
         let iframeEl = null;
         try { iframeEl = detail.doc.defaultView?.frameElement || null; } catch (_) {}
         active.currentDocCtx = { root: detail.doc, isIframe: true, iframe: iframeEl };
-        bilingual?.attachDocument(detail.doc, { bookId: meta.id, chapterId: `sec:${secIdx}`, isIframe: true, iframe: iframeEl });
+        const shouldRealign = Boolean(
+          initAnchor && !active.foliateHydrateConsumed
+          && (initAnchor.sectionIndex == null || initAnchor.sectionIndex === secIdx)
+        );
+        let userTouched = false;
+        if (shouldRealign) {
+          detail.doc.addEventListener('wheel', () => { userTouched = true; }, { passive: true, once: true });
+          detail.doc.addEventListener('touchstart', () => { userTouched = true; }, { passive: true, once: true });
+        }
+        bilingual?.attachDocument(detail.doc, {
+          bookId: meta.id,
+          chapterId: `sec:${secIdx}`,
+          isIframe: true,
+          iframe: iframeEl,
+          onHydrated: shouldRealign ? () => {
+            if (!active || active.mode !== 'foliate' || active.foliateHydrateConsumed || userTouched) return;
+            active.foliateHydrateConsumed = true;
+            try {
+              if (Number.isSafeInteger(initAnchor.blockIndex)) {
+                const blk = collectAnchorBlocks(detail.doc)[initAnchor.blockIndex];
+                if (blk && active.view?.renderer?.scrollToAnchor) {
+                  active.view.renderer.scrollToAnchor(blk);
+                  return;
+                }
+              }
+              if (initAnchor.cfi) active.view?.goTo?.(initAnchor.cfi);
+            } catch (_) {}
+          } : null
+        });
         tts?.onChapterChanged();
       }
     });
@@ -1209,9 +1673,15 @@ export function createReader({
       updateBook(meta.id, metaPatch).catch(() => {});
     }
 
+    const secFallback = !initialLoc
+      && Number.isSafeInteger(initAnchor?.sectionIndex)
+      && initAnchor.sectionIndex >= 0
+      && initAnchor.sectionIndex < (view.book?.sections?.length || 0)
+      ? { index: initAnchor.sectionIndex }
+      : null;
     await view.init({
-      lastLocation: meta.location || null,
-      showTextStart: !meta.location
+      lastLocation: initialLoc || secFallback || null,
+      showTextStart: !(initialLoc || secFallback)
     });
     active.extractChaptersForExport = async (onProgress) => {
       const book = view.book;
@@ -1299,7 +1769,7 @@ export function createReader({
       }
       return chapters;
     };
-    const renderDocxChapter = (idx) => {
+    const renderDocxChapter = (idx, { toEnd = false, restoreAnchor = null } = {}) => {
       if (!active || active.mode !== 'docx') return;
       const clamped = Math.max(0, Math.min(total - 1, Number(idx) || 0));
       active.sectionIndex = clamped;
@@ -1335,27 +1805,70 @@ export function createReader({
       }
 
       stageEl.replaceChildren(article);
-      stageEl.scrollTop = 0;
+      active.userScrolledInChap = false;
+      active.restoringInChap = Boolean(restoreAnchor);
+      if (restoreAnchor) {
+        requestAnimationFrame(() => {
+          if (stageEl && active?.mode === 'docx' && active.sectionIndex === clamped) {
+            restoreScrollBlockAnchor(stageEl, stageEl, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+            updateEdgeNav();
+          }
+        });
+      } else if (toEnd) {
+        requestAnimationFrame(() => {
+          if (stageEl) {
+            stageEl.scrollTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+            updateEdgeNav();
+          }
+        });
+      } else {
+        stageEl.scrollTop = 0;
+      }
       active.currentSnippet = (article.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90);
       active.currentDocCtx = { root: stageEl, isIframe: false };
       updateFlowButtonUI('scrolled');
       updateProgressUI(active.currentFraction, active.currentChapter);
-      bilingual?.attachDocument(stageEl, { bookId: meta.id, chapterId: `docx:${clamped}`, isIframe: false });
+      bilingual?.attachDocument(stageEl, {
+        bookId: meta.id,
+        chapterId: `docx:${clamped}`,
+        isIframe: false,
+        onHydrated: restoreAnchor ? () => {
+          if (active?.mode === 'docx' && active.sectionIndex === clamped && !active.userScrolledInChap) {
+            active.restoringInChap = true;
+            restoreScrollBlockAnchor(stageEl, stageEl, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+          }
+        } : null
+      });
       tts?.onChapterChanged();
-      scheduleSave(clamped, active.currentFraction);
+      if (!restoreAnchor) {
+        scheduleSave(clamped, active.currentFraction);
+      } else {
+        active.currentReadAnchor = restoreAnchor;
+      }
+      updateEdgeNav();
       emitBookmarkUI();
     };
 
     active.renderDocxChapter = renderDocxChapter;
     renderTocPanel();
-    const startIdx = Math.max(0, Math.min(total - 1, Number(meta.location) || 0));
-    renderDocxChapter(startIdx);
+    const initAnchor = active.initialAnchor?.mode === 'docx' ? active.initialAnchor : null;
+    const startIdx = Math.max(0, Math.min(total - 1, initAnchor?.chapterIdx ?? (Number(meta.location) || 0)));
+    renderDocxChapter(startIdx, {
+      restoreAnchor: initAnchor && initAnchor.chapterIdx === startIdx ? initAnchor : null
+    });
 
     let lastY = 0;
     active.scrollHandler = () => {
       if (!active || active.mode !== 'docx') return;
       if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
       lastY = stageEl.scrollTop;
+      if (!active.restoringInChap) {
+        active.userScrolledInChap = true;
+        scheduleSave(active.sectionIndex ?? 0, active.currentFraction);
+      }
+      updateEdgeNav();
     };
     stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
   }
@@ -1394,7 +1907,7 @@ export function createReader({
       return nextItem.index;
     };
 
-    const renderWebChapter = async (chapterUrl, { forceRefresh = false } = {}) => {
+    const renderWebChapter = async (chapterUrl, { forceRefresh = false, toEnd = false, restoreAnchor = null } = {}) => {
       if (!active || active.mode !== 'web') return;
       const safeUrl = resolveSafeHttpsUrl(chapterUrl || meta.webCurrentUrl || meta.webOriginUrl);
       if (!safeUrl) throw new Error('Không tìm thấy URL chương hợp lệ');
@@ -1466,6 +1979,8 @@ export function createReader({
       if (ch.nextUrl) ensureTocContains(ch.nextUrl, '');
       const prevUrl = ch.prevUrl || (finalIdx > 0 ? active.webTocList[finalIdx - 1]?.url : '');
       const nextUrl = ch.nextUrl || (finalIdx >= 0 && finalIdx + 1 < active.webTocList.length ? active.webTocList[finalIdx + 1]?.url : '');
+      active.webPrevUrl = prevUrl || '';
+      active.webNextUrl = nextUrl || '';
 
       const total = Math.max(1, active.webTocList.length);
       active.sectionIndex = Math.max(0, finalIdx);
@@ -1559,39 +2074,83 @@ export function createReader({
       article.append(topMeta, h1, bodyDiv, nav);
 
       stageEl.replaceChildren(article);
-      stageEl.scrollTop = 0;
+      const useRestore = Boolean(restoreAnchor && restoreAnchor.url === ch.url);
+      active.userScrolledInChap = false;
+      active.restoringInChap = useRestore;
+      if (useRestore) {
+        requestAnimationFrame(() => {
+          if (stageEl && active?.mode === 'web' && active.currentLocation === ch.url) {
+            restoreScrollBlockAnchor(stageEl, bodyDiv, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+            updateEdgeNav();
+          }
+        });
+      } else if (toEnd) {
+        requestAnimationFrame(() => {
+          if (stageEl) {
+            stageEl.scrollTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+            updateEdgeNav();
+          }
+        });
+      } else {
+        stageEl.scrollTop = 0;
+      }
       active.currentSnippet = (bodyDiv.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90);
       active.currentDocCtx = { root: stageEl, isIframe: false };
       updateFlowButtonUI('scrolled');
       updateProgressUI(active.currentFraction, active.currentChapter);
       renderTocPanel();
-      bilingual?.attachDocument(bodyDiv, { bookId: meta.id, chapterId: `web:${makeWebChapterId(ch.url)}`,
+      bilingual?.attachDocument(bodyDiv, {
+        bookId: meta.id,
+        chapterId: `web:${makeWebChapterId(ch.url)}`,
         webOrder: new Map(active.webTocList.map((entry, i) => [`web:${makeWebChapterId(entry.url)}`, i])),
-        isIframe: false });
+        isIframe: false,
+        onHydrated: useRestore ? () => {
+          if (active?.mode === 'web' && active.currentLocation === ch.url && !active.userScrolledInChap) {
+            active.restoringInChap = true;
+            restoreScrollBlockAnchor(stageEl, bodyDiv, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+          }
+        } : null
+      });
       tts?.onChapterChanged();
+      const nextAnchor = useRestore ? restoreAnchor : captureReadAnchor();
+      if (nextAnchor) active.currentReadAnchor = nextAnchor;
       updateBook(meta.id, {
         webCurrentUrl: ch.url,
         webToc: active.webTocList.slice(0, 800),
         location: ch.url,
         progress: active.currentFraction,
+        readAnchor: active.currentReadAnchor || null,
         lastChapter: active.currentChapter,
         lastOpenedAt: Date.now()
       }).catch(() => {});
+      updateEdgeNav();
       emitBookmarkUI();
     };
 
     active.renderWebChapter = renderWebChapter;
     renderTocPanel();
-    const startUrl = (typeof meta.location === 'string' && meta.location.startsWith('https://'))
-      ? meta.location
-      : (meta.webCurrentUrl || webToc[0]?.url || meta.webOriginUrl);
-    await renderWebChapter(startUrl);
+    const initAnchor = active.initialAnchor?.mode === 'web' ? active.initialAnchor : null;
+    const startUrl = (initAnchor?.url && initAnchor.url.startsWith('https://'))
+      ? initAnchor.url
+      : ((typeof meta.location === 'string' && meta.location.startsWith('https://'))
+        ? meta.location
+        : (meta.webCurrentUrl || webToc[0]?.url || meta.webOriginUrl));
+    await renderWebChapter(startUrl, {
+      restoreAnchor: initAnchor && initAnchor.url === startUrl ? initAnchor : null
+    });
 
     let lastY = 0;
     active.scrollHandler = () => {
       if (!active || active.mode !== 'web') return;
       if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
       lastY = stageEl.scrollTop;
+      if (!active.restoringInChap) {
+        active.userScrolledInChap = true;
+        scheduleSave(active.currentLocation, active.currentFraction);
+      }
+      updateEdgeNav();
     };
     stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
   }
@@ -1936,6 +2495,7 @@ export function createReader({
             if (d < bestDist) { bestDist = d; best = s.num; }
           }
           if (best !== active.pageNum) updateCurrentPageMeta(best);
+          else scheduleSave(active.pageNum, active.currentFraction);
         };
         stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
       } else {
@@ -2012,19 +2572,39 @@ export function createReader({
       if (onToast) onToast(next === 'scrolled' ? 'Đã bật cuộn dọc PDF' : 'Đã bật xem từng trang PDF');
     };
 
-    const startPage = Math.max(1, Math.min(pdfDoc.numPages, Number(meta.location) || 1));
+    const initAnchor = active.initialAnchor?.mode === 'pdf' ? active.initialAnchor : null;
+    const startPage = Math.max(1, Math.min(pdfDoc.numPages, initAnchor?.pageNum ?? (Number(meta.location) || 1)));
     active.pageNum = startPage;
     mountPdfMode(flow);
     await renderSlot(slots[startPage - 1]);
     await updateCurrentPageMeta(startPage);
-    if (flow === 'scrolled' && startPage > 1) {
-      requestAnimationFrame(() => slots[startPage - 1]?.slot.scrollIntoView({ block: 'start' }));
+    if (flow === 'scrolled') {
+      if (initAnchor && initAnchor.pageNum === startPage && typeof initAnchor.scrollRatio === 'number' && initAnchor.scrollRatio > 0) {
+        requestAnimationFrame(() => {
+          const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+          if (max > 0) stageEl.scrollTop = Math.round(clamp01(initAnchor.scrollRatio) * max);
+        });
+      } else if (startPage > 1) {
+        requestAnimationFrame(() => slots[startPage - 1]?.slot.scrollIntoView({ block: 'start' }));
+      }
     }
   }
 
   async function open(meta, blob, prefs) {
     clearStage();
     enterFullscreenChrome();
+
+    const localSnap = readLocalAnchor(meta?.id);
+    const metaTs = Math.max(meta?.readAnchor?.savedAt || 0, meta?.lastOpenedAt || 0);
+    if (localSnap && (Number(localSnap.savedAt) || 0) > metaTs) {
+      meta = {
+        ...meta,
+        location: localSnap.location ?? meta.location,
+        progress: localSnap.progress ?? meta.progress,
+        lastChapter: localSnap.lastChapter || meta.lastChapter,
+        readAnchor: pickNewerReadAnchor(localSnap.readAnchor, meta.readAnchor)
+      };
+    }
 
     const ext = getExt(meta.fileName || meta.format);
     const mode = String(meta.format || '').toLowerCase() === 'web'
@@ -2063,6 +2643,9 @@ export function createReader({
       currentChapter: meta.title,
       currentLocation: meta.location ?? (mode === 'pdf' ? 1 : 0),
       currentFraction: Number(meta.progress) || 0,
+      initialAnchor: normalizeReadAnchor(meta.readAnchor),
+      currentReadAnchor: normalizeReadAnchor(meta.readAnchor),
+      foliateHydrateConsumed: false,
       currentSnippet: '',
       bookmarks,
       toggleFlow: null
@@ -2140,7 +2723,15 @@ export function createReader({
   }
 
   // Bind global HUD & overlay controls once
-  if (stageEl) attachTapToggle(stageEl);
+  if (stageEl) {
+    attachTapToggle(stageEl);
+    attachStageOverscrollGate(stageEl);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSave();
+  });
+  window.addEventListener('pagehide', () => { flushSave(); });
+  window.__ttvFlushReadState = () => { flushSave(); };
   btnHudFab?.addEventListener('click', () => setHudOpen(true));
   btnEdgePrev?.addEventListener('click', () => triggerSectionMove('prev'));
   btnEdgeNext?.addEventListener('click', () => triggerSectionMove('next'));
@@ -2397,6 +2988,13 @@ export function createReader({
   return {
     open,
     clearStage,
+    flushSave,
+    resumeFullscreen: () => {
+      if (!active) return false;
+      document.body.classList.add('is-reading');
+      setHudOpen(false);
+      return true;
+    },
     exitFullscreen: exitFullscreenChrome,
     setHudOpen,
     toggleBookmark,

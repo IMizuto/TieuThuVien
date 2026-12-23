@@ -157,6 +157,7 @@ function switchThemeWithReveal(theme, originBtn) {
 function switchTab(tabId) {
   currentTab = tabId;
   if (tabId !== 'reader') {
+    reader?.flushSave?.();
     reader?.exitFullscreen();
   } else if (reader?.getActive()) {
     document.body.classList.add('is-reading');
@@ -846,6 +847,13 @@ const translateProfileSheet = createTranslateProfileSheet({
 });
 
 async function openBookInReader(meta, blob) {
+  if (reader?.getActive?.()?.meta?.id === meta?.id && readerShell && !readerShell.hidden) {
+    if (readerPlaceholder) readerPlaceholder.hidden = true;
+    switchTab('reader');
+    reader.resumeFullscreen?.();
+    updateBackToTopVisibility();
+    return;
+  }
   if (readerShell) readerShell.hidden = false;
   if (readerPlaceholder) readerPlaceholder.hidden = true;
   switchTab('reader');
@@ -959,6 +967,7 @@ const library = createLibrary({
 });
 
 document.getElementById('btn-reader-back')?.addEventListener('click', () => {
+  reader?.flushSave?.();
   reader?.exitFullscreen();
   switchTab('library');
 });

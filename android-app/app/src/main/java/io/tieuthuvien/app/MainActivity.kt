@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -200,6 +201,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(bgColor)
+            overScrollMode = View.OVER_SCROLL_NEVER
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -280,14 +282,11 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
             request: WebResourceRequest
         ): Boolean {
             val uri = request.url ?: return false
-            if (APP_HOST.equals(uri.host, ignoreCase = true)) {
-                return false
+            return when (WebViewNavigationPolicy.decide(uri.toString(), APP_HOST, request.isForMainFrame)) {
+                WebViewNavAction.ALLOW_IN_WEBVIEW -> false
+                WebViewNavAction.OPEN_EXTERNAL -> openExternalUri(uri)
+                WebViewNavAction.BLOCK -> true
             }
-            val scheme = uri.scheme?.lowercase().orEmpty()
-            if (scheme == "https" || scheme == "http" || scheme == "mailto") {
-                return openExternalUri(uri)
-            }
-            return true
         }
     }
 
@@ -772,7 +771,13 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
     }
 
     override fun onPause() {
-        webView.onPause()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "(function(){try{if(typeof window.__ttvFlushReadState==='function')window.__ttvFlushReadState();}catch(e){}})()",
+                null
+            )
+            webView.onPause()
+        }
         super.onPause()
     }
 
