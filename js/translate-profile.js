@@ -293,8 +293,8 @@ export function createTranslateProfileSheet({ onSaved, onToast } = {}) {
       summaryHint.textContent = !parent?.storySummary
         ? ''
         : eff.sources?.storySummary === 'series'
-          ? 'Đang kế thừa tóm tắt từ Bộ.'
-          : 'Để trống để kế thừa tóm tắt từ Bộ.';
+          ? 'Tóm tắt chưa gắn mốc lấy từ Bộ.'
+          : 'Để trống để hiển thị bản chưa gắn mốc của Bộ.';
     }
 
     if (modelInput) {

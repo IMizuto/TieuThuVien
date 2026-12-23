@@ -1245,6 +1245,11 @@ function initAndroidUpdaterUI() {
 }
 
 window.__ttvHandleBack = () => {
+  const memoryDialog = document.getElementById('story-memory');
+  if (memoryDialog?.open) {
+    memoryDialog.close();
+    return true;
+  }
   if (translateProfileSheet?.isOpen?.()) {
     translateProfileSheet.close();
     return true;

@@ -168,6 +168,16 @@ function containsTerm(haystack, needle, caseSensitive) {
   return false;
 }
 
+// Scope even pinned terms and aliases to the present text in timeline mode.
+export function sceneGlossary(text, entries, settings) {
+  if (!settings) return filterRelevantGlossary(text, entries);
+  return filterRelevantGlossary(text, entries, 50, { maxPinned: 0 }).map(entry => {
+    const [src, ...aliases] = [entry.src, ...entry.aliases]
+      .filter(name => containsTerm(text, name, entry.caseSensitive));
+    return { ...entry, src, raw: src, aliases, note: settings.useNotes ? entry.note : '' };
+  });
+}
+
 function entryMatchesText(hay, entry) {
   if (containsTerm(hay, entry.src, entry.caseSensitive)) return true;
   if (Array.isArray(entry.aliases) && entry.aliases.length) {

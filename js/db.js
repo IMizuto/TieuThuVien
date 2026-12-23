@@ -1,4 +1,4 @@
-/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v4)
+/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v6)
  * Keeps book metadata separate from raw Blob files to stay light on 8 GB RAM.
  * v2 adds `glossary` (two-tier: bookId or '*') & `dictCache` stores without touching v1 data.
  * v3 adds `chapterKey` index on `translations` plus `manual`/dynamic-glossary fields (additive, lossless).
@@ -6,8 +6,10 @@
  * v5 adds `sources` & `webChapters` stores for external reading sources & offline chapter cache (additive, lossless).
  */
 
+import { memoryKey, normalizeMemory } from './story-memory.js';
+
 const DB_NAME = 'ttv-db';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const FP_CHUNK_BYTES = 65536;
 
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
@@ -366,6 +368,10 @@ function openDB() {
         const ser = db.createObjectStore('series', { keyPath: 'id' });
         ser.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
+      if (!db.objectStoreNames.contains('storyMemory')) {
+        const memory = db.createObjectStore('storyMemory', { keyPath: 'key' });
+        memory.createIndex('bookId', 'bookId', { unique: false });
+      }
       // v5 stores (safe additive migration; preserves all v1-v4 data)
       if (!db.objectStoreNames.contains('sources')) {
         const src = db.createObjectStore('sources', { keyPath: 'id' });
@@ -502,7 +508,7 @@ export async function ensureBookFingerprints() {
 /** Delete book metadata, raw Blob, bookmarks, cached translations, OCR cache, and book-scoped glossary (returns backup snapshot for Undo). */
 export async function deleteBook(id) {
   const db = await openDB();
-  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readonly');
+  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readonly');
   const meta = await reqToPromise(snapTx.objectStore('books').get(id));
   const fileRec = await reqToPromise(snapTx.objectStore('files').get(id));
   const bookmarks = await reqToPromise(snapTx.objectStore('bookmarks').index('bookId').getAll(id));
@@ -510,11 +516,12 @@ export async function deleteBook(id) {
   const ocrItems = await reqToPromise(snapTx.objectStore('ocrCache').index('bookId').getAll(id));
   const glossaryItems = await reqToPromise(snapTx.objectStore('glossary').index('bookId').getAll(id));
   const webChapters = await reqToPromise(snapTx.objectStore('webChapters').index('bookId').getAll(id));
+  const storyMemory = await reqToPromise(snapTx.objectStore('storyMemory').index('bookId').getAll(id));
   await txDone(snapTx);
 
   if (!meta) return null;
 
-  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readwrite');
+  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readwrite');
   delTx.objectStore('books').delete(id);
   delTx.objectStore('files').delete(id);
   const bmStore = delTx.objectStore('bookmarks');
@@ -527,15 +534,16 @@ export async function deleteBook(id) {
   glossaryItems.forEach((g) => glStore.delete(g.id));
   const wcStore = delTx.objectStore('webChapters');
   webChapters.forEach((c) => wcStore.delete(c.key));
+  storyMemory.forEach(r => delTx.objectStore('storyMemory').delete(r.key));
   await txDone(delTx);
 
-  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters };
+  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters, storyMemory };
 }
 
 export async function restoreBook(snapshot) {
   if (!snapshot || !snapshot.meta) return null;
   const db = await openDB();
-  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters'], 'readwrite');
+  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readwrite');
   tx.objectStore('books').put(snapshot.meta);
   if (snapshot.fileRec) tx.objectStore('files').put(snapshot.fileRec);
   const bmStore = tx.objectStore('bookmarks');
@@ -548,6 +556,7 @@ export async function restoreBook(snapshot) {
   (snapshot.glossaryItems || []).forEach((g) => glStore.put(g));
   const wcStore = tx.objectStore('webChapters');
   (snapshot.webChapters || []).forEach((c) => wcStore.put(c));
+  (snapshot.storyMemory || []).forEach(r => tx.objectStore('storyMemory').put(r));
   await txDone(tx);
   return snapshot.meta;
 }
@@ -711,7 +720,10 @@ export async function putTranslation(record) {
   if (!clean) return null;
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
-  tx.objectStore('translations').put(clean);
+  const store = tx.objectStore('translations');
+  const existing = !clean.manual && await reqToPromise(store.get(clean.key));
+  if (existing?.manual) return existing;
+  store.put(clean);
   await txDone(tx);
   return clean;
 }
@@ -728,9 +740,15 @@ export async function putTranslationsBatch(records = []) {
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
   const store = tx.objectStore('translations');
-  valid.forEach((rec) => store.put(rec));
+  // The reader may have saved a manual correction while the provider was responding.
+  let saved = 0;
+  await Promise.all(valid.map(async rec => {
+    if (!rec.manual && (await reqToPromise(store.get(rec.key)))?.manual) return;
+    store.put(rec);
+    saved++;
+  }));
   await txDone(tx);
-  return valid.length;
+  return saved;
 }
 
 export async function getTranslationsByBook(bookId) {
@@ -1328,9 +1346,39 @@ export async function deleteWebChaptersByBook(bookId) {
 
 /* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache, glossary, shelves, series — no binary Blobs) ---- */
 
+export async function listMemory(bookId, targetLang) {
+  const db = await openDB();
+  const store = db.transaction('storyMemory').objectStore('storyMemory');
+  const rows = await reqToPromise(store.index('bookId').getAll(bookId));
+  return rows.filter(r => r.targetLang === targetLang);
+}
+
+// Compare and write in one transaction. Never attach a late result to a removed book.
+export async function saveMemory(input, { expected, automatic = false, signal } = {}) {
+  const row = normalizeMemory(input);
+  if (!row) throw new Error('Mốc ghi nhớ chưa hợp lệ.');
+  const db = await openDB();
+  const tx = db.transaction(['books', 'storyMemory'], 'readwrite');
+  const store = tx.objectStore('storyMemory');
+  const [book, old] = await Promise.all([
+    reqToPromise(tx.objectStore('books').getKey(row.bookId)),
+    reqToPromise(store.get(row.key))
+  ]);
+  if (!book || signal?.aborted) return null;
+  if (expected !== undefined && (old?.updatedAt ?? 0) !== expected) return null;
+  if (automatic && old?.manual) return null;
+  if (row.kind === 'summary') {
+    store.delete(memoryKey({ ...row, slot: 'draft' }));
+  }
+  row.updatedAt = Math.max(Date.now(), (old?.updatedAt || 0) + 1);
+  store.put(row);
+  await txDone(tx);
+  return row;
+}
+
 export async function dumpBackupData({ includeDictCache = false } = {}) {
   const db = await openDB();
-  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series'];
+  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series', 'storyMemory'];
   if (includeDictCache) stores.push('dictCache');
   const tx = db.transaction(stores, 'readonly');
   const reqs = [
@@ -1340,7 +1388,8 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
     reqToPromise(tx.objectStore('ocrCache').getAll()),
     reqToPromise(tx.objectStore('glossary').getAll()),
     reqToPromise(tx.objectStore('shelves').getAll()),
-    reqToPromise(tx.objectStore('series').getAll())
+    reqToPromise(tx.objectStore('series').getAll()),
+    reqToPromise(tx.objectStore('storyMemory').getAll())
   ];
   if (includeDictCache) reqs.push(reqToPromise(tx.objectStore('dictCache').getAll()));
   const results = await Promise.all(reqs);
@@ -1352,9 +1401,10 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
     ocrCache: results[3],
     glossary: results[4],
     shelves: results[5].map((s) => normalizeShelfRecord(s)).filter(Boolean),
-    series: results[6].map((s) => normalizeSeriesRecord(s)).filter(Boolean)
+    series: results[6].map((s) => normalizeSeriesRecord(s)).filter(Boolean),
+    storyMemory: results[7].filter(r => r.kind !== 'draft')
   };
-  if (includeDictCache) out.dictCache = results[7];
+  if (includeDictCache) out.dictCache = results[8];
   return out;
 }
 
@@ -1607,6 +1657,18 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
 
   const remapBookId = (bid) => (bid && idMap.has(bid) ? idMap.get(bid) : bid);
 
+  const existingMemory = new Map((localState.storyMemory || []).map(r => [r.key, r]));
+  const memoryToPut = new Map();
+  for (const inc of Array.isArray(incomingState.storyMemory) ? incomingState.storyMemory : []) {
+    if (!inc || inc.kind === 'draft') continue;
+    const row = normalizeMemory({ ...inc, bookId: remapBookId(inc.bookId) });
+    if (!row || !byId.has(row.bookId)) continue;
+    const prev = existingMemory.get(row.key);
+    if (prev && (prev.updatedAt >= row.updatedAt || (prev.manual && !row.manual && !row.deleted))) continue;
+    existingMemory.set(row.key, row);
+    memoryToPut.set(row.key, row);
+  }
+
   // Bookmarks & highlights
   const bmById = new Map();
   const bmBySig = new Map();
@@ -1788,6 +1850,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   const seriesToPut = Array.from(seriesToPutMap.values());
 
   return {
+    memoryToPut: Array.from(memoryToPut.values()),
     booksToPut,
     bookmarksToPut,
     translationsToPut,
@@ -1821,7 +1884,7 @@ export async function smartMergeSyncData(incomingData = {}) {
   const plan = planSmartMerge(localState, incomingData);
 
   const db = await openDB();
-  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache', 'shelves', 'series'], 'readwrite');
+  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache', 'shelves', 'series', 'storyMemory'], 'readwrite');
   const bStore = tx.objectStore('books');
   const bmStore = tx.objectStore('bookmarks');
   const trStore = tx.objectStore('translations');
@@ -1832,6 +1895,7 @@ export async function smartMergeSyncData(incomingData = {}) {
   const serStore = tx.objectStore('series');
 
   plan.booksToPut.forEach((b) => bStore.put(b));
+  plan.memoryToPut.forEach(r => tx.objectStore('storyMemory').put(r));
   plan.bookmarksToPut.forEach((bm) => bmStore.put(bm));
   plan.translationsToPut.forEach((tr) => trStore.put(tr));
   plan.ocrToPut.forEach((o) => oStore.put(o));
