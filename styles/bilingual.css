@@ -861,6 +861,51 @@ mark.ttv-hl {
   white-space: nowrap;
 }
 
+.gl-btn-danger {
+  color: var(--ux-danger);
+  border-color: var(--ux-danger);
+}
+
+.gl-btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gl-action-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-cover);
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+  flex-shrink: 0;
+}
+
+.gl-action-bar[hidden] {
+  display: none;
+}
+
+.gl-action-msg {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.gl-action-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gl-action-btns .btn-mini {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-height: 36px;
+  white-space: nowrap;
+}
+
 .gl-search {
   flex-shrink: 0;
 }

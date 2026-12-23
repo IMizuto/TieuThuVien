@@ -623,6 +623,28 @@ export function normalizeTranslationRecord(record, now = Date.now()) {
   return out;
 }
 
+const GLOSSARY_ALIAS_KINDS = new Set(['spelling', 'reading', 'public', 'secret']);
+
+/** Whitelist optional per-alias metadata so unclassified aliases stay fail-closed. */
+export function normalizeAliasMeta(rawMeta, aliases = []) {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return undefined;
+  const validAliases = new Set(Array.isArray(aliases) ? aliases : []);
+  if (!validAliases.size) return undefined;
+  const out = {};
+  let count = 0;
+  for (const [alias, info] of Object.entries(rawMeta)) {
+    const cleanAlias = String(alias || '').trim();
+    if (!cleanAlias || !validAliases.has(cleanAlias) || !info || typeof info !== 'object') continue;
+    const kind = String(info.kind || '').trim().toLowerCase();
+    if (!GLOSSARY_ALIAS_KINDS.has(kind)) continue;
+    const vi = String(info.vi ?? info.dst ?? '').trim().slice(0, 120);
+    const entry = kind === 'public' && vi ? { kind, vi } : { kind };
+    out[cleanAlias] = entry;
+    count++;
+  }
+  return count ? out : undefined;
+}
+
 export function normalizeGlossaryRecord(item, now = Date.now()) {
   if (!item) return null;
   const src = String(item.src ?? item.raw ?? '').trim();
@@ -645,9 +667,10 @@ export function normalizeGlossaryRecord(item, now = Date.now()) {
     aliases.push(clean);
   }
 
+  const aliasMeta = normalizeAliasMeta(item.aliasMeta, aliases);
   const type = GLOSSARY_TYPES.includes(item.type) ? item.type : 'term';
   const status = item.status === 'auto' ? 'auto' : 'locked';
-  return {
+  const record = {
     id: item.id || uid('gl'),
     bookId: item.bookId || '*',
     src,
@@ -661,6 +684,8 @@ export function normalizeGlossaryRecord(item, now = Date.now()) {
     createdAt: Number(item.createdAt) || Number(item.updatedAt) || now,
     updatedAt: Number(item.updatedAt) || now
   };
+  if (aliasMeta) record.aliasMeta = aliasMeta;
+  return record;
 }
 
 export async function getTranslation(key) {
@@ -1187,6 +1212,39 @@ export async function deleteGlossaryByBook(bookId) {
   items.forEach((it) => store.delete(it.id));
   await txDone(delTx);
   return items.length;
+}
+
+/**
+ * Atomically replace all glossary entries for a single scope (`bookId`, `series:<id>`, or `'*'`).
+ * Normalizes and validates incoming items before opening the readwrite transaction so invalid input never wipes data.
+ */
+export async function replaceGlossaryByBook(bookId, items = [], { allowEmpty = false } = {}) {
+  if (!bookId) throw new Error('Thiếu phạm vi glossary.');
+  const now = Date.now();
+  const valid = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const rec = normalizeGlossaryRecord({ ...item, bookId }, now);
+    if (rec) valid.push(rec);
+  }
+  if (!valid.length && !allowEmpty) {
+    throw new Error('Không có mục glossary hợp lệ để thay thế.');
+  }
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('glossary', 'readwrite');
+    const store = tx.objectStore('glossary');
+    let backup = [];
+    const req = store.index('bookId').getAll(bookId);
+    req.onsuccess = () => {
+      backup = Array.isArray(req.result) ? req.result : [];
+      for (const old of backup) store.delete(old.id);
+      for (const rec of valid) store.put(rec);
+    };
+    req.onerror = () => reject(req.error || new Error('Không đọc được glossary cũ.'));
+    tx.oncomplete = () => resolve({ deleted: backup.length, inserted: valid.length, backup });
+    tx.onerror = () => reject(tx.error || new Error('Không thay thế được glossary.'));
+    tx.onabort = () => reject(tx.error || new Error('Giao dịch thay thế glossary đã bị hủy.'));
+  });
 }
 
 export async function countGlossary(bookId = null) {

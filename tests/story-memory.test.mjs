@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTimeline, eventsAt, normalizeMemory, orderOf, previousVolume, sceneContext } from '../js/story-memory.js';
+import { sceneGlossary } from '../js/glossary.js';
 import { translationMemory } from '../js/memory-store.js';
 import { buildGeminiBatchSchema, hashText, lookupCachedChapterItems, orderedChunks, translateBatch } from '../js/translate.js';
 import { makeSegmentKey, planSmartMerge } from '../js/db.js';
@@ -150,4 +151,37 @@ test('inheritance requires an unambiguous earlier volume in the same series', ()
   assert.equal(previousVolume([a, book], book), a);
   assert.equal(previousVolume([a, book, { ...a, id: 'duplicate' }], book), null);
   assert.equal(previousVolume([a, book], a), null);
+});
+
+test('regression A: unclassified alias never leaks real dst; safe spelling and neutral public alias work', () => {
+  const secret = [{ src: 'REAL_NAME', dst: 'HIDDEN_IDENTITY', aliases: ['仮面の男'], type: 'character' }];
+  const leaked = sceneGlossary('仮面の男', secret, {});
+  assert.equal(JSON.stringify(leaked).includes('HIDDEN_IDENTITY'), false);
+
+  const spelling = [{
+    src: 'リムル', dst: 'Rimuru', aliases: ['リムルン'], type: 'character',
+    aliasMeta: { 'リムルン': { kind: 'spelling' } }
+  }];
+  assert.equal(sceneGlossary('リムルン', spelling, {})[0]?.dst, 'Rimuru');
+
+  const publicAlias = [{
+    src: 'REAL_NAME', dst: 'HIDDEN_IDENTITY', aliases: ['仮面の男'], type: 'character',
+    aliasMeta: { '仮面の男': { kind: 'public', vi: 'Người đàn ông đeo mặt nạ' } }
+  }];
+  const masked = sceneGlossary('仮面の男', publicAlias, {});
+  assert.equal(JSON.stringify(masked).includes('HIDDEN_IDENTITY'), false);
+  assert.equal(masked[0]?.dst, 'Người đàn ông đeo mặt nạ');
+});
+
+test('regression C: rejecting a pending suggestion preserves later summary; deleting accepted event stales it', () => {
+  const p = order => ({ bookId: 'B', targetLang: 'vi', chapterId: 'sec:' + order, order, sourceHash: 'v1' });
+  const pending = normalizeMemory({ ...p(1), kind: 'event', slot: 'event:x', start: 3,
+    from: 'X', to: 'Rimuru', text: 'ally', pending: true, updatedAt: 1 });
+  const snapshot = normalizeMemory({ ...p(2), kind: 'summary', text: 'summary-3', updatedAt: 2 });
+  const rejected = normalizeMemory({ ...pending, deleted: true, updatedAt: 3 });
+  assert.equal(buildTimeline([pending, snapshot], p(3)).previous?.text, 'summary-3');
+  assert.equal(buildTimeline([rejected, snapshot], p(3)).previous?.text, 'summary-3');
+
+  const acceptedDeleted = normalizeMemory({ ...pending, pending: false, deleted: true, updatedAt: 3 });
+  assert.equal(buildTimeline([acceptedDeleted, snapshot], p(3)).previous, null);
 });

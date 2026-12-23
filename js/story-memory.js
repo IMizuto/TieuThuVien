@@ -10,7 +10,7 @@ export function memoryKey({ bookId, targetLang, chapterId, slot }) {
 // The same allowlist applies to local edits, AI output and imported backups.
 export function normalizeMemory(raw) {
   const kind = raw?.kind;
-  if (!['summary', 'draft', 'event', 'settings'].includes(kind)) return null;
+  if (!['summary', 'draft', 'event', 'settings', 'source'].includes(kind)) return null;
   const bookId = clean(raw.bookId, 240);
   const targetLang = clean(raw.targetLang, 20);
   const chapterId = kind === 'settings' ? '*' : clean(raw.chapterId, 480);
@@ -24,7 +24,14 @@ export function normalizeMemory(raw) {
     deleted: raw.deleted === true
   };
   row.key = memoryKey(row);
-  if (row.deleted) return row;
+  if (row.deleted) {
+    if (kind === 'event' && raw.pending === true) row.pending = true;
+    return row;
+  }
+  if (kind === 'source') {
+    row.sourceHash = clean(raw.sourceHash, 64);
+    return row.sourceHash ? row : null;
+  }
   if (kind === 'settings') {
     return { ...row, inherit: raw.inherit === true, suggest: raw.suggest === true,
       useNotes: raw.useNotes === true, usePairs: raw.usePairs === true };
@@ -73,9 +80,24 @@ export function buildTimeline(rows, position) {
   if (index(order) === null || !chapterId) return timeline;
 
   // Resolve web chapter hashes against the live TOC. Never sort identifiers lexically.
+  const knownSources = new Map();
+  const sourceTimes = new Map();
+  for (const row of records) {
+    if (row.kind !== 'source' || row.deleted || !row.sourceHash) continue;
+    if (row.chapterId.split(':')[0] !== chapterId.split(':')[0]) continue;
+    const at = orderOf(row.chapterId, webOrder);
+    if (at === null || at > order) continue;
+    if (row.updatedAt >= (sourceTimes.get(row.chapterId) ?? -1)) {
+      sourceTimes.set(row.chapterId, row.updatedAt);
+      knownSources.set(row.chapterId, row.sourceHash);
+    }
+  }
+  const currentHash = clean(sourceHash, 64);
+  if (currentHash) knownSources.set(chapterId, currentHash);
+
   const eligible = [];
   for (const row of records) {
-    if (row.kind === 'settings' || row.pending) continue;
+    if (row.kind === 'settings' || row.kind === 'source' || row.pending) continue;
     if (row.chapterId.split(':')[0] !== chapterId.split(':')[0]) continue;
     const at = orderOf(row.chapterId, webOrder);
     if (at === null || at > order || (at === order && row.chapterId !== chapterId)) continue;
@@ -83,7 +105,8 @@ export function buildTimeline(rows, position) {
       if (!row.deleted) timeline.stale.push(row);
       continue;
     }
-    if (at === order && row.sourceHash && row.sourceHash !== sourceHash) {
+    const known = knownSources.get(row.chapterId);
+    if (known && row.sourceHash && row.sourceHash !== known) {
       if (!row.deleted) timeline.stale.push(row);
       continue;
     }

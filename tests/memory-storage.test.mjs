@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { saveMemory, listMemory, putTranslation, putTranslationsBatch, getTranslation,
-  makeSegmentKey, makeChapterKey, dumpBackupData, deleteBook, restoreBook } from '../js/db.js';
+  makeSegmentKey, makeChapterKey, dumpBackupData, deleteBook, restoreBook, planSmartMerge,
+  listGlossary, putGlossaryBatch, deleteGlossaryByBook, replaceGlossaryByBook } from '../js/db.js';
 import { readTimeline, translationMemory } from '../js/memory-store.js';
+import { eventsAt } from '../js/story-memory.js';
 import { translateBatch, hashText } from '../js/translate.js';
 
 function setupStorage() {
@@ -112,4 +114,55 @@ test('missing block 2 sees only block 1, cached manual edits survive, full cache
   assert.deepEqual(prompts[0].items.map(r => r.id), ['1']);
   assert.deepEqual(prompts[0].context_prev.map(r => r.vi), ['saved 0']);
   assert.equal(prompts[0].story_summary_prev, undefined);
+});
+
+test('regression B: changed sourceHash persists across next chapter, reload and backup restore', async () => {
+  const book = { id: 'B', title: 'Fixture', fingerprint: 'fp-b' };
+  const ch1 = { bookId: 'B', targetLang: 'vi', chapterId: 'sec:1', order: 1, sourceHash: 'v1' };
+  const saved = await saveMemory({
+    ...ch1, kind: 'event', slot: 'event:stale-b', start: 3,
+    from: 'X', to: 'Rimuru', text: 'ally', pending: false
+  });
+  assert.ok(saved);
+
+  const localChanged = await readTimeline(book, 'vi', 'sec:1', 'v2', 10);
+  assert.equal(eventsAt(localChanged, 5).length, 0);
+
+  const following = await readTimeline(book, 'vi', 'sec:2', 's2-v1', 10);
+  assert.equal(eventsAt(following, 0).length, 0);
+
+  const backup = await dumpBackupData();
+  const plan = planSmartMerge(
+    { books: [{ id: 'B2', title: 'Fixture', fingerprint: 'fp-b' }], storyMemory: [] },
+    { ...backup, books: [book] }
+  );
+  assert.ok(plan.memoryToPut.some(r => r.kind === 'source' && r.chapterId === 'sec:1' && r.sourceHash === 'v2'));
+});
+
+test('glossary replace and clear affect only target scope, reject empty input, and restore from backup', async () => {
+  await putGlossaryBatch([
+    { id: 'g-b1', bookId: 'B', src: 'リムル', dst: 'Rimuru', aliases: ['リムルン'], aliasMeta: { 'リムルン': { kind: 'spelling' } } },
+    { id: 'g-b2', bookId: 'B', src: 'シオン', dst: 'Shion' },
+    { id: 'g-s1', bookId: 'series:s1', src: 'テンペスト', dst: 'Tempest' },
+    { id: 'g-all', bookId: '*', src: '魔王', dst: 'Ma Vương' }
+  ]);
+
+  await assert.rejects(() => replaceGlossaryByBook('B', []), /Không có mục glossary/);
+  assert.equal((await listGlossary('B')).filter(it => it.bookId === 'B').length, 2);
+
+  const rep = await replaceGlossaryByBook('B', [{ src: 'ベニマル', dst: 'Benimaru' }]);
+  assert.equal(rep.deleted, 2);
+  assert.equal(rep.inserted, 1);
+  assert.deepEqual((await listGlossary('B')).filter(it => it.bookId === 'B').map(it => it.src), ['ベニマル']);
+  assert.equal((await listGlossary('series:s1')).filter(it => it.bookId === 'series:s1').length, 1);
+  assert.equal((await listGlossary('*')).filter(it => it.bookId === '*').length, 1);
+
+  await deleteGlossaryByBook('B');
+  assert.equal((await listGlossary('B')).filter(it => it.bookId === 'B').length, 0);
+  assert.equal((await listGlossary('*')).filter(it => it.bookId === '*').length, 1);
+
+  await putGlossaryBatch(rep.backup);
+  const restored = (await listGlossary('B')).filter(it => it.bookId === 'B');
+  assert.equal(restored.length, 2);
+  assert.equal(restored.find(it => it.id === 'g-b1')?.aliasMeta?.['リムルン']?.kind, 'spelling');
 });

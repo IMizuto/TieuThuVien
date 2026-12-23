@@ -2,8 +2,21 @@ import { listBooks, listMemory, saveMemory } from './db.js';
 import { buildTimeline, orderOf, previousVolume } from './story-memory.js';
 
 export async function readTimeline(book, targetLang, chapterId, sourceHash, length, webOrder) {
-  const base = { bookId: book.id, targetLang, chapterId, sourceHash, order: orderOf(chapterId, webOrder) };
-  const rows = await listMemory(book.id, targetLang);
+  const cleanHash = typeof sourceHash === 'string' ? sourceHash.trim().slice(0, 64) : '';
+  const base = { bookId: book.id, targetLang, chapterId, sourceHash: cleanHash, order: orderOf(chapterId, webOrder) };
+  let rows = await listMemory(book.id, targetLang);
+  if (base.order !== null && chapterId && cleanHash) {
+    const storedSource = rows.find(r => r.kind === 'source' && !r.deleted && r.chapterId === chapterId);
+    const hasMismatch = rows.some(r => r.chapterId === chapterId && r.kind !== 'source' && r.kind !== 'settings'
+      && !r.deleted && r.sourceHash && r.sourceHash !== cleanHash);
+    if ((hasMismatch && storedSource?.sourceHash !== cleanHash)
+        || (storedSource && storedSource.sourceHash !== cleanHash)) {
+      const saved = await saveMemory({ ...base, kind: 'source', slot: 'source', sourceHash: cleanHash }, {
+        expected: storedSource?.updatedAt ?? 0
+      });
+      if (saved) rows = await listMemory(book.id, targetLang);
+    }
+  }
   const memory = buildTimeline(rows, { ...base, webOrder });
   const settings = memory.settings;
   memory.length = length;
@@ -12,7 +25,11 @@ export async function readTimeline(book, targetLang, chapterId, sourceHash, leng
     const prior = previousVolume(await listBooks(), book);
     if (prior) {
       const earlier = await listMemory(prior.id, targetLang);
-      const last = earlier.filter(r => r.kind === 'summary' && !r.deleted)
+      const priorSources = new Map(earlier
+        .filter(r => r.kind === 'source' && !r.deleted && r.sourceHash)
+        .map(r => [r.chapterId, r.sourceHash]));
+      const last = earlier.filter(r => r.kind === 'summary' && !r.deleted
+        && !(priorSources.has(r.chapterId) && r.sourceHash && r.sourceHash !== priorSources.get(r.chapterId)))
         .sort((a, b) => b.order - a.order)[0];
       if (last && (last.manual || !earlier.some(r => r.order <= last.order && !r.pending
           && (r.kind === 'event' || r.kind === 'summary') && r.updatedAt > last.updatedAt))) {

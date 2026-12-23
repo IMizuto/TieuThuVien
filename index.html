@@ -1390,10 +1390,15 @@
     <input type="search" class="field-input field-input--compact gl-search" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
     <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
     <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
+    <div class="gl-action-bar" id="gl-action-bar" role="region" aria-live="polite" hidden>
+      <p class="gl-action-msg" id="gl-action-msg"></p>
+      <div class="gl-action-btns" id="gl-action-btns"></div>
+    </div>
     <div class="gl-io-row">
       <button type="button" class="btn-mini" id="btn-gl-import">Nhập JSON/CSV</button>
       <button type="button" class="btn-mini" id="btn-gl-exp-json">Xuất JSON</button>
       <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
+      <button type="button" class="btn-mini gl-btn-danger" id="btn-gl-clear">Xóa hết</button>
       <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
     </div>
     <p class="tr-privacy-note gl-privacy-note">Chỉ gửi các mục xuất hiện trong đoạn đang dịch để giữ nhất quán tên riêng và tiết kiệm token.</p>
