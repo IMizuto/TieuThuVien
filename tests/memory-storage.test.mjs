@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { saveMemory, listMemory, putTranslation, putTranslationsBatch, getTranslation,
   makeSegmentKey, makeChapterKey, dumpBackupData, deleteBook, restoreBook, planSmartMerge,
   listGlossary, putGlossaryBatch, deleteGlossaryByBook, replaceGlossaryByBook } from '../js/db.js';
-import { readTimeline, translationMemory } from '../js/memory-store.js';
+import { readTimeline, translationMemory, countPendingMemory } from '../js/memory-store.js';
 import { eventsAt } from '../js/story-memory.js';
 import { translateBatch, hashText } from '../js/translate.js';
 
@@ -165,4 +165,74 @@ test('glossary replace and clear affect only target scope, reject empty input, a
   const restored = (await listGlossary('B')).filter(it => it.bookId === 'B');
   assert.equal(restored.length, 2);
   assert.equal(restored.find(it => it.id === 'g-b1')?.aliasMeta?.['リムルン']?.kind, 'spelling');
+});
+
+test('pending memory alerts: count splits current vs other chapters and onSuggestionSaved fires only on new writes', async () => {
+  const ch1 = 'sec:10';
+  const ch2 = 'sec:11';
+  await saveMemory({ bookId: 'B', targetLang: 'vi', chapterId: ch1, order: 10, kind: 'settings', suggest: true });
+
+  const loadCh1 = () => readTimeline({ id: 'B' }, 'vi', ch1, 'h1', 6);
+  const loadCh2 = () => readTimeline({ id: 'B' }, 'vi', ch2, 'h2', 6);
+
+  const savedEvents = [];
+  const mem1 = await loadCh1();
+  const baseOtherCh1 = mem1.pending.other;
+  const opts1 = translationMemory(mem1, {
+    isCurrent: () => true,
+    onSuggestionSaved: row => savedEvents.push(row)
+  });
+
+  await opts1.onMemorySuggestion({ evidence: 1, from: 'A', to: 'B', start: 2, text: 'đổi xưng hô' });
+  await opts1.onMemorySuggestion({ evidence: 1, from: 'A', to: 'B', start: 2, text: 'trùng slot' });
+  assert.equal(savedEvents.length, 1);
+
+  const abortedEvents = [];
+  const abortedOpts = translationMemory(await loadCh1(), {
+    signal: AbortSignal.abort(),
+    isCurrent: () => true,
+    onSuggestionSaved: row => abortedEvents.push(row)
+  });
+  await abortedOpts.onMemorySuggestion({ evidence: 2, from: 'C', to: 'D', start: 3, text: 'bị hủy' });
+  assert.equal(abortedEvents.length, 0);
+
+  const staleEvents = [];
+  const staleOpts = translationMemory(await loadCh1(), {
+    isCurrent: () => false,
+    onSuggestionSaved: row => staleEvents.push(row)
+  });
+  await staleOpts.onMemorySuggestion({ evidence: 3, from: 'E', to: 'F', start: 4, text: 'đã đổi chương' });
+  assert.equal(staleEvents.length, 0);
+
+  const mem2 = await loadCh2();
+  const opts2 = translationMemory(mem2, {
+    isCurrent: () => true,
+    onSuggestionSaved: row => savedEvents.push(row)
+  });
+  await opts2.onMemorySuggestion({ evidence: 0, from: 'X', to: 'Y', start: 1, text: 'chương khác' });
+  assert.equal(savedEvents.length, 2);
+
+  // Deleted pending row must not be counted.
+  await saveMemory({ ...savedEvents[0], deleted: true, pending: true }, { expected: savedEvents[0].updatedAt });
+  await opts1.onMemorySuggestion({ evidence: 4, from: 'M', to: 'N', start: 5, text: 'còn chờ ở ch1' });
+
+  const after1 = await loadCh1();
+  assert.equal(after1.pending.chapter, 1);
+  assert.equal(after1.pending.other, baseOtherCh1 + 1);
+  assert.equal(after1.pending.total, baseOtherCh1 + 2);
+  assert.ok(after1.pending.otherChapters.some(c => c.label === 'Chương 12'));
+
+  const after2 = await loadCh2();
+  assert.equal(after2.pending.chapter, 1);
+  assert.equal(after2.pending.other, baseOtherCh1 + 1);
+  assert.ok(after2.pending.otherChapters.some(c => c.label === 'Chương 11'));
+
+  const direct = countPendingMemory([
+    { kind: 'event', chapterId: 'pdf:p3', order: 2, pending: true, deleted: false },
+    { kind: 'event', chapterId: 'pdf:p1', order: 0, pending: false, deleted: false },
+    { kind: 'event', chapterId: 'pdf:p4', order: 3, pending: true, deleted: true }
+  ], 'pdf:p1');
+  assert.equal(direct.chapter, 0);
+  assert.equal(direct.other, 1);
+  assert.equal(direct.otherChapters[0].label, 'Trang 3');
 });

@@ -669,6 +669,23 @@ mark.ttv-hl {
   flex: 1 1 auto;
   justify-content: center;
   min-height: 38px;
+  gap: var(--space-1);
+}
+
+.pending-badge--inline {
+  position: static;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-chip);
+  background: var(--warn);
+  color: var(--accent-ink);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  flex-shrink: 0;
 }
 
 .tr-pdf-result {

@@ -465,6 +465,7 @@
               <button type="button" class="hud-act-btn" id="btn-hud-translate">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
                 <span>Dịch</span>
+                <span class="pending-badge" id="hud-tr-pending-badge" hidden aria-live="polite"></span>
               </button>
               <button type="button" class="hud-act-btn" id="btn-hud-tts">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
@@ -554,7 +555,10 @@
               <button type="button" class="btn-mini" id="btn-tr-retranslate">Dịch lại chương</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
               <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
-              <button type="button" class="btn-mini" id="btn-tr-memory">Bộ nhớ truyện</button>
+              <button type="button" class="btn-mini" id="btn-tr-memory">
+                <span>Bộ nhớ truyện</span>
+                <span class="pending-badge pending-badge--inline" id="tr-memory-pending-badge" hidden aria-live="polite"></span>
+              </button>
               <button type="button" class="btn-mini" id="btn-tr-profile">Cấu hình dịch</button>
             </div>
             <div class="tr-retranslate-confirm" id="tr-retranslate-confirm" hidden>

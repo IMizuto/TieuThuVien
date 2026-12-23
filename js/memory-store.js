@@ -1,6 +1,28 @@
 import { listBooks, listMemory, saveMemory } from './db.js';
 import { buildTimeline, orderOf, previousVolume } from './story-memory.js';
 
+const chapterLabel = (chapterId, order) =>
+  `${String(chapterId || '').startsWith('pdf:') ? 'Trang' : 'Chương'} ${order + 1}`;
+
+export function countPendingMemory(rows, chapterId) {
+  let chapter = 0;
+  let other = 0;
+  const otherMap = new Map();
+  for (const r of rows || []) {
+    if (r?.kind !== 'event' || !r.pending || r.deleted) continue;
+    if (r.chapterId === chapterId) {
+      chapter += 1;
+    } else {
+      other += 1;
+      const ord = Number.isSafeInteger(r.order) ? r.order : 0;
+      const label = chapterLabel(r.chapterId, ord);
+      otherMap.set(r.chapterId, { chapterId: r.chapterId, order: ord, label });
+    }
+  }
+  const otherChapters = Array.from(otherMap.values()).sort((a, b) => a.order - b.order);
+  return { chapter, other, total: chapter + other, otherChapters };
+}
+
 export async function readTimeline(book, targetLang, chapterId, sourceHash, length, webOrder) {
   const cleanHash = typeof sourceHash === 'string' ? sourceHash.trim().slice(0, 64) : '';
   const base = { bookId: book.id, targetLang, chapterId, sourceHash: cleanHash, order: orderOf(chapterId, webOrder) };
@@ -21,6 +43,7 @@ export async function readTimeline(book, targetLang, chapterId, sourceHash, leng
   const settings = memory.settings;
   memory.length = length;
   memory.base = base;
+  memory.pending = countPendingMemory(rows, chapterId);
   if (settings.inherit && book.seriesId && base.order !== null && !memory.previous) {
     const prior = previousVolume(await listBooks(), book);
     if (prior) {
@@ -40,19 +63,24 @@ export async function readTimeline(book, targetLang, chapterId, sourceHash, leng
   return memory;
 }
 
-export function translationMemory(memory, { signal, isCurrent, warn }) {
+export function translationMemory(memory, { signal, isCurrent, warn, onSuggestionSaved }) {
   const revisions = new Map(memory.current.map(r => [r.slot, r.updatedAt]));
   const write = async patch => {
-    if (signal?.aborted || !isCurrent()) return;
+    if (signal?.aborted || !isCurrent()) return null;
     const slot = patch.slot || patch.kind;
     try {
       const saved = await saveMemory({ ...memory.base, ...patch }, {
         automatic: true, expected: revisions.get(slot) ?? 0, signal
       });
-      if (saved) revisions.set(slot, saved.updatedAt);
-      else if (!signal?.aborted && isCurrent()) warn?.('Bộ nhớ đã thay đổi. Giữ nguyên mốc đã lưu.');
+      if (saved) {
+        revisions.set(slot, saved.updatedAt);
+        return saved;
+      }
+      if (!signal?.aborted && isCurrent()) warn?.('Bộ nhớ đã thay đổi. Giữ nguyên mốc đã lưu.');
+      return null;
     } catch {
       warn?.('Không lưu được bộ nhớ. Bản dịch vẫn được giữ.');
+      return null;
     }
   };
   return {
@@ -65,7 +93,10 @@ export function translationMemory(memory, { signal, isCurrent, warn }) {
     onMemorySuggestion: async event => {
       if (memory.order === null || !memory.settings.suggest) return;
       const slot = `event:ai:${event.evidence}:${event.from}:${event.to}`;
-      if (!revisions.has(slot)) await write({ ...event, kind: 'event', slot, pending: true });
+      if (!revisions.has(slot)) {
+        const saved = await write({ ...event, kind: 'event', slot, pending: true });
+        if (saved) onSuggestionSaved?.(saved);
+      }
     }
   };
 }

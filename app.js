@@ -72,7 +72,7 @@ function showToast(msg, ms = 2600) {
   toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), ms);
 }
 
-function showToastUndo(msg, onUndo) {
+function showToastAction(msg, actionLabel, onAction, ms = 5200) {
   if (!toastEl) return;
   const wrap = document.createElement('span');
   wrap.className = 'toast-undo';
@@ -81,17 +81,21 @@ function showToastUndo(msg, onUndo) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'toast-undo-btn';
-  btn.textContent = 'Hoàn tác';
+  btn.textContent = actionLabel;
   btn.addEventListener('click', () => {
     clearTimeout(toastTimer);
     toastEl.classList.remove('is-show');
-    if (onUndo) onUndo();
+    if (onAction) onAction();
   });
   wrap.append(txt, btn);
   toastEl.replaceChildren(wrap);
   toastEl.classList.add('is-show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), 5200);
+  toastTimer = setTimeout(() => toastEl.classList.remove('is-show'), ms);
+}
+
+function showToastUndo(msg, onUndo) {
+  showToastAction(msg, 'Hoàn tác', onUndo, 5200);
 }
 
 function getPrefs() {
@@ -829,7 +833,8 @@ reader = createReader({
     });
   },
   onOpenTranslateProfile: (opts) => translateProfileSheet?.open(opts),
-  onToast: showToast
+  onToast: showToast,
+  onToastAction: showToastAction
 });
 
 const translateProfileSheet = createTranslateProfileSheet({

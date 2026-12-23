@@ -244,7 +244,8 @@ export function createReader({
   onFontSizeChange,
   onBack,
   onOpenTranslateProfile,
-  onToast
+  onToast,
+  onToastAction
 }) {
   // Fullscreen HUD & interactive chrome refs
   const ambientChapEl = document.getElementById('reader-ambient-chap');
@@ -1817,6 +1818,7 @@ export function createReader({
       const frac = pdfDoc.numPages > 1 ? (target - 1) / (pdfDoc.numPages - 1) : 1;
       scheduleSave(target, frac);
       emitBookmarkUI();
+      bilingual?.syncPendingBadge?.();
     }
 
     active.runCurrentPageOcr = async () => {
@@ -2180,6 +2182,7 @@ export function createReader({
     onGlossaryUpdated: () => {
       glossary?.refreshCount?.();
     },
+    onToastAction,
     onSaveHighlight: async ({ text, note }) => {
       if (!active) return;
       const pct = Math.round((active.currentFraction || 0) * 100);
@@ -2403,9 +2406,11 @@ export function createReader({
       if (kind === 'book' && active.meta?.id === id) {
         active.meta = { ...active.meta, translatePrefs: record.translatePrefs ?? null };
         bilingual?.syncSheetUI?.();
+        bilingual?.syncPendingBadge?.();
       } else if (kind === 'series' && active.meta?.seriesId === id) {
         active.seriesMeta = record;
         bilingual?.syncSheetUI?.();
+        bilingual?.syncPendingBadge?.();
       }
     },
     getActive: () => active,

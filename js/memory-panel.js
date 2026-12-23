@@ -5,7 +5,10 @@ const label = row => `${row.chapterId.startsWith('pdf:') ? 'Trang' : 'Chương'}
 const describe = r => [[r.from, r.to].filter(Boolean).join(' → '),
   [r.self, r.call].filter(Boolean).join(' / '), r.text].filter(Boolean).join(' · ');
 
-export function showMemoryPanel({ memory, load, blocks, unplaced, selected, visible, isCurrent }) {
+export function showMemoryPanel({
+  memory, load, blocks, unplaced, selected, visible, isCurrent,
+  focusPending = false, onChanged
+}) {
   const dlg = document.getElementById('story-memory');
   if (!dlg || dlg.open) return;
   const el = name => dlg.querySelector(`#mem-${name}`);
@@ -62,6 +65,11 @@ export function showMemoryPanel({ memory, load, blocks, unplaced, selected, visi
     if (prev && prev.volume == null && m.order > prev.order + 1) warnings.push('Có chương ở giữa chưa có tóm tắt.');
     if (m.stale.length) warnings.push(`${m.stale.length} mốc cần xem lại do nội dung hoặc ngữ cảnh đã đổi.`);
     if (m.draft && !m.summary) warnings.push(`Bản nháp đến đoạn ${m.draft.next}.`);
+    if (m.pending?.other > 0) {
+      const where = (m.pending.otherChapters || []).slice(0, 3).map(c => c.label).join(', ');
+      const extra = (m.pending.otherChapters?.length || 0) > 3 ? '…' : '';
+      warnings.push(`Còn ${m.pending.other} đề xuất chờ duyệt ở ${where || 'chương khác'}${extra}.`);
+    }
     el('warning').textContent = warnings.join(' ');
     const current = m.current.find(r => r.kind === 'summary');
     summaries = [current, ...m.history.slice().reverse()];
@@ -116,6 +124,7 @@ export function showMemoryPanel({ memory, load, blocks, unplaced, selected, visi
       if (!result) throw new Error('Mốc đã thay đổi. Đóng rồi mở lại để xem bản mới.');
       undo = reverting ? null : { before: old || { ...result, deleted: true }, after: result };
       memory = await load();
+      onChanged?.(memory);
       if (!dlg.open || !isCurrent()) return;
       const keepSummary = changes.kind !== 'summary';
       const draftText = el('summary').value;
@@ -168,13 +177,21 @@ export function showMemoryPanel({ memory, load, blocks, unplaced, selected, visi
       [k]: el(k).checked }, memory.settings.key ? memory.settings : null);
   });
   el('undo').onclick = () => { if (undo) commit(undo.before, undo.after, true); };
+  dlg.onclose = () => onChanged?.(memory);
   el('close').onclick = () => dlg.close();
   dlg.querySelectorAll('details').forEach(d => { d.open = false; });
-  el('editor').open = selected >= 0;
-  el('summaries').open = selected < 0;
+  const hasPendingInChapter = memory.current.some(r => r.kind === 'event' && r.pending && !r.deleted);
+  if (focusPending || (selected < 0 && hasPendingInChapter)) {
+    el('list-wrap').open = true;
+  } else {
+    el('editor').open = selected >= 0;
+    el('summaries').open = selected < 0;
+  }
   draw();
   edit(null);
-  status(selected >= 0 ? `Mốc bắt đầu sau đoạn ${selected + 1}.` : '');
+  status(selected >= 0
+    ? `Mốc bắt đầu sau đoạn ${selected + 1}.`
+    : (hasPendingInChapter ? 'Có đề xuất thay đổi xưng hô đang chờ duyệt.' : ''));
   dlg.showModal();
   dlg.querySelector('.mem-body').scrollTop = 0;
 }
