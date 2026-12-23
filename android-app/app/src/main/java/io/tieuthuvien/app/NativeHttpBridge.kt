@@ -36,6 +36,8 @@ import javax.net.ssl.SSLSocketFactory
 object NativeHttpBridge {
     const val DEFAULT_MAX_BYTES = 4 * 1024 * 1024
     const val HARD_MAX_BYTES = 4 * 1024 * 1024
+    const val DEFAULT_IMAGE_MAX_BYTES = 2 * 1024 * 1024
+    const val HARD_IMAGE_MAX_BYTES = 2 * 1024 * 1024
     const val TIMEOUT_MS = 20_000
     const val MAX_REDIRECTS = 5
 
@@ -101,6 +103,19 @@ object NativeHttpBridge {
         val blocked: Boolean = false,
         val blockedKind: String = "",
         val blockedMessage: String = ""
+    )
+
+    data class ImageRequest(
+        val url: String,
+        val maxBytes: Int = DEFAULT_IMAGE_MAX_BYTES
+    )
+
+    data class ImageResponse(
+        val status: Int,
+        val finalUrl: String,
+        val contentType: String,
+        val bytes: Int,
+        val base64: String
     )
 
     data class RawHttpResponse(
@@ -318,6 +333,98 @@ object NativeHttpBridge {
                 charset = charsetLabel,
                 body = decodedText,
                 bytes = decompressed.size
+            )
+        }
+    }
+
+    /**
+     * Validate raster cover image magic bytes (JPEG/PNG/GIF/WebP).
+     * Rejects SVG, HTML, XML, gzipped/unknown payloads to match `server.py`.
+     */
+    internal fun sniffRasterImageMime(bytes: ByteArray): String {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            (bytes[1].toInt() and 0xFF) == 0x50 &&
+            (bytes[2].toInt() and 0xFF) == 0x4E &&
+            (bytes[3].toInt() and 0xFF) == 0x47 &&
+            (bytes[4].toInt() and 0xFF) == 0x0D &&
+            (bytes[5].toInt() and 0xFF) == 0x0A &&
+            (bytes[6].toInt() and 0xFF) == 0x1A &&
+            (bytes[7].toInt() and 0xFF) == 0x0A
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 6) {
+            val head = String(bytes, 0, 6, StandardCharsets.ISO_8859_1)
+            if (head == "GIF87a" || head == "GIF89a") return "image/gif"
+        }
+        if (bytes.size >= 12) {
+            val riff = String(bytes, 0, 4, StandardCharsets.ISO_8859_1)
+            val webp = String(bytes, 8, 4, StandardCharsets.ISO_8859_1)
+            if (riff == "RIFF" && webp == "WEBP") return "image/webp"
+        }
+        return ""
+    }
+
+    /**
+     * Stateless, zero-log HTTPS cover image fetcher with SSRF/DNS-rebinding guard,
+     * magic-byte raster check, and strict 2 MB decompressed cap.
+     */
+    fun fetchImage(req: ImageRequest): ImageResponse {
+        val maxBytes = req.maxBytes.coerceIn(1024, HARD_IMAGE_MAX_BYTES)
+        var currentUrl = req.url.trim()
+        var redirects = 0
+        while (true) {
+            val target = validateSourceUrlSyntax(currentUrl)
+            val addrs = resolveAndValidatePublicAddresses(target.host)
+            val raw = executeSingleHop(
+                target = target,
+                addresses = addrs,
+                accept = "image/jpeg,image/png,image/webp,image/gif;q=0.9,*/*;q=0.1",
+                acceptLanguage = "vi,en;q=0.9",
+                maxBytes = maxBytes
+            )
+
+            val isRedirect = raw.status in setOf(301, 302, 303, 307, 308)
+            if (isRedirect && raw.location.isNotBlank()) {
+                if (redirects >= MAX_REDIRECTS) {
+                    throw IOException("Ảnh bìa chuyển hướng quá nhiều lần")
+                }
+                val baseUri = URI(currentUrl)
+                val nextUri = try {
+                    baseUri.resolve(raw.location.trim())
+                } catch (_: Exception) {
+                    throw IOException("Địa chỉ chuyển hướng ảnh bìa không hợp lệ")
+                }
+                val nextUrl = nextUri.toString()
+                validateSourceUrlSyntax(nextUrl)
+                currentUrl = nextUrl
+                redirects++
+                continue
+            }
+
+            if (raw.status != 200) {
+                throw IOException("Không tải được ảnh bìa (HTTP ${raw.status})")
+            }
+
+            val decompressed = decompressBody(raw.rawBytes, raw.contentEncoding, maxBytes)
+            val mime = sniffRasterImageMime(decompressed)
+            if (mime.isEmpty()) {
+                throw IllegalArgumentException("Phản hồi không phải ảnh bìa raster hợp lệ (chỉ hỗ trợ JPG/PNG/WebP/GIF)")
+            }
+            return ImageResponse(
+                status = raw.status,
+                finalUrl = currentUrl,
+                contentType = mime,
+                bytes = decompressed.size,
+                base64 = NativeHttpIo.encodeBase64(decompressed)
             )
         }
     }

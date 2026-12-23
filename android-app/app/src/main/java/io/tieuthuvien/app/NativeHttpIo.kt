@@ -106,4 +106,27 @@ internal object NativeHttpIo {
         val parts = host.split('.')
         return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
+
+    /** RFC 4648 Base64 encoder (pure Kotlin so JVM unit tests & all API levels work identically). */
+    private val BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray()
+
+    fun encodeBase64(data: ByteArray): String {
+        if (data.isEmpty()) return ""
+        val out = StringBuilder(((data.size + 2) / 3) * 4)
+        var i = 0
+        while (i < data.size) {
+            val b0 = data[i].toInt() and 0xFF
+            val has1 = i + 1 < data.size
+            val has2 = i + 2 < data.size
+            val b1 = if (has1) data[i + 1].toInt() and 0xFF else 0
+            val b2 = if (has2) data[i + 2].toInt() and 0xFF else 0
+
+            out.append(BASE64_CHARS[b0 ushr 2])
+            out.append(BASE64_CHARS[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            out.append(if (has1) BASE64_CHARS[((b1 and 0x0F) shl 2) or (b2 ushr 6)] else '=')
+            out.append(if (has2) BASE64_CHARS[b2 and 0x3F] else '=')
+            i += 3
+        }
+        return out.toString()
+    }
 }

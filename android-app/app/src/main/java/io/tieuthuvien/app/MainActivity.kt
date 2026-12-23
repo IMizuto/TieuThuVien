@@ -591,6 +591,48 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    override fun onSourceFetchImage(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val maxBytes = if (obj.has("maxBytes") && !obj.isNull("maxBytes")) {
+                        obj.optInt("maxBytes", NativeHttpBridge.DEFAULT_IMAGE_MAX_BYTES)
+                    } else {
+                        NativeHttpBridge.DEFAULT_IMAGE_MAX_BYTES
+                    }
+                    val req = NativeHttpBridge.ImageRequest(
+                        url = obj.optString("url"),
+                        maxBytes = maxBytes
+                    )
+                    val resp = NativeHttpBridge.fetchImage(req)
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("status", resp.status)
+                        .put("finalUrl", resp.finalUrl)
+                        .put("contentType", resp.contentType)
+                        .put("bytes", resp.bytes)
+                        .put("base64", resp.base64)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu tải ảnh bìa không hợp lệ")
+                } catch (e: Exception) {
+                    // Zero-log compliance: never echo URLs, headers or stack traces
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không thể tải ảnh bìa từ nguồn ngoài"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_SOURCE_IMAGE_RESULT, resultJson)
+        }
+    }
+
     override fun onGetUpdateStateJson(): String = updateStateJson
 
     override fun onCheckUpdate() {
@@ -806,6 +848,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_SAVE_RESULT = "ttv-native-save-result"
         private const val EVENT_WEBDAV_RESULT = "ttv-native-webdav-result"
         private const val EVENT_SOURCE_RESULT = "ttv-native-source-result"
+        private const val EVENT_SOURCE_IMAGE_RESULT = "ttv-native-source-image-result"
         private const val EVENT_TTS = "ttv-native-tts"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"

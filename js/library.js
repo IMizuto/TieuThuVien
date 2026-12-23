@@ -36,6 +36,7 @@ import {
 } from './covers.js';
 import { resolveEffectiveTranslatePrefs } from './translate.js';
 import { formatTranslateChipLabel } from './translate-profile.js';
+import { checkWebBookUpdates } from './web-reader.js';
 
 export const LIBRARY_PREFS_KEY = 'ttv.libraryPrefs';
 export const SYSTEM_SHELVES = [
@@ -1548,6 +1549,7 @@ export function createLibrary({
     const addVolBtn = document.getElementById('btn-detail-add-vol');
     const ungroupBtn = document.getElementById('btn-detail-ungroup-series');
     const bookActions = document.getElementById('detail-book-actions');
+    const bookCheckUpdatesBtn = document.getElementById('btn-detail-check-updates');
     const bookSeriesBtn = document.getElementById('btn-detail-book-series');
     const bookDelBtn = document.getElementById('btn-detail-book-delete');
 
@@ -1744,6 +1746,11 @@ export function createLibrary({
 
       if (volSection) volSection.hidden = !isSeries;
       if (bookActions) bookActions.hidden = isSeries;
+      if (bookCheckUpdatesBtn) {
+        const isWebWithOrigin = !isSeries && String(data.format || '').toLowerCase() === 'web' && Boolean(data.book?.webOriginUrl);
+        bookCheckUpdatesBtn.hidden = !isWebWithOrigin;
+        if (!bookCheckUpdatesBtn.disabled) bookCheckUpdatesBtn.textContent = 'Kiểm tra chương mới';
+      }
 
       if (isSeries && volList) {
         if (volCount) volCount.textContent = String(data.books.length);
@@ -2082,6 +2089,29 @@ export function createLibrary({
       close();
       await refresh();
       onToast?.(`Đã giải tán bộ «${data.title}» (sách & Glossary vẫn được giữ)`);
+    });
+
+    bookCheckUpdatesBtn?.addEventListener('click', async () => {
+      const data = getEntryData();
+      if (!data || data.kind !== 'book' || !data.book?.webOriginUrl) return;
+      bookCheckUpdatesBtn.disabled = true;
+      bookCheckUpdatesBtn.textContent = 'Đang kiểm tra…';
+      try {
+        const out = await checkWebBookUpdates(data.book, { onLibraryChanged: refresh });
+        await refresh();
+        if (out.blocked && !out.addedCount) {
+          onToast?.(out.blockedInfo?.message || 'Trang nguồn đang chặn kiểm tra tự động');
+        } else if (out.addedCount > 0) {
+          onToast?.(`Đã thêm ${out.addedCount} chương mới (tổng ${out.totalCount})`);
+        } else {
+          onToast?.('Chưa có chương mới');
+        }
+      } catch (err) {
+        onToast?.(err?.message || 'Không kiểm tra được chương mới');
+      } finally {
+        bookCheckUpdatesBtn.disabled = false;
+        render();
+      }
     });
 
     bookSeriesBtn?.addEventListener('click', () => {

@@ -2163,6 +2163,129 @@ button {
   margin-top: var(--space-2);
 }
 
+.explore-prefetch-select {
+  width: auto;
+  min-width: 112px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.explore-search-box {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.explore-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+
+.explore-search-hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-tertiary);
+}
+
+.explore-search-results {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.explore-search-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+}
+
+.explore-search-item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.explore-search-item-meta {
+  font-size: 12px;
+  color: var(--ink-tertiary);
+}
+
+.explore-search-item-desc {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.explore-search-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.src-url-import-bar {
+  margin: var(--space-2) 0 var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--bg-page);
+  border: 1px solid var(--line-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.src-test-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.src-test-out {
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  background: var(--bg-well);
+  border: 1px solid var(--line-hairline);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.src-test-out p {
+  margin: 0 0 4px;
+}
+
+.src-test-sample {
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--accent);
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 420px) {
+  .explore-search-row,
+  .src-test-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .explore-status {
   margin: var(--space-2) 0 0;
   font-size: 13px;

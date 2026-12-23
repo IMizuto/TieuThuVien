@@ -41,8 +41,8 @@ import {
 } from './ocr.js';
 import { mountComicReader } from './comic.js';
 import { openDocxBlob } from './docx.js';
-import { loadOrFetchWebChapter, prefetchWebChapters, makeWebChapterId } from './web-reader.js';
-import { extractParagraphBlocksFromHtml, resolveSafeHttpsUrl } from './sources.js';
+import { loadOrFetchWebChapter, prefetchWebChapters, makeWebChapterId, checkWebBookUpdates } from './web-reader.js';
+import { extractParagraphBlocksFromHtml, resolveSafeHttpsUrl, MAX_WEB_TOC } from './sources.js';
 
 const THEME_PALETTE = {
   light: { bg: '#FBF6EC', ink: '#23251D', muted: '#5E5A52', accent: '#2F5D46' },
@@ -2012,13 +2012,18 @@ export function createReader({
       refreshBtn.className = 'btn-mini';
       refreshBtn.textContent = 'Làm mới';
       refreshBtn.addEventListener('click', () => renderWebChapter(ch.url, { forceRefresh: true }));
+      const checkUpdatesBtn = document.createElement('button');
+      checkUpdatesBtn.type = 'button';
+      checkUpdatesBtn.className = 'btn-mini';
+      checkUpdatesBtn.textContent = 'Kiểm tra chương mới';
+      checkUpdatesBtn.hidden = !meta.webOriginUrl;
       const origA = document.createElement('a');
       origA.className = 'btn-mini';
       origA.href = ch.url;
       origA.target = '_blank';
       origA.rel = 'noopener noreferrer';
       origA.textContent = 'Mở gốc';
-      topMeta.append(srcPill, refreshBtn, origA);
+      topMeta.append(srcPill, refreshBtn, checkUpdatesBtn, origA);
 
       const h1 = document.createElement('h1');
       h1.className = 'web-chap-title';
@@ -2080,6 +2085,49 @@ export function createReader({
       nextBtn.disabled = !nextUrl;
       nextBtn.addEventListener('click', () => nextUrl && renderWebChapter(nextUrl));
 
+      checkUpdatesBtn.addEventListener('click', async () => {
+        if (!active || active.mode !== 'web' || active.meta?.id !== bookId) return;
+        checkUpdatesBtn.disabled = true;
+        checkUpdatesBtn.textContent = 'Đang kiểm tra…';
+        try {
+          const out = await checkWebBookUpdates(meta);
+          if (!active || active.mode !== 'web' || active.meta?.id !== bookId) return;
+          if (out.blocked && !out.addedCount) {
+            onToast?.(out.blockedInfo?.message || 'Trang nguồn đang chặn kiểm tra tự động', 4200);
+            return;
+          }
+          meta.webToc = out.chapters;
+          active.webTocList = out.chapters.map((it, i) => ({
+            index: Number.isFinite(Number(it.index)) ? Number(it.index) : i,
+            title: it.title || `Chương ${i + 1}`,
+            url: it.url
+          }));
+          active.toc = active.webTocList.map((it) => ({ label: it.title, href: it.url }));
+          const curIdx = active.webTocList.findIndex((it) => it.url === ch.url);
+          const freshNext = ch.nextUrl || (curIdx >= 0 && curIdx + 1 < active.webTocList.length ? active.webTocList[curIdx + 1]?.url : '');
+          active.webNextUrl = freshNext || '';
+          nextBtn.disabled = !freshNext;
+          const freshUpcoming = curIdx >= 0 ? active.webTocList.slice(curIdx + 1, curIdx + 6) : [];
+          upcoming.splice(0, upcoming.length, ...freshUpcoming);
+          if (!active.webPrefetchAbort) {
+            prefetchBtn.textContent = upcoming.length ? `Lưu trước +${upcoming.length} chương` : 'Hết mục lục';
+            prefetchBtn.disabled = !upcoming.length;
+          }
+          renderTocPanel();
+          updateEdgeNav();
+          if (out.addedCount > 0) {
+            onToast?.(`Đã thêm ${out.addedCount} chương mới (tổng ${out.totalCount})`);
+          } else {
+            onToast?.('Chưa có chương mới');
+          }
+        } catch (err) {
+          onToast?.(err?.message || 'Không kiểm tra được chương mới', 3800);
+        } finally {
+          checkUpdatesBtn.disabled = false;
+          checkUpdatesBtn.textContent = 'Kiểm tra chương mới';
+        }
+      });
+
       nav.append(prevBtn, prefetchBtn, nextBtn);
       article.append(topMeta, h1, bodyDiv, nav);
 
@@ -2128,7 +2176,7 @@ export function createReader({
       if (nextAnchor) active.currentReadAnchor = nextAnchor;
       updateBook(meta.id, {
         webCurrentUrl: ch.url,
-        webToc: active.webTocList.slice(0, 800),
+        webToc: active.webTocList.slice(0, MAX_WEB_TOC),
         location: ch.url,
         progress: active.currentFraction,
         readAnchor: active.currentReadAnchor || null,

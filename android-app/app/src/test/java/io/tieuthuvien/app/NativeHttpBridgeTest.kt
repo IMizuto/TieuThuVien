@@ -256,4 +256,70 @@ class NativeHttpBridgeTest {
         )
         assertFalse(normal.blocked)
     }
+
+    @Test
+    fun sniffsValidRasterImageMagicBytesAndRejectsSvgOrHtml() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10)
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00)
+        val gif87 = "GIF87a\u0001\u0000\u0001\u0000".toByteArray(StandardCharsets.ISO_8859_1)
+        val gif89 = "GIF89a\u0001\u0000\u0001\u0000".toByteArray(StandardCharsets.ISO_8859_1)
+        val webp = "RIFF1234WEBPVP8 ".toByteArray(StandardCharsets.ISO_8859_1)
+
+        assertEquals("image/jpeg", NativeHttpBridge.sniffRasterImageMime(jpeg))
+        assertEquals("image/png", NativeHttpBridge.sniffRasterImageMime(png))
+        assertEquals("image/gif", NativeHttpBridge.sniffRasterImageMime(gif87))
+        assertEquals("image/gif", NativeHttpBridge.sniffRasterImageMime(gif89))
+        assertEquals("image/webp", NativeHttpBridge.sniffRasterImageMime(webp))
+
+        val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".toByteArray(StandardCharsets.UTF_8)
+        val html = "<!DOCTYPE html><html><body>fake</body></html>".toByteArray(StandardCharsets.UTF_8)
+        val truncatedWebp = "RIFF1234WEB".toByteArray(StandardCharsets.ISO_8859_1)
+        val gzipHeader = byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0x00, 0x00)
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime(svg))
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime(html))
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime(truncatedWebp))
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime(gzipHeader))
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime(ByteArray(0)))
+        assertEquals("", NativeHttpBridge.sniffRasterImageMime("plain text".toByteArray(StandardCharsets.UTF_8)))
+    }
+
+    @Test
+    fun encodesBase64Accurately() {
+        assertEquals("", NativeHttpIo.encodeBase64(ByteArray(0)))
+        assertEquals("Zg==", NativeHttpIo.encodeBase64("f".toByteArray(StandardCharsets.US_ASCII)))
+        assertEquals("Zm8=", NativeHttpIo.encodeBase64("fo".toByteArray(StandardCharsets.US_ASCII)))
+        assertEquals("Zm9v", NativeHttpIo.encodeBase64("foo".toByteArray(StandardCharsets.US_ASCII)))
+        assertEquals("Zm9vYmFy", NativeHttpIo.encodeBase64("foobar".toByteArray(StandardCharsets.US_ASCII)))
+
+        val allBytes = ByteArray(256) { it.toByte() }
+        val encoded = NativeHttpIo.encodeBase64(allBytes)
+        val decoded = java.util.Base64.getDecoder().decode(encoded)
+        assertTrue(allBytes.contentEquals(decoded))
+    }
+
+    @Test
+    fun fetchImageRejectsNonHttpsAndInternalHostsAndOversizePayload() {
+        listOf(
+            "http://example.com/cover.jpg",
+            "https://localhost/cover.png",
+            "https://127.0.0.1/cover.png",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://192.168.1.10/cover.webp",
+            "https://user:pass@example.com/cover.jpg"
+        ).forEach { bad ->
+            val failed = runCatching {
+                NativeHttpBridge.fetchImage(NativeHttpBridge.ImageRequest(url = bad))
+            }.isFailure
+            assertTrue("Expected fetchImage to reject $bad", failed)
+        }
+
+        // Verify 2 MB decompressed image cap rejects gzip bombs
+        val bigRaw = ByteArray(NativeHttpBridge.HARD_IMAGE_MAX_BYTES + 1024) { 0x41 }
+        val gzOut = ByteArrayOutputStream()
+        GZIPOutputStream(gzOut).use { it.write(bigRaw) }
+        val bombRejected = runCatching {
+            NativeHttpBridge.decompressBody(gzOut.toByteArray(), "gzip", NativeHttpBridge.HARD_IMAGE_MAX_BYTES)
+        }.isFailure
+        assertTrue("Expected oversized gzip image (>2 MB) to be rejected", bombRejected)
+    }
 }

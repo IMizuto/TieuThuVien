@@ -1338,6 +1338,121 @@ export async function clearDictCache() {
 
 /* ---- External sources CRUD (ttv-db v5 `sources` store) ---- */
 
+const SOURCE_ALLOWED_LANGS = new Set(['auto', 'ja', 'zh', 'en', 'vi', 'ko']);
+const SOURCE_ALLOWED_CHARSETS = new Set(['auto', 'utf-8', 'shift_jis', 'euc-jp', 'gbk', 'gb18030']);
+const SOURCE_FORBIDDEN_KEYS = new Set(['js', 'script', 'code', 'eval', 'exec', 'handler', 'function', 'plugin']);
+
+function safeSourceHttpsUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s || /^(javascript|data|vbscript|blob|file):/i.test(s)) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' || u.username || u.password) return '';
+    return u.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Pure, dependency-free validator/sanitizer for custom external sources
+ * included in backup/sync payloads (no circular import with `sources.js`).
+ * Rejects built-in presets, non-HTTPS URLs, and executable keys.
+ */
+export function sanitizeSourceRecordForBackup(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (SOURCE_FORBIDDEN_KEYS.has(key.toLowerCase())) return null;
+  }
+  const idRaw = String(raw.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (!idRaw || idRaw.startsWith('builtin-') || raw.builtin === true) return null;
+  const name = String(raw.name || '').trim().slice(0, 80);
+  if (!name) return null;
+
+  const langRaw = String(raw.lang || 'auto').trim().toLowerCase();
+  const lang = SOURCE_ALLOWED_LANGS.has(langRaw) ? langRaw : 'auto';
+  const csRaw = String(raw.charset || 'auto').trim().toLowerCase().replace('-', '_');
+  const charset = csRaw === 'euc_jp'
+    ? 'euc-jp'
+    : csRaw === 'utf_8'
+      ? 'utf-8'
+      : SOURCE_ALLOWED_CHARSETS.has(csRaw) ? csRaw : 'auto';
+
+  let homeUrl = '';
+  if (raw.homeUrl) {
+    homeUrl = safeSourceHttpsUrl(raw.homeUrl);
+    if (!homeUrl) return null;
+  }
+  const sampleUrl = raw.sampleUrl ? safeSourceHttpsUrl(raw.sampleUrl) : '';
+
+  const hostPatterns = Array.isArray(raw.hostPatterns)
+    ? Array.from(new Set(raw.hostPatterns.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean))).slice(0, 20)
+    : [];
+
+  const selRaw = (raw.selectors && typeof raw.selectors === 'object' && !Array.isArray(raw.selectors))
+    ? raw.selectors
+    : {};
+  for (const key of Object.keys(selRaw)) {
+    if (SOURCE_FORBIDDEN_KEYS.has(key.toLowerCase())) return null;
+  }
+  const cleanSel = (v) => String(v || '').trim().slice(0, 300);
+  const remove = Array.isArray(selRaw.remove)
+    ? selRaw.remove.map((s) => cleanSel(s)).filter(Boolean).slice(0, 40)
+    : [];
+
+  let search = null;
+  if (raw.search !== undefined && raw.search !== null) {
+    if (typeof raw.search !== 'object' || Array.isArray(raw.search)) return null;
+    for (const key of Object.keys(raw.search)) {
+      if (SOURCE_FORBIDDEN_KEYS.has(key.toLowerCase())) return null;
+    }
+    const urlTemplate = String(raw.search.urlTemplate || '').trim().slice(0, 400);
+    const items = cleanSel(raw.search.items);
+    if (urlTemplate) {
+      if (/^(javascript|data|vbscript|file|blob):/i.test(urlTemplate)) return null;
+      if (!urlTemplate.includes('{query}')) return null;
+      if (!safeSourceHttpsUrl(urlTemplate.replaceAll('{query}', 'test'))) return null;
+      if (!items) return null;
+      search = {
+        urlTemplate,
+        items,
+        title: cleanSel(raw.search.title),
+        url: cleanSel(raw.search.url),
+        author: cleanSel(raw.search.author),
+        cover: cleanSel(raw.search.cover),
+        desc: cleanSel(raw.search.desc)
+      };
+    }
+  }
+
+  return {
+    id: idRaw,
+    builtin: false,
+    name,
+    lang,
+    charset,
+    homeUrl,
+    sampleUrl,
+    hostPatterns,
+    notes: String(raw.notes || '').trim().slice(0, 300),
+    selectors: {
+      title: cleanSel(selRaw.title),
+      author: cleanSel(selRaw.author),
+      description: cleanSel(selRaw.description),
+      cover: cleanSel(selRaw.cover),
+      content: cleanSel(selRaw.content),
+      toc: cleanSel(selRaw.toc),
+      tocTitle: cleanSel(selRaw.tocTitle),
+      tocNext: cleanSel(selRaw.tocNext),
+      prev: cleanSel(selRaw.prev),
+      next: cleanSel(selRaw.next),
+      remove
+    },
+    ...(search ? { search } : {}),
+    updatedAt: Number(raw.updatedAt) || 0
+  };
+}
+
 export async function listSources() {
   const db = await openDB();
   const tx = db.transaction('sources', 'readonly');
@@ -1355,7 +1470,7 @@ export async function getSource(id) {
 export async function saveSource(def) {
   if (!def || !def.id) throw new Error('Thiếu mã nguồn (id)');
   const db = await openDB();
-  const record = { ...def, id: String(def.id), updatedAt: Date.now() };
+  const record = { ...def, id: String(def.id), updatedAt: Number(def.updatedAt) || Date.now() };
   const tx = db.transaction('sources', 'readwrite');
   tx.objectStore('sources').put(record);
   await txDone(tx);
@@ -1369,7 +1484,7 @@ export async function saveSourcesBulk(defs = []) {
   const now = Date.now();
   const tx = db.transaction('sources', 'readwrite');
   const store = tx.objectStore('sources');
-  list.forEach((d) => store.put({ ...d, id: String(d.id), updatedAt: d.updatedAt || now }));
+  list.forEach((d) => store.put({ ...d, id: String(d.id), updatedAt: Number(d.updatedAt) || now }));
   await txDone(tx);
   return list.length;
 }
@@ -1511,7 +1626,7 @@ export async function clearAutoMemory(bookId, targetLang, { chapterId = null } =
 
 export async function dumpBackupData({ includeDictCache = false } = {}) {
   const db = await openDB();
-  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series', 'storyMemory'];
+  const stores = ['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'shelves', 'series', 'storyMemory', 'sources'];
   if (includeDictCache) stores.push('dictCache');
   const tx = db.transaction(stores, 'readonly');
   const reqs = [
@@ -1522,7 +1637,8 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
     reqToPromise(tx.objectStore('glossary').getAll()),
     reqToPromise(tx.objectStore('shelves').getAll()),
     reqToPromise(tx.objectStore('series').getAll()),
-    reqToPromise(tx.objectStore('storyMemory').getAll())
+    reqToPromise(tx.objectStore('storyMemory').getAll()),
+    reqToPromise(tx.objectStore('sources').getAll())
   ];
   if (includeDictCache) reqs.push(reqToPromise(tx.objectStore('dictCache').getAll()));
   const results = await Promise.all(reqs);
@@ -1535,9 +1651,10 @@ export async function dumpBackupData({ includeDictCache = false } = {}) {
     glossary: results[4],
     shelves: results[5].map((s) => normalizeShelfRecord(s)).filter(Boolean),
     series: results[6].map((s) => normalizeSeriesRecord(s)).filter(Boolean),
-    storyMemory: results[7].filter(r => r.kind !== 'draft')
+    storyMemory: results[7].filter(r => r.kind !== 'draft'),
+    sources: results[8].map((s) => sanitizeSourceRecordForBackup(s)).filter(Boolean)
   };
-  if (includeDictCache) out.dictCache = results[8];
+  if (includeDictCache) out.dictCache = results[9];
   return out;
 }
 
@@ -1595,6 +1712,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   const localDict = Array.isArray(localState.dictCache) ? localState.dictCache : [];
   const localShelves = Array.isArray(localState.shelves) ? localState.shelves : [];
   const localSeries = Array.isArray(localState.series) ? localState.series : [];
+  const localSources = Array.isArray(localState.sources) ? localState.sources : [];
 
   // Step A: Merge shelves (by id or normalized name)
   const shelfById = new Map();
@@ -1976,6 +2094,23 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     }
   }
 
+  // Custom declarative sources (non-secret, validated, newer updatedAt wins)
+  const srcById = new Map();
+  localSources.forEach((s) => {
+    const clean = sanitizeSourceRecordForBackup(s);
+    if (clean) srcById.set(clean.id, clean);
+  });
+  const sourcesToPutMap = new Map();
+  for (const incRaw of Array.isArray(incomingState.sources) ? incomingState.sources : []) {
+    const clean = sanitizeSourceRecordForBackup(incRaw);
+    if (!clean) continue;
+    const loc = srcById.get(clean.id);
+    if (!loc || (Number(clean.updatedAt) || 0) > (Number(loc.updatedAt) || 0)) {
+      srcById.set(clean.id, clean);
+      sourcesToPutMap.set(clean.id, clean);
+    }
+  }
+
   const booksToPut = Array.from(booksToPutMap.values());
   const bookmarksToPut = Array.from(bookmarksToPutMap.values());
   const translationsToPut = Array.from(translationsToPutMap.values());
@@ -1984,6 +2119,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
   const dictToPut = Array.from(dictToPutMap.values());
   const shelvesToPut = Array.from(shelvesToPutMap.values());
   const seriesToPut = Array.from(seriesToPutMap.values());
+  const sourcesToPut = Array.from(sourcesToPutMap.values());
 
   return {
     memoryToPut: Array.from(memoryToPut.values()),
@@ -1995,6 +2131,7 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
     dictToPut,
     shelvesToPut,
     seriesToPut,
+    sourcesToPut,
     idMap,
     shelfIdMap,
     seriesIdMap,
@@ -2009,7 +2146,8 @@ export function planSmartMerge(localState = {}, incomingState = {}) {
       glossary: glossaryToPut.length,
       dictCache: dictToPut.length,
       shelves: shelvesToPut.length,
-      series: seriesToPut.length
+      series: seriesToPut.length,
+      sources: sourcesToPut.length
     }
   };
 }
@@ -2020,7 +2158,7 @@ export async function smartMergeSyncData(incomingData = {}) {
   const plan = planSmartMerge(localState, incomingData);
 
   const db = await openDB();
-  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache', 'shelves', 'series', 'storyMemory'], 'readwrite');
+  const tx = db.transaction(['books', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'dictCache', 'shelves', 'series', 'storyMemory', 'sources'], 'readwrite');
   const bStore = tx.objectStore('books');
   const bmStore = tx.objectStore('bookmarks');
   const trStore = tx.objectStore('translations');
@@ -2029,6 +2167,7 @@ export async function smartMergeSyncData(incomingData = {}) {
   const dcStore = tx.objectStore('dictCache');
   const shStore = tx.objectStore('shelves');
   const serStore = tx.objectStore('series');
+  const srcStore = tx.objectStore('sources');
 
   plan.booksToPut.forEach((b) => bStore.put(b));
   plan.memoryToPut.forEach(r => tx.objectStore('storyMemory').put(r));
@@ -2039,6 +2178,7 @@ export async function smartMergeSyncData(incomingData = {}) {
   plan.dictToPut.forEach((d) => dcStore.put(d));
   plan.shelvesToPut.forEach((s) => shStore.put(s));
   plan.seriesToPut.forEach((s) => serStore.put(s));
+  plan.sourcesToPut.forEach((s) => srcStore.put(s));
   await txDone(tx);
 
   return plan.stats;

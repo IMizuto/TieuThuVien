@@ -12,6 +12,9 @@ import { listSources, saveSource, saveSourcesBulk, deleteSource } from './db.js'
 export const ALLOWED_CHARSETS = ['auto', 'utf-8', 'shift_jis', 'euc-jp', 'gbk', 'gb18030'];
 const ALLOWED_LANGS = ['auto', 'ja', 'zh', 'en', 'vi', 'ko'];
 const FORBIDDEN_CODE_KEYS = new Set(['js', 'script', 'code', 'eval', 'exec', 'handler', 'function', 'plugin']);
+export const MAX_WEB_TOC = 2000;
+export const MAX_TOC_PAGES = 15;
+export const MAX_SEARCH_RESULTS = 40;
 
 const SAFE_HTML_TAGS = new Set([
   'P', 'DIV', 'BR', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
@@ -41,19 +44,30 @@ export const BUILTIN_SOURCES = [
     lang: 'ja',
     charset: 'utf-8',
     homeUrl: 'https://ncode.syosetu.com/',
-    hostPatterns: ['ncode.syosetu.com', 'novel18.syosetu.com'],
+    hostPatterns: ['ncode.syosetu.com', 'novel18.syosetu.com', 'yomou.syosetu.com'],
     sampleUrl: 'https://ncode.syosetu.com/',
     notes: 'Light novel / web novel tiếng Nhật. Bảo toàn furigana (<ruby>) khi đọc và tự lọc <rt> khi dịch AI.',
     selectors: {
       title: '.p-novel__title, .novel_subtitle, h1',
       author: '.p-novel__author a, .novel_writername a, .novel_writername',
       description: '#novel_ex, .p-novel__summary',
+      cover: 'meta[property="og:image"], .p-novel__img img',
       content: '.p-novel__body .p-novel__text, #novel_honbun',
       toc: '.p-eplist__sublist a, .novel_sublist2 .subtitle a',
       tocTitle: '.p-novel__title, .novel_title',
+      tocNext: '.c-pager__item--next, a.novelview_pager-next',
       prev: '.c-pager__item--before, a[rel="prev"]',
       next: '.c-pager__item--next, a[rel="next"]',
       remove: ['.p-novel__text--preface', '.p-novel__text--afterword', '.p-novel__number', '.novel_bn']
+    },
+    search: {
+      urlTemplate: 'https://yomou.syosetu.com/search.php?word={query}',
+      items: '.searchkekka_box',
+      title: '.novel_h a.tl',
+      url: '.novel_h a.tl',
+      author: '.novel_h a[href*="mypage.syosetu.com"]',
+      cover: '',
+      desc: '.ex'
     }
   },
   {
@@ -70,12 +84,122 @@ export const BUILTIN_SOURCES = [
       title: '.widget-episodeTitle, h1',
       author: '[itemprop="author"] a, .widget-workCard-authorLabel',
       description: '#introduction, .widget-work-introduction',
+      cover: 'meta[property="og:image"]',
       content: '.widget-episodeBody, .js-episode-body',
       toc: '.widget-toc-episode a, a[href*="/episodes/"]',
       tocTitle: '#workTitle, h1',
+      tocNext: 'a[rel="next"]',
       prev: '#contentMain-readPreviousEpisode, a[rel="prev"]',
       next: '#contentMain-readNextEpisode, a[rel="next"]',
       remove: ['.widget-episodeFooter', '.widget-toc-episode-datePublished']
+    },
+    search: {
+      urlTemplate: 'https://kakuyomu.jp/search?q={query}',
+      items: '[class*="WorkCard_workCard"], .widget-work',
+      title: 'h3 a, .widget-workCard-titleLabel',
+      url: 'h3 a, a[href*="/works/"]',
+      author: '[class*="author"] a, .widget-workCard-authorLabel',
+      cover: '',
+      desc: '[class*="introduction"], .widget-workCard-introduction'
+    }
+  },
+  {
+    id: 'builtin-qidian',
+    builtin: true,
+    name: 'Qidian — Khởi Điểm (Trung · Công khai)',
+    lang: 'zh',
+    charset: 'utf-8',
+    homeUrl: 'https://www.qidian.com/',
+    hostPatterns: ['qidian.com', 'www.qidian.com', 'book.qidian.com', 'read.qidian.com', 'm.qidian.com'],
+    sampleUrl: 'https://www.qidian.com/',
+    notes: 'Chỉ hỗ trợ chương miễn phí/công khai (không vượt chương VIP/đăng nhập). Giữ trọn Dịch AI v2, Glossary & từ điển Hán-Việt offline.',
+    selectors: {
+      title: '.text-head .content-wrap, .j_chapterName, h1',
+      author: '.writer, .info-author a, .book-info .writer',
+      description: '.book-intro p, .intro, #book-intro-detail',
+      cover: '#bookImg img, .book-img img, meta[property="og:image"]',
+      content: '.read-content, main .content, #content',
+      toc: '.volume-wrap .cf li a, .catalog-volume .volume-chapters a, #j-catalogWrap li a',
+      tocTitle: '.book-info h1 em, .book-info h1, h1',
+      tocNext: 'a.lbf-pagination-next, a[rel="next"]',
+      prev: '#j_chapterPrev, a[rel="prev"]',
+      next: '#j_chapterNext, a[rel="next"]',
+      remove: ['.admire-wrap', '.guide-box', '.read-btn-box', '.review-count', '.ad-box']
+    },
+    search: {
+      urlTemplate: 'https://www.qidian.com/so/{query}.html',
+      items: '#result-list li, .book-img-text li, .res-book-item',
+      title: 'h3 a, h2 a, .book-mid-info h2 a',
+      url: 'h3 a, h2 a, .book-mid-info h2 a',
+      author: '.author a.name, .author a',
+      cover: '.book-img-box img, img',
+      desc: '.intro'
+    }
+  },
+  {
+    id: 'builtin-wikisource-zh',
+    builtin: true,
+    name: 'Wikisource Trung (Cổ điển · Công khai)',
+    lang: 'zh',
+    charset: 'utf-8',
+    homeUrl: 'https://zh.wikisource.org/',
+    hostPatterns: ['zh.wikisource.org'],
+    sampleUrl: 'https://zh.wikisource.org/wiki/Wikisource:%E9%A6%96%E9%A1%B5',
+    notes: 'Kho văn bản cổ điển tiếng Trung miễn phí bản quyền (Public Domain). Kết hợp mượt với từ điển Hán-Việt & Dịch AI v2.',
+    selectors: {
+      title: '#firstHeading, h1',
+      author: '.ws-author, #ws-author, .author a',
+      description: '.ws-summary, .headertemplate',
+      cover: 'meta[property="og:image"], .mw-parser-output img',
+      content: '#mw-content-text .mw-parser-output, #mw-content-text',
+      toc: '#mw-content-text .mw-parser-output ul li a, .toc a',
+      tocTitle: '#firstHeading, h1',
+      tocNext: '',
+      prev: '.ws-prev a, #headerprevious a, a[rel="prev"]',
+      next: '.ws-next a, #headernext a, a[rel="next"]',
+      remove: ['.mw-editsection', '.mw-jump-link', '.navbox', '.noprint', '.printfooter', '#catlinks']
+    },
+    search: {
+      urlTemplate: 'https://zh.wikisource.org/w/index.php?search={query}&fulltext=1',
+      items: '.mw-search-result',
+      title: '.mw-search-result-heading a',
+      url: '.mw-search-result-heading a',
+      author: '',
+      cover: '',
+      desc: '.searchresult'
+    }
+  },
+  {
+    id: 'builtin-wikisource-en',
+    builtin: true,
+    name: 'Wikisource Anh (Public Domain)',
+    lang: 'en',
+    charset: 'utf-8',
+    homeUrl: 'https://en.wikisource.org/',
+    hostPatterns: ['en.wikisource.org'],
+    sampleUrl: 'https://en.wikisource.org/wiki/Main_Page',
+    notes: 'Kho sách và tư liệu tiếng Anh miễn phí bản quyền (Public Domain), ổn định và không chặn bot lịch sự.',
+    selectors: {
+      title: '#firstHeading, h1',
+      author: '#header_author_text a, .gen_header_author a',
+      description: '#header_notes_text, .headertemplate',
+      cover: 'meta[property="og:image"], .mw-parser-output img',
+      content: '#mw-content-text .mw-parser-output, #mw-content-text',
+      toc: '#mw-content-text .mw-parser-output ul li a, .toc a',
+      tocTitle: '#firstHeading, h1',
+      tocNext: '',
+      prev: '#headerprevious a, .gen_header_backlink a, a[rel="prev"]',
+      next: '#headernext a, .gen_header_forelink a, a[rel="next"]',
+      remove: ['.mw-editsection', '.mw-jump-link', '.navbox', '.noprint', '.printfooter', '#catlinks', '#headerContainer']
+    },
+    search: {
+      urlTemplate: 'https://en.wikisource.org/w/index.php?search={query}&fulltext=1',
+      items: '.mw-search-result',
+      title: '.mw-search-result-heading a',
+      url: '.mw-search-result-heading a',
+      author: '',
+      cover: '',
+      desc: '.searchresult'
     }
   },
   {
@@ -92,9 +216,11 @@ export const BUILTIN_SOURCES = [
       title: 'h1, .bookname h1, .chapter-title',
       author: '.author, .info p a',
       description: '#intro, .intro, .book-desc',
+      cover: '#fmimg img, .book-img img, meta[property="og:image"]',
       content: '#content, .content, .read-content, article',
       toc: '#list a, .chapter-list a, .catalog a',
       tocTitle: 'h1, #info h1',
+      tocNext: '.index-container a.next, a[rel="next"]',
       prev: 'a[rel="prev"], .prev a, #prev',
       next: 'a[rel="next"], .next a, #next',
       remove: ['.ad', '.ads', '.bottem1', '.bottem2', '.read-tip']
@@ -114,12 +240,23 @@ export const BUILTIN_SOURCES = [
       title: '.fic-header h1, h1',
       author: '.fic-header h4 a, h4[property="name"] a',
       description: '.description .hidden-content, .description',
+      cover: '.fic-header .thumbnail, meta[property="og:image"]',
       content: '.chapter-inner.chapter-content, .chapter-content',
       toc: '#chapters tbody tr td:first-child a',
       tocTitle: '.fic-title h1, h1',
+      tocNext: '.pagination a[rel="next"]',
       prev: 'a[rel="prev"]',
       next: 'a[rel="next"]',
       remove: ['.portlet-title', '.author-note-portlet', '.chapter-nav']
+    },
+    search: {
+      urlTemplate: 'https://www.royalroad.com/fictions/search?title={query}',
+      items: '.fiction-list-item',
+      title: '.fiction-title a',
+      url: '.fiction-title a',
+      author: '.author',
+      cover: 'figure img',
+      desc: '.description'
     }
   },
   {
@@ -136,12 +273,23 @@ export const BUILTIN_SOURCES = [
       title: 'h1, #pg-header-authlist',
       author: '[itemprop="creator"], .author',
       description: '.summary, #bibrec',
+      cover: 'img.cover-art, meta[property="og:image"]',
       content: 'body',
       toc: 'table a[href^="#"], .toc a',
       tocTitle: 'h1',
+      tocNext: '',
       prev: 'a[rel="prev"]',
       next: 'a[rel="next"]',
       remove: ['#pg-header', '#pg-footer', '.pg-boilerplate']
+    },
+    search: {
+      urlTemplate: 'https://www.gutenberg.org/ebooks/search/?query={query}',
+      items: 'li.booklink',
+      title: '.title',
+      url: 'a.link',
+      author: '.subtitle',
+      cover: 'img.bookthumb',
+      desc: '.extra'
     }
   },
   {
@@ -158,12 +306,23 @@ export const BUILTIN_SOURCES = [
       title: '#workskin .title, .chapter .title, h2.heading',
       author: 'a[rel="author"], .byline a',
       description: '.summary .userstuff',
+      cover: 'meta[property="og:image"]',
       content: '#chapters .userstuff[role="article"], .userstuff',
       toc: '#chapter_index option, .chapter.index a',
       tocTitle: '#workskin h2.title',
+      tocNext: 'li.next a, a[rel="next"]',
       prev: '.chapter.previous a, a[rel="prev"]',
       next: '.chapter.next a, a[rel="next"]',
       remove: ['.landmark.heading', '.notes.module', '.end.notes']
+    },
+    search: {
+      urlTemplate: 'https://archiveofourown.org/works/search?work_search%5Bquery%5D={query}',
+      items: 'li.work.blurb',
+      title: 'h4.heading a:first-of-type',
+      url: 'h4.heading a:first-of-type',
+      author: 'a[rel="author"]',
+      cover: '',
+      desc: 'blockquote.summary'
     }
   }
 ];
@@ -239,6 +398,44 @@ export function validateSourceDef(raw) {
     ? selRaw.remove.map((s) => cleanSel(s)).filter(Boolean).slice(0, 40)
     : [];
 
+  let search = null;
+  if (raw.search !== undefined && raw.search !== null) {
+    if (typeof raw.search !== 'object' || Array.isArray(raw.search)) {
+      throw new Error('Cấu hình search phải là đối tượng JSON hợp lệ');
+    }
+    for (const key of Object.keys(raw.search)) {
+      if (FORBIDDEN_CODE_KEYS.has(key.toLowerCase())) {
+        throw new Error(`Từ chối trường search."${key}" — không cho phép chạy mã JS`);
+      }
+    }
+    const urlTemplate = String(raw.search.urlTemplate || '').trim().slice(0, 400);
+    const itemsSel = cleanSel(raw.search.items);
+    if (urlTemplate) {
+      if (/^(javascript|data|vbscript|file|blob):/i.test(urlTemplate)) {
+        throw new Error('search.urlTemplate không được dùng giao thức nguy hiểm');
+      }
+      if (!urlTemplate.includes('{query}')) {
+        throw new Error('search.urlTemplate phải chứa chỗ giữ chỗ {query}');
+      }
+      const probeUrl = resolveSafeHttpsUrl(urlTemplate.replaceAll('{query}', 'test'));
+      if (!probeUrl) {
+        throw new Error('search.urlTemplate phải là mẫu URL HTTPS hợp lệ');
+      }
+      if (!itemsSel) {
+        throw new Error('Cấu hình tìm kiếm thiếu selector items');
+      }
+      search = {
+        urlTemplate,
+        items: itemsSel,
+        title: cleanSel(raw.search.title),
+        url: cleanSel(raw.search.url),
+        author: cleanSel(raw.search.author),
+        cover: cleanSel(raw.search.cover),
+        desc: cleanSel(raw.search.desc)
+      };
+    }
+  }
+
   return {
     id,
     builtin: Boolean(raw.builtin && id.startsWith('builtin-')),
@@ -257,10 +454,12 @@ export function validateSourceDef(raw) {
       content: cleanSel(selRaw.content),
       toc: cleanSel(selRaw.toc),
       tocTitle: cleanSel(selRaw.tocTitle),
+      tocNext: cleanSel(selRaw.tocNext),
       prev: cleanSel(selRaw.prev),
       next: cleanSel(selRaw.next),
       remove: removeList
-    }
+    },
+    ...(search ? { search } : {})
   };
 }
 
@@ -695,9 +894,102 @@ export function extractReadableFromHtml(html, baseUrl = '', sourceDef = null) {
   };
 }
 
+export function buildSourceSearchUrl(sourceDef, rawQuery) {
+  const tpl = String(sourceDef?.search?.urlTemplate || '').trim();
+  const q = String(rawQuery || '').trim().slice(0, 120);
+  if (!tpl || !q || !tpl.includes('{query}')) return '';
+  return resolveSafeHttpsUrl(tpl.replaceAll('{query}', encodeURIComponent(q)));
+}
+
+export function extractSearchResultsFromHtml(html, baseUrl = '', sourceDef = null) {
+  if (typeof DOMParser !== 'function' || !sourceDef?.search?.items) return [];
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(String(html || ''), 'text/html');
+  const baseHref = resolveSafeHttpsUrl(baseUrl);
+  const nodes = safeQueryAll(doc, sourceDef.search.items);
+  const seen = new Set();
+  const results = [];
+
+  for (const el of nodes) {
+    const urlEl = sourceDef.search.url
+      ? safeQueryFirst(el, sourceDef.search.url)
+      : (el.tagName === 'A' ? el : el.querySelector('a[href]'));
+    const href = resolveSafeHttpsUrl(urlEl?.getAttribute('href') || '', baseHref);
+    if (!href || seen.has(href)) continue;
+
+    const titleEl = sourceDef.search.title ? safeQueryFirst(el, sourceDef.search.title) : urlEl;
+    const title = String(titleEl?.textContent || urlEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!title) continue;
+
+    const authorEl = sourceDef.search.author ? safeQueryFirst(el, sourceDef.search.author) : null;
+    const author = String(authorEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+    const descEl = sourceDef.search.desc ? safeQueryFirst(el, sourceDef.search.desc) : null;
+    const desc = String(descEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+
+    const coverEl = sourceDef.search.cover ? safeQueryFirst(el, sourceDef.search.cover) : null;
+    const rawCover = coverEl
+      ? (coverEl.tagName === 'META' ? coverEl.getAttribute('content') : (coverEl.getAttribute('src') || coverEl.getAttribute('data-src') || coverEl.getAttribute('href')))
+      : '';
+    const coverUrl = resolveSafeHttpsUrl(rawCover || '', baseHref);
+
+    seen.add(href);
+    results.push({ title, url: href, author, coverUrl, desc });
+    if (results.length >= MAX_SEARCH_RESULTS) break;
+  }
+  return results;
+}
+
+export function mergeWebTocChapters(existingToc = [], fetchedToc = [], maxCap = MAX_WEB_TOC) {
+  const cap = Math.max(1, Number(maxCap) || MAX_WEB_TOC);
+  const byUrl = new Map();
+  const chapters = [];
+  const placeholderRe = /^chương\s+\d+$/i;
+
+  for (const item of Array.isArray(existingToc) ? existingToc : []) {
+    const url = resolveSafeHttpsUrl(item?.url || '');
+    if (!url || byUrl.has(url)) continue;
+    const entry = {
+      index: chapters.length,
+      title: String(item?.title || '').replace(/\s+/g, ' ').trim() || `Chương ${chapters.length + 1}`,
+      url
+    };
+    byUrl.set(url, entry);
+    chapters.push(entry);
+    if (chapters.length >= cap) {
+      return { chapters, addedCount: 0, totalCount: chapters.length };
+    }
+  }
+
+  let addedCount = 0;
+  for (const item of Array.isArray(fetchedToc) ? fetchedToc : []) {
+    const url = resolveSafeHttpsUrl(item?.url || '');
+    if (!url) continue;
+    const cleanTitle = String(item?.title || '').replace(/\s+/g, ' ').trim();
+    const existing = byUrl.get(url);
+    if (existing) {
+      if (cleanTitle && (!existing.title || placeholderRe.test(existing.title))) {
+        existing.title = cleanTitle;
+      }
+      continue;
+    }
+    if (chapters.length >= cap) break;
+    const entry = {
+      index: chapters.length,
+      title: cleanTitle || `Chương ${chapters.length + 1}`,
+      url
+    };
+    byUrl.set(url, entry);
+    chapters.push(entry);
+    addedCount++;
+  }
+
+  return { chapters, addedCount, totalCount: chapters.length };
+}
+
 export function extractTocFromHtml(html, baseUrl = '', sourceDef = null) {
   if (typeof DOMParser !== 'function') {
-    return { title: 'Truyện web', author: '', description: '', coverUrl: '', chapters: [] };
+    return { title: 'Truyện web', author: '', description: '', coverUrl: '', chapters: [], nextPageUrl: '' };
   }
   const parser = new DOMParser();
   const doc = parser.parseFromString(String(html || ''), 'text/html');
@@ -726,10 +1018,19 @@ export function extractTocFromHtml(html, baseUrl = '', sourceDef = null) {
     if (!chTitle || chTitle.length > 180) continue;
     seen.add(href);
     chapters.push({ index: chapters.length, title: chTitle, url: href });
-    if (chapters.length >= 2000) break;
+    if (chapters.length >= MAX_WEB_TOC) break;
   }
 
-  return { title, author, description, coverUrl, chapters };
+  let nextPageUrl = '';
+  if (sourceDef?.selectors?.tocNext) {
+    const nextEl = safeQueryFirst(doc, sourceDef.selectors.tocNext);
+    const candidate = resolveSafeHttpsUrl(nextEl?.getAttribute('href') || '', baseHref);
+    if (candidate && candidate !== baseHref) {
+      nextPageUrl = candidate;
+    }
+  }
+
+  return { title, author, description, coverUrl, chapters, nextPageUrl };
 }
 
 export function extractParagraphBlocksFromHtml(html) {

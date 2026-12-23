@@ -306,29 +306,59 @@ export async function fetchExternalSource({ url, charset = 'auto', accept, accep
   };
 }
 
+async function androidSourceFetchImage({ url, maxBytes = 2 * 1024 * 1024 } = {}) {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.sourceFetchImage !== 'function') {
+    return null;
+  }
+  const requestId = nextReqId('srcimg');
+  const wait = waitForNativeEvent('ttv-native-source-image-result', requestId, 25000);
+  try {
+    window.TtvAndroid.sourceFetchImage(requestId, JSON.stringify({
+      url: String(url || '').trim(),
+      maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+    }));
+  } catch (_) {
+    return null;
+  }
+  try {
+    return await wait;
+  } catch (_) {
+    return null;
+  }
+}
+
 /**
- * Fetch an external HTTPS cover image as a Blob through the zero-log SSRF-safe local proxy.
- * Gracefully returns null on non-HTTPS URLs, Android (until native image endpoint exists), or offline.
+ * Fetch an external HTTPS cover image as a Blob through the zero-log SSRF-safe bridge:
+ *  - Android APK: delegates to NativeHttpBridge.fetchImage (magic-byte checked, 2 MB cap).
+ *  - Local Web/PWA with server.py: delegates to POST ./api/source/image.
  */
 export async function fetchExternalSourceImage({ url, maxBytes = 2 * 1024 * 1024 } = {}) {
   const cleanUrl = String(url || '').trim();
   if (!cleanUrl || !/^https:\/\//i.test(cleanUrl)) return null;
-  if (isAndroidApp()) return null;
 
-  const hasProxy = await isSourceProxyAvailable();
-  if (!hasProxy) return null;
+  let data = null;
+  if (isAndroidApp()) {
+    data = await androidSourceFetchImage({ url: cleanUrl, maxBytes });
+  } else {
+    const hasProxy = await isSourceProxyAvailable();
+    if (!hasProxy) return null;
+    try {
+      const res = await fetch('./api/source/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: cleanUrl,
+          maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+        })
+      });
+      if (!res.ok) return null;
+      data = await res.json();
+    } catch (_) {
+      return null;
+    }
+  }
 
   try {
-    const res = await fetch('./api/source/image', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: cleanUrl,
-        maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
-      })
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
     if (!data?.ok || !data?.base64 || !data?.contentType) return null;
     const bin = atob(data.base64);
     const bytes = new Uint8Array(bin.length);

@@ -19,12 +19,19 @@ import {
 import { fetchExternalSource, saveTextFile } from './android-bridge.js';
 import { extractWebCover } from './covers.js';
 import {
+  MAX_WEB_TOC,
+  MAX_TOC_PAGES,
   getAllSources,
   saveCustomSource,
   removeCustomSource,
+  validateSourceDef,
   matchSourceByUrl,
+  buildSourceSearchUrl,
+  extractSearchResultsFromHtml,
+  mergeWebTocChapters,
   extractReadableFromHtml,
   extractTocFromHtml,
+  extractParagraphBlocksFromHtml,
   exportSourcesJson,
   importSourcesFromJson,
   resolveSafeHttpsUrl
@@ -187,19 +194,189 @@ export async function prefetchWebChapters({
 }
 
 /**
+ * Politely scan single- or multi-page TOCs following `sourceDef.selectors.tocNext`.
+ * Stops immediately on block (Cloudflare/CAPTCHA/429), abort, URL loop, or cap.
+ */
+export async function scanMultiPageToc({
+  startUrl,
+  sourceDef = null,
+  charset = 'auto',
+  maxPages = MAX_TOC_PAGES,
+  maxChapters = MAX_WEB_TOC,
+  delayMs = POLITE_PREFETCH_DELAY_MS,
+  signal,
+  onPage,
+  fetchPage,
+  extractPage
+} = {}) {
+  const safeStart = resolveSafeHttpsUrl(startUrl);
+  if (!safeStart) throw new Error('URL mục lục phải bắt đầu bằng https://');
+
+  const pageCap = Math.max(1, Math.min(Number(maxPages) || MAX_TOC_PAGES, MAX_TOC_PAGES));
+  const chapterCap = Math.max(1, Math.min(Number(maxChapters) || MAX_WEB_TOC, MAX_WEB_TOC));
+  const doFetch = fetchPage || ((u, cs) => fetchExternalSource({ url: u, charset: cs }));
+  const doExtract = extractPage || ((body, url, src) => extractTocFromHtml(body, url, src));
+
+  const visited = new Set();
+  const seenUrls = new Set();
+  const chapters = [];
+  let title = '';
+  let author = '';
+  let description = '';
+  let coverUrl = '';
+  let firstFinalUrl = safeStart;
+  let detectedCharset = charset || 'auto';
+  let blockedInfo = null;
+  let aborted = false;
+  let pagesScanned = 0;
+  let currentUrl = safeStart;
+
+  for (let page = 0; page < pageCap; page++) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    if (visited.has(currentUrl)) break;
+    if (page > 0 && delayMs > 0) {
+      try {
+        await sleep(delayMs, signal);
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          aborted = true;
+          break;
+        }
+      }
+    }
+    visited.add(currentUrl);
+
+    const resp = await doFetch(currentUrl, charset);
+    const finalUrl = resolveSafeHttpsUrl(resp?.finalUrl || currentUrl) || currentUrl;
+    visited.add(finalUrl);
+    if (page === 0) {
+      firstFinalUrl = finalUrl;
+      if (resp?.charset) detectedCharset = resp.charset;
+    }
+
+    if (resp?.blocked) {
+      blockedInfo = {
+        kind: resp.blockedKind || 'forbidden',
+        message: resp.blockedMessage || 'Trang nguồn chặn truy cập tự động. Hãy mở bằng trình duyệt.',
+        url: finalUrl
+      };
+      break;
+    }
+
+    pagesScanned++;
+    const pageData = doExtract(resp?.body || '', finalUrl, sourceDef) || {};
+    if (!title && pageData.title) title = pageData.title;
+    if (!author && pageData.author) author = pageData.author;
+    if (!description && pageData.description) description = pageData.description;
+    if (!coverUrl && pageData.coverUrl) coverUrl = pageData.coverUrl;
+
+    for (const ch of Array.isArray(pageData.chapters) ? pageData.chapters : []) {
+      const chUrl = resolveSafeHttpsUrl(ch?.url || '', finalUrl);
+      if (!chUrl || seenUrls.has(chUrl)) continue;
+      seenUrls.add(chUrl);
+      chapters.push({
+        index: chapters.length,
+        title: String(ch?.title || '').replace(/\s+/g, ' ').trim() || `Chương ${chapters.length + 1}`,
+        url: chUrl
+      });
+      if (chapters.length >= chapterCap) break;
+    }
+
+    const nextPageUrl = resolveSafeHttpsUrl(pageData.nextPageUrl || '', finalUrl);
+    onPage?.({ page: pagesScanned, chaptersCount: chapters.length, nextPageUrl });
+
+    if (!nextPageUrl || visited.has(nextPageUrl) || chapters.length >= chapterCap) break;
+    currentUrl = nextPageUrl;
+  }
+
+  return {
+    title: title || 'Truyện web',
+    author,
+    description,
+    coverUrl,
+    chapters,
+    pagesScanned,
+    charset: detectedCharset,
+    finalUrl: firstFinalUrl,
+    blockedInfo,
+    aborted
+  };
+}
+
+/**
+ * Check a saved `format: 'web'` book for newly published chapters.
+ * Appends new URLs without touching cached `webChapters` or reading progress.
+ */
+export async function checkWebBookUpdates(meta, { signal, onProgress, onLibraryChanged } = {}) {
+  if (!meta?.id) throw new Error('Thiếu thông tin sách để kiểm tra chương mới');
+  const originUrl = resolveSafeHttpsUrl(meta.webOriginUrl || '');
+  if (!originUrl) {
+    throw new Error('Sách web này chưa lưu URL mục lục gốc để kiểm tra chương mới');
+  }
+
+  const allSources = await getAllSources().catch(() => []);
+  const sourceDef = (meta.webSourceId ? allSources.find((s) => s.id === meta.webSourceId) : null)
+    || matchSourceByUrl(originUrl, allSources);
+
+  const scan = await scanMultiPageToc({
+    startUrl: originUrl,
+    sourceDef,
+    charset: meta.webCharset || 'auto',
+    signal,
+    onPage: onProgress
+  });
+
+  if (scan.blockedInfo && !scan.chapters.length) {
+    const existing = Array.isArray(meta.webToc) ? meta.webToc : [];
+    return {
+      blocked: true,
+      blockedInfo: scan.blockedInfo,
+      addedCount: 0,
+      totalCount: existing.length,
+      chapters: existing,
+      pagesScanned: scan.pagesScanned
+    };
+  }
+
+  const merged = mergeWebTocChapters(meta.webToc || [], scan.chapters, MAX_WEB_TOC);
+  const patch = {
+    webToc: merged.chapters,
+    ...(scan.coverUrl && !meta.webCoverUrl ? { webCoverUrl: scan.coverUrl } : {})
+  };
+  await updateBook(meta.id, patch);
+
+  if (!meta.coverDataUrl && (scan.coverUrl || meta.webCoverUrl)) {
+    hydrateWebBookCoverAsync(meta, scan.coverUrl || meta.webCoverUrl, onLibraryChanged);
+  }
+
+  return {
+    blocked: Boolean(scan.blockedInfo),
+    blockedInfo: scan.blockedInfo,
+    addedCount: merged.addedCount,
+    totalCount: merged.totalCount,
+    chapters: merged.chapters,
+    pagesScanned: scan.pagesScanned
+  };
+}
+
+/**
  * Find an existing `format: 'web'` book matching the given URL or origin TOC URL, or create a new one.
  */
 async function ensureWebBookRecord({ title, author, lang, charset, sourceId, originUrl, currentUrl, toc = [], description = '', coverUrl = '' }) {
   const existing = await listBooks().catch(() => []);
   const normOrigin = resolveSafeHttpsUrl(originUrl || currentUrl);
   const safeCover = resolveSafeHttpsUrl(coverUrl || '');
+  const cappedToc = Array.isArray(toc) ? toc.slice(0, MAX_WEB_TOC) : [];
   const hit = existing.find((b) =>
     String(b.format || '').toLowerCase() === 'web' &&
     (b.webOriginUrl === normOrigin || (normOrigin && b.webCurrentUrl === normOrigin))
   );
   if (hit) {
     const patch = {
-      ...(toc.length ? { webToc: toc } : {}),
+      ...(cappedToc.length ? { webToc: cappedToc } : {}),
       ...(currentUrl ? { webCurrentUrl: currentUrl } : {}),
       ...(sourceId ? { webSourceId: sourceId } : {}),
       ...(charset && charset !== 'auto' ? { webCharset: charset } : {}),
@@ -223,7 +400,7 @@ async function ensureWebBookRecord({ title, author, lang, charset, sourceId, ori
     lastOpenedAt: Date.now(),
     progress: 0,
     location: currentUrl || normOrigin,
-    lastChapter: toc[0]?.title || title || '',
+    lastChapter: cappedToc[0]?.title || title || '',
     bookmarkCount: 0,
     status: 'unread',
     webOriginUrl: normOrigin,
@@ -232,7 +409,7 @@ async function ensureWebBookRecord({ title, author, lang, charset, sourceId, ori
     webCharset: charset || 'auto',
     webLang: lang || '',
     webCoverUrl: safeCover || '',
-    webToc: Array.isArray(toc) ? toc.slice(0, 800) : []
+    webToc: cappedToc
   };
   await saveBook(meta, null);
   return meta;
@@ -263,12 +440,23 @@ function makeSourceTemplateJson() {
       title: 'h1',
       author: '.author',
       description: '.summary',
+      cover: 'meta[property="og:image"], .book-cover img',
       content: 'article, .chapter-content',
       toc: '.chapter-list a',
       tocTitle: 'h1',
+      tocNext: '.pagination a[rel="next"]',
       prev: 'a[rel="prev"]',
       next: 'a[rel="next"]',
       remove: ['.ads', '.comments']
+    },
+    search: {
+      urlTemplate: 'https://example.com/search?q={query}',
+      items: '.search-result',
+      title: 'h3 a',
+      url: 'h3 a',
+      author: '.author',
+      cover: 'img',
+      desc: '.desc'
     }
   }, null, 2);
 }
@@ -289,21 +477,36 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
   const previewDesc = document.getElementById('explore-preview-desc');
   const previewToc = document.getElementById('explore-preview-toc');
   const btnSaveRead = document.getElementById('btn-explore-save-read');
+  const prefetchCountSelect = document.getElementById('explore-prefetch-count');
   const btnPrefetch = document.getElementById('btn-explore-prefetch');
   const btnStopPrefetch = document.getElementById('btn-explore-stop');
   const prefetchBar = document.getElementById('explore-prefetch-bar');
   const prefetchFill = document.getElementById('explore-prefetch-fill');
   const prefetchLabel = document.getElementById('explore-prefetch-label');
 
+  // Search-in-source controls
+  const searchInput = document.getElementById('explore-search-input');
+  const btnSearch = document.getElementById('btn-explore-search');
+  const searchHint = document.getElementById('explore-search-hint');
+  const searchResultsEl = document.getElementById('explore-search-results');
+
   const sourceListEl = document.getElementById('explore-source-list');
   const btnNewSource = document.getElementById('btn-src-new');
   const btnImportSource = document.getElementById('btn-src-import');
+  const btnImportUrl = document.getElementById('btn-src-import-url');
   const btnExportSource = document.getElementById('btn-src-export');
   const importFileInput = document.getElementById('src-import-file');
+  const importUrlBar = document.getElementById('src-url-import-bar');
+  const importUrlInput = document.getElementById('src-url-import-input');
+  const btnImportUrlGo = document.getElementById('btn-src-import-url-go');
+  const btnImportUrlCancel = document.getElementById('btn-src-import-url-cancel');
 
   // Source JSON editor modal
   const editorModal = document.getElementById('source-editor-modal');
   const editorTextarea = document.getElementById('source-editor-json');
+  const editorTestUrl = document.getElementById('source-editor-test-url');
+  const btnEditorTest = document.getElementById('btn-src-editor-test');
+  const editorTestOut = document.getElementById('source-editor-test-out');
   const editorError = document.getElementById('source-editor-error');
   const btnEditorCancel = document.getElementById('btn-src-editor-cancel');
   const btnEditorSave = document.getElementById('btn-src-editor-save');
@@ -340,6 +543,41 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     if (btnReadNow) btnReadNow.disabled = on;
     if (btnScanToc) btnScanToc.disabled = on;
     if (btnSaveRead) btnSaveRead.disabled = on;
+    if (btnSearch) btnSearch.disabled = on;
+  }
+
+  function getSelectedPrefetchCount() {
+    const raw = Number(prefetchCountSelect?.value);
+    if (!Number.isFinite(raw) || raw < 1) return 10;
+    return Math.min(50, Math.round(raw));
+  }
+
+  function syncPrefetchButtonLabel() {
+    if (!btnPrefetch || !pendingToc) return;
+    const count = Math.min(getSelectedPrefetchCount(), pendingToc.tocData.chapters.length);
+    btnPrefetch.textContent = `Tải trước ${count} chương đầu`;
+  }
+
+  function getSearchSource() {
+    const val = sourceSelect?.value || 'auto';
+    if (val && val !== 'auto') {
+      const hit = cachedSources.find((s) => s.id === val) || null;
+      return hit?.search?.urlTemplate ? hit : null;
+    }
+    return cachedSources.find((s) => s.search?.urlTemplate) || null;
+  }
+
+  function updateSearchHint() {
+    if (!searchHint) return;
+    const src = getSearchSource();
+    const selVal = sourceSelect?.value || 'auto';
+    if (src) {
+      searchHint.textContent = selVal === 'auto'
+        ? `Đang tìm mặc định qua "${src.name}". Chọn nguồn khác ở ô Nguồn CSS để đổi.`
+        : `Tìm trực tiếp trên "${src.name}" (HTTPS-only, zero-log).`;
+    } else {
+      searchHint.textContent = 'Nguồn đang chọn chưa khai báo tìm kiếm (search). Hãy chọn Qidian, Syosetu, Wikisource, Royal Road…';
+    }
   }
 
   function getSelectedSource(url = '') {
@@ -367,6 +605,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       }
       sourceSelect.value = cachedSources.some((s) => s.id === prev) ? prev : 'auto';
     }
+    updateSearchHint();
     renderSourceCards();
   }
 
@@ -384,7 +623,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       title.textContent = s.name;
       const badge = document.createElement('span');
       badge.className = 'src-badge';
-      badge.textContent = `${LANG_BADGE[s.lang] || s.lang} · ${s.charset.toUpperCase()}${s.builtin ? '' : ' · Tùy chỉnh'}`;
+      badge.textContent = `${LANG_BADGE[s.lang] || s.lang} · ${s.charset.toUpperCase()}${s.search?.urlTemplate ? ' · Tìm kiếm' : ''}${s.builtin ? '' : ' · Tùy chỉnh'}`;
       head.append(title, badge);
 
       const note = document.createElement('p');
@@ -401,6 +640,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       useBtn.addEventListener('click', () => {
         if (sourceSelect) sourceSelect.value = s.id;
         if (charsetSelect && s.charset) charsetSelect.value = s.charset;
+        updateSearchHint();
         if (urlInput && s.sampleUrl) {
           urlInput.value = s.sampleUrl;
           urlInput.focus();
@@ -450,12 +690,128 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
       editorError.hidden = true;
       editorError.textContent = '';
     }
+    if (editorTestOut) {
+      editorTestOut.hidden = true;
+      editorTestOut.replaceChildren();
+    }
+    if (editorTestUrl) editorTestUrl.value = '';
     editorModal.hidden = false;
     editorTextarea.focus();
   }
 
   function closeEditor() {
     if (editorModal) editorModal.hidden = true;
+    if (editorTestOut) {
+      editorTestOut.hidden = true;
+      editorTestOut.replaceChildren();
+    }
+  }
+
+  function renderSearchResults(items, sourceDef) {
+    if (!searchResultsEl) return;
+    searchResultsEl.replaceChildren();
+    if (!items.length) {
+      searchResultsEl.hidden = true;
+      return;
+    }
+    for (const item of items) {
+      const li = document.createElement('li');
+      li.className = 'explore-search-item';
+
+      const title = document.createElement('strong');
+      title.className = 'explore-search-item-title';
+      title.textContent = item.title;
+      li.append(title);
+
+      if (item.author) {
+        const meta = document.createElement('span');
+        meta.className = 'explore-search-item-meta';
+        meta.textContent = item.author;
+        li.append(meta);
+      }
+
+      if (item.desc) {
+        const desc = document.createElement('p');
+        desc.className = 'explore-search-item-desc';
+        desc.textContent = item.desc;
+        li.append(desc);
+      }
+
+      const row = document.createElement('div');
+      row.className = 'explore-search-item-actions';
+
+      const scanBtn = document.createElement('button');
+      scanBtn.type = 'button';
+      scanBtn.className = 'btn-mini btn-mini--active';
+      scanBtn.textContent = 'Quét mục lục';
+      scanBtn.addEventListener('click', () => {
+        if (urlInput) urlInput.value = item.url;
+        if (sourceSelect && sourceDef?.id) sourceSelect.value = sourceDef.id;
+        updateSearchHint();
+        handleScanToc();
+      });
+
+      const readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'btn-mini';
+      readBtn.textContent = 'Mở đọc ngay';
+      readBtn.addEventListener('click', () => {
+        if (urlInput) urlInput.value = item.url;
+        if (sourceSelect && sourceDef?.id) sourceSelect.value = sourceDef.id;
+        updateSearchHint();
+        handleReadNow();
+      });
+
+      row.append(scanBtn, readBtn);
+      li.append(row);
+      searchResultsEl.append(li);
+    }
+    searchResultsEl.hidden = false;
+  }
+
+  async function handleSearchInSource() {
+    if (busy) return;
+    hideBlocked();
+    const query = String(searchInput?.value || '').trim();
+    if (!query) {
+      setStatus('Hãy nhập từ khóa tên truyện hoặc tác giả để tìm trong nguồn.', true);
+      searchInput?.focus();
+      return;
+    }
+    const sourceDef = getSearchSource();
+    if (!sourceDef) {
+      setStatus('Nguồn đang chọn chưa hỗ trợ tìm kiếm. Hãy chọn Qidian, Syosetu, Wikisource, Royal Road hoặc thêm mục "search" vào JSON.', true);
+      return;
+    }
+    const searchUrl = buildSourceSearchUrl(sourceDef, query);
+    if (!searchUrl) {
+      setStatus('Không tạo được URL tìm kiếm HTTPS hợp lệ cho nguồn này.', true);
+      return;
+    }
+
+    setBusy(true);
+    if (searchResultsEl) searchResultsEl.hidden = true;
+    setStatus(`Đang tìm "${query}" trên ${sourceDef.name}…`);
+    try {
+      const resp = await fetchExternalSource({ url: searchUrl, charset: sourceDef.charset || 'auto' });
+      if (resp.blocked) {
+        setStatus('');
+        showBlocked(resp.blockedMessage, resp.finalUrl || searchUrl);
+        return;
+      }
+      const items = extractSearchResultsFromHtml(resp.body, resp.finalUrl || searchUrl, sourceDef);
+      if (!items.length) {
+        renderSearchResults([], sourceDef);
+        setStatus(`Không tìm thấy kết quả phù hợp trên ${sourceDef.name} (hoặc trang đổi cấu trúc HTML).`, true);
+        return;
+      }
+      renderSearchResults(items, sourceDef);
+      setStatus(`Tìm thấy ${items.length} kết quả trên ${sourceDef.name}.`);
+    } catch (err) {
+      setStatus(err?.message || 'Không thể tìm kiếm trên nguồn này.', true);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleReadNow() {
@@ -542,29 +898,42 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     setBusy(true);
     setStatus('Đang quét thông tin & mục lục…');
     try {
-      const resp = await fetchExternalSource({ url: safeUrl, charset });
-      if (resp.blocked) {
+      const scan = await scanMultiPageToc({
+        startUrl: safeUrl,
+        sourceDef,
+        charset,
+        onPage: ({ page, chaptersCount }) => {
+          setStatus(`Đang quét mục lục trang ${page} (${chaptersCount} chương)…`);
+        }
+      });
+      if (scan.blockedInfo && !scan.chapters.length) {
         setStatus('');
-        showBlocked(resp.blockedMessage, resp.finalUrl || safeUrl);
+        showBlocked(scan.blockedInfo.message, scan.blockedInfo.url || safeUrl);
         return;
       }
-      const tocData = extractTocFromHtml(resp.body, resp.finalUrl || safeUrl, sourceDef);
-      if (!tocData.chapters.length) {
-        // Fallback: open directly as a single readable page? Suggest reading now.
+      if (!scan.chapters.length) {
         setStatus('Không tìm thấy danh sách chương theo selector nguồn này. Nếu đây là 1 chương lẻ, hãy bấm "Mở đọc ngay".', true);
         return;
       }
 
+      const tocData = {
+        title: scan.title,
+        author: scan.author,
+        description: scan.description,
+        coverUrl: scan.coverUrl,
+        chapters: scan.chapters
+      };
       pendingToc = {
         tocData,
-        originUrl: resp.finalUrl || safeUrl,
+        originUrl: scan.finalUrl || safeUrl,
         sourceDef,
-        charset: resp.charset || charset
+        charset: scan.charset || charset
       };
 
       if (previewTitle) previewTitle.textContent = tocData.title;
       if (previewMeta) {
-        previewMeta.textContent = `${tocData.author ? tocData.author + ' · ' : ''}${tocData.chapters.length} chương · ${sourceDef?.name || 'Tự nhận diện'}`;
+        const pageNote = scan.pagesScanned > 1 ? ` · ${scan.pagesScanned} trang` : '';
+        previewMeta.textContent = `${tocData.author ? tocData.author + ' · ' : ''}${tocData.chapters.length} chương${pageNote} · ${sourceDef?.name || 'Tự nhận diện'}`;
       }
       if (previewDesc) {
         previewDesc.textContent = tocData.description || '';
@@ -584,13 +953,15 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
           previewToc.append(more);
         }
       }
-      if (btnPrefetch) {
-        const count = Math.min(10, tocData.chapters.length);
-        btnPrefetch.textContent = `Tải trước ${count} chương đầu`;
-      }
+      syncPrefetchButtonLabel();
       if (prefetchBar) prefetchBar.hidden = true;
       if (previewCard) previewCard.hidden = false;
-      setStatus('');
+      if (scan.blockedInfo) {
+        showBlocked(scan.blockedInfo.message, scan.blockedInfo.url || safeUrl);
+        setStatus(`Đã quét ${tocData.chapters.length} chương trước khi trang nguồn chặn.`);
+      } else {
+        setStatus('');
+      }
     } catch (err) {
       setStatus(err?.message || 'Không quét được mục lục từ URL này.', true);
     } finally {
@@ -636,7 +1007,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     try {
       const meta = await savePendingTocBook();
       if (!meta) return;
-      const items = pendingToc.tocData.chapters.slice(0, 10);
+      const items = pendingToc.tocData.chapters.slice(0, getSelectedPrefetchCount());
       prefetchAbort = new AbortController();
       if (prefetchBar) prefetchBar.hidden = false;
       if (btnPrefetch) btnPrefetch.disabled = true;
@@ -676,9 +1047,140 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     }
   }
 
+  async function handleTestEditorSelectors() {
+    if (!editorTextarea || !editorTestOut) return;
+    if (editorError) {
+      editorError.hidden = true;
+      editorError.textContent = '';
+    }
+    let validated;
+    try {
+      const parsed = JSON.parse(editorTextarea.value || '');
+      validated = validateSourceDef(parsed);
+    } catch (err) {
+      if (editorError) {
+        editorError.textContent = err?.message || 'JSON nguồn không hợp lệ';
+        editorError.hidden = false;
+      }
+      return;
+    }
+    const testUrl = resolveSafeHttpsUrl(editorTestUrl?.value || validated.sampleUrl || '');
+    if (!testUrl) {
+      if (editorError) {
+        editorError.textContent = 'Nhập URL HTTPS hợp lệ để thử tách selector.';
+        editorError.hidden = false;
+      }
+      editorTestUrl?.focus();
+      return;
+    }
+
+    if (btnEditorTest) btnEditorTest.disabled = true;
+    editorTestOut.replaceChildren();
+    const loadingP = document.createElement('p');
+    loadingP.textContent = 'Đang tải và kiểm tra selector…';
+    editorTestOut.append(loadingP);
+    editorTestOut.hidden = false;
+
+    try {
+      const resp = await fetchExternalSource({ url: testUrl, charset: validated.charset || 'auto' });
+      editorTestOut.replaceChildren();
+      if (resp.blocked) {
+        const b = document.createElement('strong');
+        b.textContent = 'Trang nguồn đang chặn truy cập tự động';
+        const p = document.createElement('p');
+        p.textContent = resp.blockedMessage || 'Không thể thử selector trực tiếp trên trang này.';
+        editorTestOut.append(b, p);
+        return;
+      }
+      const finalUrl = resp.finalUrl || testUrl;
+      const toc = extractTocFromHtml(resp.body, finalUrl, validated);
+      const readable = extractReadableFromHtml(resp.body, finalUrl, validated);
+      const sampleBlocks = extractParagraphBlocksFromHtml(readable.html).slice(0, 2);
+
+      const addLine = (label, value) => {
+        const row = document.createElement('p');
+        const k = document.createElement('strong');
+        k.textContent = `${label}: `;
+        row.append(k, document.createTextNode(value));
+        editorTestOut.append(row);
+      };
+
+      addLine('Tiêu đề', readable.title || toc.title || '—');
+      addLine('Tác giả', readable.author || toc.author || '—');
+      addLine('Bìa (URL)', readable.coverUrl || toc.coverUrl || 'Không tìm thấy');
+      addLine(
+        'Mục lục',
+        `${toc.chapters.length} chương${toc.nextPageUrl ? ' (có trang mục lục kế tiếp)' : ''}`
+      );
+      addLine('Nội dung', `${readable.wordCount} từ/ký tự · ngôn ngữ ${readable.lang}`);
+
+      if (sampleBlocks.length) {
+        const hdr = document.createElement('strong');
+        hdr.textContent = '2 đoạn mẫu:';
+        editorTestOut.append(hdr);
+        for (const blk of sampleBlocks) {
+          const sp = document.createElement('p');
+          sp.className = 'src-test-sample';
+          sp.textContent = blk.text.slice(0, 240);
+          editorTestOut.append(sp);
+        }
+      }
+    } catch (err) {
+      editorTestOut.replaceChildren();
+      const p = document.createElement('p');
+      p.textContent = err?.message || 'Lỗi khi thử tách selector.';
+      editorTestOut.append(p);
+    } finally {
+      if (btnEditorTest) btnEditorTest.disabled = false;
+    }
+  }
+
+  async function handleImportFromUrl() {
+    const rawUrl = resolveSafeHttpsUrl(importUrlInput?.value || '');
+    if (!rawUrl) {
+      onToast?.('Vui lòng nhập URL HTTPS hợp lệ chứa tệp JSON nguồn');
+      importUrlInput?.focus();
+      return;
+    }
+    if (btnImportUrlGo) btnImportUrlGo.disabled = true;
+    try {
+      const resp = await fetchExternalSource({
+        url: rawUrl,
+        accept: 'application/json,text/plain;q=0.9,*/*;q=0.1',
+        maxBytes: 512 * 1024
+      });
+      if (resp.blocked) {
+        onToast?.(resp.blockedMessage || 'URL nguồn JSON đang chặn truy cập tự động');
+        return;
+      }
+      if (resp.status < 200 || resp.status >= 300) {
+        onToast?.(`Không tải được gói nguồn (HTTP ${resp.status})`);
+        return;
+      }
+      const added = await importSourcesFromJson(resp.body);
+      await refreshSources();
+      if (importUrlBar) importUrlBar.hidden = true;
+      if (importUrlInput) importUrlInput.value = '';
+      onToast?.(`Đã nhập ${added.length} nguồn JSON từ URL HTTPS`);
+    } catch (err) {
+      onToast?.(err?.message || 'Không nhập được gói nguồn từ URL này');
+    } finally {
+      if (btnImportUrlGo) btnImportUrlGo.disabled = false;
+    }
+  }
+
   // Bind UI events
   btnReadNow?.addEventListener('click', handleReadNow);
   btnScanToc?.addEventListener('click', handleScanToc);
+  btnSearch?.addEventListener('click', handleSearchInSource);
+  sourceSelect?.addEventListener('change', updateSearchHint);
+  prefetchCountSelect?.addEventListener('change', syncPrefetchButtonLabel);
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSearchInSource();
+    }
+  });
   urlInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -691,6 +1193,7 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
 
   btnNewSource?.addEventListener('click', () => openEditor(makeSourceTemplateJson()));
   btnEditorCancel?.addEventListener('click', closeEditor);
+  btnEditorTest?.addEventListener('click', handleTestEditorSelectors);
   editorModal?.addEventListener('click', (e) => {
     if (e.target === editorModal) closeEditor();
   });
@@ -706,6 +1209,23 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
         editorError.textContent = err?.message || 'JSON nguồn không hợp lệ';
         editorError.hidden = false;
       }
+    }
+  });
+
+  btnImportUrl?.addEventListener('click', () => {
+    if (!importUrlBar) return;
+    const willShow = importUrlBar.hidden;
+    importUrlBar.hidden = !willShow;
+    if (willShow) importUrlInput?.focus();
+  });
+  btnImportUrlCancel?.addEventListener('click', () => {
+    if (importUrlBar) importUrlBar.hidden = true;
+  });
+  btnImportUrlGo?.addEventListener('click', handleImportFromUrl);
+  importUrlInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleImportFromUrl();
     }
   });
 
@@ -743,6 +1263,10 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
     handleBack: () => {
       if (editorModal && !editorModal.hidden) {
         closeEditor();
+        return true;
+      }
+      if (importUrlBar && !importUrlBar.hidden) {
+        importUrlBar.hidden = true;
         return true;
       }
       return false;

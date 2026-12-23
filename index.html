@@ -281,6 +281,16 @@
               <button type="button" class="btn-ghost" id="btn-explore-scan">Quét mục lục</button>
             </div>
 
+            <div class="explore-search-box">
+              <label class="modal-label" for="explore-search-input">Tìm truyện theo từ khóa trong nguồn</label>
+              <div class="explore-search-row">
+                <input type="search" class="modal-field" id="explore-search-input" placeholder="Nhập tên truyện hoặc tác giả…" autocomplete="off" />
+                <button type="button" class="btn-ghost" id="btn-explore-search">Tìm trong nguồn</button>
+              </div>
+              <p class="explore-search-hint" id="explore-search-hint">Hỗ trợ tìm kiếm trên Qidian (công khai), Syosetu, Kakuyomu, Wikisource, Royal Road, Gutenberg, AO3.</p>
+              <ul class="explore-search-results" id="explore-search-results" hidden></ul>
+            </div>
+
             <p class="explore-status" id="explore-status" hidden role="status" aria-live="polite"></p>
           </div>
 
@@ -299,6 +309,11 @@
             <ol class="explore-preview-toc" id="explore-preview-toc"></ol>
             <div class="explore-btn-row">
               <button type="button" class="btn-primary btn-primary--sm" id="btn-explore-save-read">Lưu vào tủ &amp; đọc</button>
+              <select class="modal-field explore-prefetch-select" id="explore-prefetch-count" aria-label="Số chương tải trước">
+                <option value="10">10 chương</option>
+                <option value="25">25 chương</option>
+                <option value="50">50 chương</option>
+              </select>
               <button type="button" class="btn-mini" id="btn-explore-prefetch">Tải trước 10 chương đầu</button>
               <button type="button" class="btn-mini" id="btn-explore-stop" hidden>Dừng</button>
             </div>
@@ -315,8 +330,16 @@
             <div class="explore-sources-tools">
               <button type="button" class="btn-mini btn-mini--active" id="btn-src-new">+ Thêm</button>
               <button type="button" class="btn-mini" id="btn-src-import">Nhập JSON</button>
+              <button type="button" class="btn-mini" id="btn-src-import-url">Nhập URL</button>
               <button type="button" class="btn-mini" id="btn-src-export">Xuất JSON</button>
               <input type="file" id="src-import-file" accept=".json,application/json" hidden />
+            </div>
+          </div>
+          <div class="src-url-import-bar" id="src-url-import-bar" hidden>
+            <input type="url" class="modal-field" id="src-url-import-input" placeholder="https://... (đường dẫn tệp JSON nguồn)" autocomplete="off" inputmode="url" />
+            <div class="explore-btn-row">
+              <button type="button" class="btn-primary btn-primary--sm" id="btn-src-import-url-go">Tải &amp; Nhập</button>
+              <button type="button" class="btn-mini" id="btn-src-import-url-cancel">Hủy</button>
             </div>
           </div>
           <p class="tr-privacy-note">Chỉ chấp nhận định nghĩa JSON/CSS Selector thuần — không chạy mã JS lạ, không lưu cookie hay lịch sử URL lên máy chủ. Trên bản Web cần chạy <code>Mo-TieuThuVien.bat</code> (<code>server.py</code>) để vượt CORS cục bộ; trên Android APK dùng tầng mạng Native.</p>
@@ -1407,6 +1430,7 @@
 
     <!-- Standalone book actions -->
     <div class="detail-book-actions" id="detail-book-actions" hidden>
+      <button type="button" class="btn-mini" id="btn-detail-check-updates" hidden>Kiểm tra chương mới</button>
       <button type="button" class="btn-mini" id="btn-detail-book-series">Gom vào Bộ truyện</button>
       <button type="button" class="btn-mini detail-danger-btn" id="btn-detail-book-delete">Xóa sách</button>
     </div>
@@ -1563,6 +1587,11 @@
       <h3 id="source-editor-title">Nguồn khai báo JSON / CSS Selector</h3>
       <p class="modal-sub">Chỉ hỗ trợ HTTPS và CSS Selector thuần túy (từ chối mọi trường chạy mã JS).</p>
       <textarea class="modal-field modal-textarea modal-code" id="source-editor-json" spellcheck="false" aria-label="Nội dung JSON nguồn"></textarea>
+      <div class="src-test-bar">
+        <input type="url" class="modal-field" id="source-editor-test-url" placeholder="https://... (dán URL chương hoặc mục lục để thử tách)" autocomplete="off" inputmode="url" />
+        <button type="button" class="btn-mini" id="btn-src-editor-test">Thử tách URL</button>
+      </div>
+      <div class="src-test-out" id="source-editor-test-out" hidden></div>
       <p class="explore-status is-error" id="source-editor-error" hidden role="alert"></p>
       <div class="modal-actions">
         <button type="button" class="btn-mini" id="btn-src-editor-cancel">Hủy</button>
