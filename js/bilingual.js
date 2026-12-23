@@ -22,10 +22,11 @@ import {
   chunkItemsForBatch,
   lookupCachedChapterItems
 } from './translate.js';
+import { readTimeline, translationMemory } from './memory-store.js';
+import { showMemoryPanel } from './memory-panel.js';
 import { formatTranslateSummary } from './translate-profile.js';
 import {
   getTranslationsByChapter,
-  getTranslationsByBook,
   deleteTranslationsByChapter,
   putTranslation,
   makeChapterKey,
@@ -203,7 +204,6 @@ export function createBilingualController({
   onOpenTranslateProfile,
   getGlossaryCount,
   onGlossaryUpdated,
-  onStorySummary,
   onToast,
   onTranslateActiveChange
 }) {
@@ -311,6 +311,50 @@ export function createBilingualController({
       bookMeta
     });
   };
+
+  const isCurrent = ctx => {
+    const active = getActiveBook?.();
+    return active?.meta?.id === ctx.bookId && (active.mode === 'pdf'
+      ? ctx.chapterId === `pdf:p${active.pageNum || 1}`
+      : currentCtx?.chapterId === ctx.chapterId && currentCtx?.root === ctx.root);
+  };
+
+  async function timelineFor(ctx, blocks) {
+    if (!ctx || !isCurrent(ctx)) throw new DOMException('Đã đổi chương', 'AbortError');
+    const signature = hashText(blocks.map(b => b.srcHash || hashText(b.text)).join('|'));
+    const memory = await readTimeline(getActiveBook().meta, getEffectivePrefs().targetLang,
+      ctx.chapterId, signature, blocks.length, ctx.webOrder);
+    if (!isCurrent(ctx)) throw new DOMException('Đã đổi chương', 'AbortError');
+    return memory;
+  }
+
+  async function memoryOptions(ctx, blocks, signal) {
+    const memory = await timelineFor(ctx, blocks);
+    if (signal.aborted) throw new DOMException('Đã hủy dịch', 'AbortError');
+    return translationMemory(memory, { signal, isCurrent: () => isCurrent(ctx), warn: onToast });
+  }
+
+  async function openMemory(selection = null) {
+    try {
+      const active = getActiveBook?.();
+      const pdf = active?.mode === 'pdf';
+      const ctx = pdf ? { bookId: active.meta.id, chapterId: `pdf:p${active.pageNum || 1}` } : currentCtx;
+      if (!ctx) return onToast?.('Mở một chương để xem bộ nhớ.');
+      const blocks = pdf
+        ? splitPdfParagraphs(await getPdfPageText?.() || '').map(text => ({ text }))
+        : collectReadableBlocks(ctx.root);
+      if (!blocks.length) return onToast?.('Chưa có văn bản để gắn mốc.');
+      const load = () => timelineFor(ctx, blocks);
+      const memory = await load();
+      if (memory.order === null) return onToast?.('Chưa xác định được thứ tự chương.');
+      const selected = selection ? blocks.findIndex(b => b.el?.contains(selection.range.startContainer)) : -1;
+      const firstVisible = pdf ? 0 : blocks.findIndex(b => b.el.getBoundingClientRect().bottom > 0);
+      showMemoryPanel({ memory, load, blocks, unplaced: getEffectivePrefs().storySummary,
+        selected, visible: Math.max(0, firstVisible), isCurrent: () => isCurrent(ctx) });
+    } catch (error) {
+      if (error.name !== 'AbortError') onToast?.(error.message);
+    }
+  }
 
   function syncSheetUI() {
     const eff = getEffectivePrefs();
@@ -456,11 +500,16 @@ export function createBilingualController({
 
     const active = getActiveBook?.();
     try {
+      const blocks = collectReadableBlocks(currentCtx?.root);
+      const at = blocks.findIndex(b => b.el.contains(selSnap.range.startContainer));
+      const signal = cardAbort.signal;
+      const memory = await timelineFor(currentCtx, blocks);
       const out = await translateText(selSnap.text, {
+        memory, blockIndex: at < 0 ? null : at, skipCache: true,
         bookId: active?.meta?.id || '_global',
         bookMeta: active?.meta || null,
         seriesMeta: active?.seriesMeta || null,
-        signal: cardAbort.signal
+        signal
       });
       if (currentSel) currentSel.dst = out.dst;
       selSnap.dst = out.dst;
@@ -670,6 +719,7 @@ export function createBilingualController({
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
           id: blk.id,
+          memory: await timelineFor(ctx, collectReadableBlocks(ctx.root)),
           bookMeta,
           seriesMeta,
           skipCache: true,
@@ -853,6 +903,7 @@ export function createBilingualController({
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
           id: blk.id,
+          memory: await timelineFor(ctx, collectReadableBlocks(ctx.root)),
           bookMeta,
           seriesMeta
         });
@@ -872,10 +923,7 @@ export function createBilingualController({
     const blocks = collectReadableBlocks(ctx.root);
     if (!blocks.length) return { blocks, hits: new Map(), missing: [] };
     const prefs = getEffectivePrefs();
-    let recs = await getTranslationsByChapter(ctx.bookId, ctx.chapterId).catch(() => []);
-    if (!recs.length) {
-      recs = await getTranslationsByBook(ctx.bookId).catch(() => []);
-    }
+    const recs = await getTranslationsByChapter(ctx.bookId, ctx.chapterId).catch(() => []);
     const { hits, missing } = lookupCachedChapterItems(blocks, recs, {
       bookId: ctx.bookId,
       chapterId: ctx.chapterId,
@@ -941,6 +989,7 @@ export function createBilingualController({
               bookMeta,
               seriesMeta,
               signal: activeAbort.signal,
+              ...await memoryOptions(ctx, ctx.blocks, activeAbort.signal),
               onItemDone: (item, dst, fromCache, meta) => {
                 if (token !== viewportCtxToken) return;
                 const entry = mapById.get(String(item.id));
@@ -1023,6 +1072,7 @@ export function createBilingualController({
     if (token !== viewportCtxToken) return;
     if (!blocks.length || !missing.length) return;
 
+    ctx.blocks = blocks;
     viewportChunks = chunkItemsForBatch(missing);
     viewportDoneSet = new Set();
     viewportQueuedSet = new Set();
@@ -1059,7 +1109,9 @@ export function createBilingualController({
   async function translateCurrentPdfPage({ skipCache = false } = {}) {
     const active = getActiveBook?.();
     if (!active || active.mode !== 'pdf') return;
+    const page = active.pageNum;
     const raw = await getPdfPageText?.();
+    if (getActiveBook?.() !== active || active.pageNum !== page) return;
     if (!raw || raw.trim().length < 5) {
       if (onToast) onToast('Trang PDF này chưa có văn bản (PDF scan sẽ dùng OCR ở Bước 5)');
       return;
@@ -1069,7 +1121,8 @@ export function createBilingualController({
 
     const pdfChapId = normalizeStableChapterId(`pdf:p${active.pageNum || 1}`);
     abortChapter();
-    activeAbort = new AbortController();
+    const run = new AbortController();
+    activeAbort = run;
     runningChapter = true;
     runningMode = 'full';
     syncSheetUI();
@@ -1102,7 +1155,8 @@ export function createBilingualController({
           bookMeta: active.meta,
           seriesMeta: active.seriesMeta || null,
           skipCache,
-          signal: activeAbort.signal,
+          signal: run.signal,
+          ...await memoryOptions({ bookId: active.meta.id, chapterId: pdfChapId }, pairEls, run.signal),
           onItemDone: (item, dst) => {
             const target = pairEls[Number(item.id)];
             if (target) target.dstEl.textContent = dst;
@@ -1117,10 +1171,12 @@ export function createBilingualController({
     } catch (err) {
       if (err?.name !== 'AbortError' && onToast) onToast(`Lỗi dịch PDF: ${err?.message || err}`);
     } finally {
-      runningChapter = false;
-      runningMode = '';
-      activeAbort = null;
-      syncSheetUI();
+      if (run === activeAbort) {
+        runningChapter = false;
+        runningMode = '';
+        activeAbort = null;
+        syncSheetUI();
+      }
     }
   }
 
@@ -1146,13 +1202,15 @@ export function createBilingualController({
     }
     abortChapter();
     const ctx = { ...currentCtx };
-    activeAbort = new AbortController();
+    const run = new AbortController();
+    activeAbort = run;
     runningChapter = true;
     runningMode = 'full';
     syncSheetUI();
     if (sheetPdfWrap) sheetPdfWrap.hidden = true;
 
     const { blocks, hits, missing } = await hydrateCachedChapter(ctx);
+    if (run.signal.aborted || !isCurrent(ctx)) return;
     if (!blocks.length) {
       runningChapter = false;
       runningMode = '';
@@ -1182,29 +1240,24 @@ export function createBilingualController({
       mapById.set(blk.id, { blk, dstEl });
     }
 
-    const initialContext = blocks
-      .filter((b) => hits.has(b.id))
-      .slice(-3)
-      .map((b) => ({ src: b.text, vi: hits.get(b.id).dst }));
-
     setProgressUI(hits.size, blocks.length, hits.size);
     try {
       const { bookMeta, seriesMeta } = getTranslateCtx();
       await translateBatch(
-        missing.map((b) => ({ id: b.id, text: b.text, srcHash: b.srcHash })),
+        blocks.map(({ id, text, srcHash }) => ({ id, text, srcHash })),
         {
           bookId: ctx.bookId,
           chapterId: ctx.chapterId,
           bookMeta,
           seriesMeta,
-          initialContext,
-          signal: activeAbort.signal,
+          signal: run.signal,
+          ...await memoryOptions(ctx, blocks, run.signal),
           onItemDone: (item, dst, fromCache, meta) => {
             const entry = mapById.get(String(item.id));
             if (!entry) return;
             renderDstContent(entry.dstEl, dst, { fromCache, manual: Boolean(meta?.manual), blk: entry.blk, ctx });
           },
-          onProgress: (done, total, cacheCount) => setProgressUI(hits.size + done, blocks.length, hits.size + cacheCount),
+          onProgress: setProgressUI,
           onNewTerms: (merged) => {
             if (merged?.stats?.added > 0 || merged?.stats?.mergedAlias > 0) {
               onGlossaryUpdated?.(merged);
@@ -1213,8 +1266,6 @@ export function createBilingualController({
               onToast(`Đã tự học ${merged.stats.added} tên riêng mới`);
             }
           },
-          updateStorySummary: true,
-          onStorySummary: (summary, info) => onStorySummary?.(summary, info),
           onModelFallback: ({ toModel }) => {
             if (onToast) onToast(`Chuyển sang model dự phòng: ${toModel}`);
           }
@@ -1242,10 +1293,12 @@ export function createBilingualController({
         if (onToast) onToast(`Lỗi dịch: ${msg}`);
       }
     } finally {
-      runningChapter = false;
-      runningMode = '';
-      activeAbort = null;
-      syncSheetUI();
+      if (run === activeAbort) {
+        runningChapter = false;
+        runningMode = '';
+        activeAbort = null;
+        syncSheetUI();
+      }
     }
   }
 
@@ -1327,13 +1380,14 @@ export function createBilingualController({
   }
 
   /** Attach selection & double-tap listeners + reapply highlights + instant DB hydration when bilingual is active. */
-  function attachDocument(root, { bookId, chapterId = '', isIframe = false, iframe = null } = {}) {
+  function attachDocument(root, { bookId, chapterId = '', isIframe = false, iframe = null, webOrder } = {}) {
     const doc = isIframe ? root : (root?.ownerDocument || document);
     currentCtx = {
       root,
       doc,
       bookId,
       chapterId: normalizeStableChapterId(chapterId),
+      webOrder,
       isIframe,
       iframe
     };
@@ -1587,6 +1641,11 @@ export function createBilingualController({
       : (currentSel?.dst || (cardDst?.classList.contains('is-loading') || cardDst?.classList.contains('is-err') ? '' : cardDst?.textContent) || '')).trim().slice(0, 200);
     hideCard();
     onOpenGlossary?.({ prefillSrc: src, prefillDst: dst });
+  });
+  document.getElementById('btn-tr-memory')?.addEventListener('click', () => openMemory());
+  document.getElementById('u220-card-memory')?.addEventListener('click', () => {
+    hideCard();
+    openMemory(currentSel);
   });
   sheetBtnGlossary?.addEventListener('click', () => onOpenGlossary?.({}));
   sheetBtnProfile?.addEventListener('click', () => {

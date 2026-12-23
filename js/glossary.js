@@ -11,11 +11,14 @@
 import {
   uid,
   GLOSSARY_TYPES,
+  normalizeAliasMeta,
   getBook,
   listGlossary,
   putGlossaryItem,
   putGlossaryBatch,
   deleteGlossaryItem,
+  deleteGlossaryByBook,
+  replaceGlossaryByBook,
   seriesGlossaryScope,
   parseSeriesGlossaryScope
 } from './db.js';
@@ -58,19 +61,24 @@ function normalizeEntryShape(it) {
   const src = String(it?.src ?? it?.raw ?? '').trim();
   const dst = String(it?.dst ?? it?.vi ?? '').trim();
   if (!src || !dst) return null;
+  const aliases = normalizeAliases(it?.aliases, src);
+  const aliasMeta = normalizeAliasMeta(it?.aliasMeta, aliases);
   const type = GLOSSARY_TYPES.includes(it?.type) ? it.type : 'term';
   const status = it?.status === 'auto' ? 'auto' : 'locked';
-  return {
+  const out = {
     ...it,
     src,
     dst,
-    aliases: normalizeAliases(it?.aliases, src),
+    aliases,
     type,
     note: String(it?.note || '').trim(),
     status,
     pinned: Boolean(it?.pinned),
     caseSensitive: Boolean(it?.caseSensitive)
   };
+  if (aliasMeta) out.aliasMeta = aliasMeta;
+  else delete out.aliasMeta;
+  return out;
 }
 
 /**
@@ -168,6 +176,38 @@ function containsTerm(haystack, needle, caseSensitive) {
   return false;
 }
 
+// Scope even pinned terms and aliases to the present text in timeline mode.
+// Fail-closed: when only an unclassified alias matches, never leak entry.dst.
+export function sceneGlossary(text, entries, settings) {
+  if (!settings) return filterRelevantGlossary(text, entries);
+  const out = [];
+  for (const entry of filterRelevantGlossary(text, entries, 50, { maxPinned: 0 })) {
+    const matchSrc = containsTerm(text, entry.src, entry.caseSensitive);
+    const matchedAliases = (entry.aliases || [])
+      .filter(name => containsTerm(text, name, entry.caseSensitive));
+    const meta = entry.aliasMeta || {};
+    if (matchSrc) {
+      const safeAliases = matchedAliases.filter(name => {
+        const kind = meta[name]?.kind;
+        return kind === 'spelling' || kind === 'reading';
+      });
+      out.push({ ...entry, src: entry.src, raw: entry.src, aliases: safeAliases,
+        note: settings.useNotes ? entry.note : '' });
+      continue;
+    }
+    const safe = matchedAliases.find(name => {
+      const m = meta[name];
+      return m?.kind === 'spelling' || m?.kind === 'reading' || (m?.kind === 'public' && m?.vi);
+    });
+    if (!safe) continue;
+    const m = meta[safe];
+    const neutralDst = (m?.kind === 'public' && m?.vi) ? m.vi : entry.dst;
+    out.push({ ...entry, src: safe, raw: safe, dst: neutralDst, vi: neutralDst, aliases: [],
+      note: settings.useNotes && m?.kind !== 'public' ? entry.note : '' });
+  }
+  return out;
+}
+
 function entryMatchesText(hay, entry) {
   if (containsTerm(hay, entry.src, entry.caseSensitive)) return true;
   if (Array.isArray(entry.aliases) && entry.aliases.length) {
@@ -177,7 +217,7 @@ function entryMatchesText(hay, entry) {
 }
 
 function toMatchedGlossaryItem(entry) {
-  return {
+  const item = {
     src: entry.src,
     dst: entry.dst,
     raw: entry.src,
@@ -189,6 +229,8 @@ function toMatchedGlossaryItem(entry) {
     pinned: Boolean(entry.pinned),
     caseSensitive: Boolean(entry.caseSensitive)
   };
+  if (entry.aliasMeta) item.aliasMeta = entry.aliasMeta;
+  return item;
 }
 
 /**
@@ -517,7 +559,7 @@ export function exportGlossaryJson(items = [], meta = {}) {
     scope: meta.scope || 'mixed',
     items: items.map((it) => {
       const norm = normalizeEntryShape(it) || it;
-      return {
+      const row = {
         src: String(norm.src || '').trim(),
         dst: String(norm.dst || '').trim(),
         aliases: Array.isArray(norm.aliases) ? norm.aliases : [],
@@ -528,6 +570,8 @@ export function exportGlossaryJson(items = [], meta = {}) {
         scope: glossaryScopeLabel(norm.bookId),
         caseSensitive: Boolean(norm.caseSensitive)
       };
+      if (norm.aliasMeta) row.aliasMeta = norm.aliasMeta;
+      return row;
     })
   }, null, 2);
 }
@@ -659,19 +703,23 @@ export function parseGlossaryJson(jsonText, defaultBookId = GLOBAL_BOOK_ID, seri
     if (rawScope === 'global' || it?.bookId === GLOBAL_BOOK_ID) bookId = GLOBAL_BOOK_ID;
     else if (rawScope === 'series' && serScope) bookId = serScope;
     else if (parseSeriesGlossaryScope(it?.bookId)) bookId = seriesGlossaryScope(it.bookId);
+    const aliases = normalizeAliases(it?.aliases, src);
+    const aliasMeta = normalizeAliasMeta(it?.aliasMeta, aliases);
     const rawType = String(it?.type || '').trim().toLowerCase();
-    out.push({
+    const row = {
       id: uid('gl'),
       bookId,
       src,
       dst,
-      aliases: normalizeAliases(it?.aliases, src),
+      aliases,
       type: GLOSSARY_TYPES.includes(rawType) ? rawType : 'term',
       note: String(it?.note || '').trim(),
       status: it?.status === 'auto' ? 'auto' : 'locked',
       pinned: Boolean(it?.pinned),
       caseSensitive: Boolean(it?.caseSensitive)
-    });
+    };
+    if (aliasMeta) row.aliasMeta = aliasMeta;
+    out.push(row);
   }
   return out;
 }
@@ -724,6 +772,10 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   const btnExpJson = document.getElementById('btn-gl-exp-json');
   const btnExpCsv = document.getElementById('btn-gl-exp-csv');
   const btnImport = document.getElementById('btn-gl-import');
+  const btnClear = document.getElementById('btn-gl-clear');
+  const actionBarEl = document.getElementById('gl-action-bar');
+  const actionMsgEl = document.getElementById('gl-action-msg');
+  const actionBtnsEl = document.getElementById('gl-action-btns');
   const fileInput = document.getElementById('gl-import-file');
 
   let activeScope = 'book'; // 'book' | 'series' | 'global'
@@ -732,6 +784,68 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   let editingId = null;
   let allItems = [];
   let activeCount = 0;
+  let lastUndo = null;
+  let actionBusy = false;
+
+  const scopeDisplayName = (scope = activeScope) => (
+    scope === 'global' ? 'Chung' : (scope === 'series' ? 'Bộ' : 'Sách')
+  );
+
+  function hideActionBar() {
+    if (!actionBarEl) return;
+    actionBarEl.hidden = true;
+    if (actionMsgEl) actionMsgEl.textContent = '';
+    if (actionBtnsEl) actionBtnsEl.replaceChildren();
+  }
+
+  function showActionBar(message, buttons = []) {
+    if (!actionBarEl || !actionMsgEl || !actionBtnsEl) return;
+    actionMsgEl.textContent = message;
+    actionBtnsEl.replaceChildren();
+    for (const def of buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `btn-mini${def.active ? ' btn-mini--active' : ''}${def.danger ? ' gl-btn-danger' : ''}`;
+      btn.textContent = def.label;
+      btn.addEventListener('click', () => {
+        if (actionBusy) return;
+        def.onClick?.();
+      });
+      actionBtnsEl.append(btn);
+    }
+    actionBarEl.hidden = false;
+  }
+
+  function showUndoBar(message, snapshot) {
+    lastUndo = snapshot;
+    if (!snapshot?.items?.length) {
+      hideActionBar();
+      return;
+    }
+    showActionBar(message, [
+      {
+        label: 'Hoàn tác',
+        active: true,
+        onClick: async () => {
+          const snap = lastUndo;
+          if (!snap?.items?.length) return;
+          actionBusy = true;
+          try {
+            const restored = await putGlossaryBatch(snap.items);
+            lastUndo = null;
+            hideActionBar();
+            await loadAll();
+            onToast?.(`Đã hoàn tác ${restored} mục vào tab ${snap.label}`);
+          } catch (err) {
+            onToast?.(err?.message || 'Không hoàn tác được glossary');
+          } finally {
+            actionBusy = false;
+          }
+        }
+      },
+      { label: 'Đóng', onClick: () => { lastUndo = null; hideActionBar(); } }
+    ]);
+  }
 
   function activeBookId() {
     return overrideBookId || getActiveBook?.()?.meta?.id || null;
@@ -782,10 +896,11 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     const bid = activeBookId();
     const sid = activeSeriesId();
     const targetBookId = targetBookIdForScope(activeScope);
+    const scopeItems = allItems.filter((it) => targetBookId && it.bookId === targetBookId);
+    if (btnClear) btnClear.disabled = !scopeItems.length;
     const q = (searchInput?.value || '').trim().toLowerCase();
 
-    const filtered = allItems
-      .filter((it) => targetBookId && it.bookId === targetBookId)
+    const filtered = scopeItems
       .filter((it) => {
         if (!q) return true;
         return (
@@ -1000,6 +1115,8 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   function close() {
     overrideBookId = null;
     overrideSeriesId = null;
+    lastUndo = null;
+    hideActionBar();
     setFormOpen(false);
     sheetEl.classList.remove('is-open');
     onCloseBackdrop?.();
@@ -1042,6 +1159,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       status: 'locked',
       pinned: pinnedInput ? Boolean(pinnedInput.checked) : Boolean(prev?.pinned),
       caseSensitive: Boolean(caseInput?.checked),
+      aliasMeta: prev?.aliasMeta,
       createdAt: prev?.createdAt
     });
 
@@ -1072,6 +1190,70 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
     onToast?.(`Đã xuất ${subset.length} thuật ngữ (${fmt.toUpperCase()})`);
   }
 
+  async function applyMergeImport(parsed) {
+    const existingByKey = new Map(
+      allItems.map((it) => [`${it.bookId}|${normKey(it.src, false)}`, it])
+    );
+    const toPut = parsed.map((it) => {
+      const k = `${it.bookId}|${normKey(it.src, false)}`;
+      const prev = existingByKey.get(k);
+      return prev ? { ...it, id: prev.id, createdAt: prev.createdAt, aliasMeta: it.aliasMeta || prev.aliasMeta } : it;
+    });
+    const n = await putGlossaryBatch(toPut);
+    hideActionBar();
+    await loadAll();
+    onToast?.(`Đã gộp ${n} thuật ngữ vào glossary`);
+  }
+
+  async function applyReplaceImport(parsed, targetBookId, label) {
+    const scoped = parsed.map((it) => ({ ...it, bookId: targetBookId }));
+    const res = await replaceGlossaryByBook(targetBookId, scoped);
+    await loadAll();
+    showUndoBar(`Đã thay thế ${res.deleted} mục cũ bằng ${res.inserted} mục mới (tab ${label}).`, {
+      label,
+      items: res.backup
+    });
+    onToast?.(`Đã thay thế tab ${label}: ${res.inserted} thuật ngữ`);
+  }
+
+  async function handleClearScope() {
+    const targetBookId = targetBookIdForScope(activeScope);
+    if (!targetBookId) {
+      onToast?.('Chưa chọn được phạm vi glossary để xóa');
+      return;
+    }
+    const subset = allItems.filter((it) => it.bookId === targetBookId);
+    if (!subset.length) {
+      onToast?.('Tab hiện tại chưa có thuật ngữ nào');
+      return;
+    }
+    const label = scopeDisplayName(activeScope);
+    showActionBar(
+      `Xóa hết ${subset.length} mục trong tab ${label}? Nên xuất JSON sao lưu trước khi xóa.`,
+      [
+        {
+          label: `Xóa hết (${subset.length})`,
+          danger: true,
+          onClick: async () => {
+            actionBusy = true;
+            try {
+              const snapshot = subset.map((it) => ({ ...it }));
+              const count = await deleteGlossaryByBook(targetBookId);
+              await loadAll();
+              showUndoBar(`Đã xóa ${count} mục trong tab ${label}.`, { label, items: snapshot });
+              onToast?.(`Đã xóa ${count} mục glossary (tab ${label})`);
+            } catch (err) {
+              onToast?.(err?.message || 'Không xóa được glossary');
+            } finally {
+              actionBusy = false;
+            }
+          }
+        },
+        { label: 'Hủy', onClick: hideActionBar }
+      ]
+    );
+  }
+
   async function handleImportFile(file) {
     if (!file) return;
     const text = await file.text();
@@ -1089,18 +1271,48 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       onToast?.('Tệp không có mục glossary hợp lệ');
       return;
     }
-    // Merge cleanly by normalized `src` within same `bookId`
-    const existingByKey = new Map(
-      allItems.map((it) => [`${it.bookId}|${normKey(it.src, false)}`, it])
+    const existingForTab = allItems.filter((it) => it.bookId === targetBookId);
+    if (!existingForTab.length) {
+      await applyMergeImport(parsed);
+      return;
+    }
+    const label = scopeDisplayName(activeScope);
+    const hasCrossScope = parsed.some((it) => it.bookId !== targetBookId);
+    const crossNote = hasCrossScope ? ' Khi thay thế, toàn bộ mục nhập sẽ gắn vào tab này.' : '';
+    showActionBar(
+      `Tệp có ${parsed.length} mục hợp lệ. Tab ${label} đang có ${existingForTab.length} mục.${crossNote}`,
+      [
+        {
+          label: 'Gộp vào hiện có',
+          active: true,
+          onClick: async () => {
+            actionBusy = true;
+            try {
+              await applyMergeImport(parsed);
+            } catch (err) {
+              onToast?.(err?.message || 'Không gộp được glossary');
+            } finally {
+              actionBusy = false;
+            }
+          }
+        },
+        {
+          label: 'Thay thế toàn bộ',
+          danger: true,
+          onClick: async () => {
+            actionBusy = true;
+            try {
+              await applyReplaceImport(parsed, targetBookId, label);
+            } catch (err) {
+              onToast?.(err?.message || 'Không thay thế được glossary');
+            } finally {
+              actionBusy = false;
+            }
+          }
+        },
+        { label: 'Hủy', onClick: hideActionBar }
+      ]
     );
-    const toPut = parsed.map((it) => {
-      const k = `${it.bookId}|${normKey(it.src, false)}`;
-      const prev = existingByKey.get(k);
-      return prev ? { ...it, id: prev.id, createdAt: prev.createdAt } : it;
-    });
-    const n = await putGlossaryBatch(toPut);
-    await loadAll();
-    onToast?.(`Đã nhập ${n} thuật ngữ vào glossary`);
   }
 
   // Event bindings
@@ -1121,6 +1333,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
       if (btn.disabled) return;
       const sc = btn.dataset.glScope;
       activeScope = (sc === 'global' || sc === 'series') ? sc : 'book';
+      hideActionBar();
       resetForm({ collapse: true });
       syncTabs();
       renderList();
@@ -1132,6 +1345,7 @@ export function createGlossaryController({ getActiveBook, onOpenBackdrop, onClos
   btnExpJson?.addEventListener('click', () => handleExport('json'));
   btnExpCsv?.addEventListener('click', () => handleExport('csv'));
   btnImport?.addEventListener('click', () => fileInput?.click());
+  btnClear?.addEventListener('click', handleClearScope);
   fileInput?.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     fileInput.value = '';

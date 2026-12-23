@@ -554,6 +554,7 @@
               <button type="button" class="btn-mini" id="btn-tr-retranslate">Dịch lại chương</button>
               <button type="button" class="btn-mini" id="btn-tr-clear">Ẩn bản dịch</button>
               <button type="button" class="btn-mini" id="btn-tr-glossary">Glossary (<span id="tr-glossary-count">0</span>)</button>
+              <button type="button" class="btn-mini" id="btn-tr-memory">Bộ nhớ truyện</button>
               <button type="button" class="btn-mini" id="btn-tr-profile">Cấu hình dịch</button>
             </div>
             <div class="tr-retranslate-confirm" id="tr-retranslate-confirm" hidden>
@@ -660,6 +661,7 @@
               </div>
             </div>
             <div class="u220-card-actions">
+              <button type="button" class="btn-mini" id="u220-card-memory">Gắn mốc</button>
               <button type="button" class="btn-mini" id="u220-card-gl">Lưu Glossary</button>
               <button type="button" class="btn-mini" id="u220-card-hl">Tô sáng &amp; lưu</button>
               <button type="button" class="btn-mini btn-mini--active" id="u220-card-cp">Chép</button>
@@ -853,7 +855,7 @@
                   </label>
                   <label class="backup-opt-label">
                     <input type="checkbox" id="pref-auto-update-summary" checked />
-                    <span>Tự cập nhật tóm tắt bối cảnh ở lô cuối chương</span>
+                    <span>Cập nhật tóm tắt theo từng lô liên tiếp và lưu khi hết chương</span>
                   </label>
                 </li>
 
@@ -1388,10 +1390,15 @@
     <input type="search" class="field-input field-input--compact gl-search" id="gl-search" placeholder="Tìm thuật ngữ…" aria-label="Tìm trong glossary" />
     <ul class="gl-list" id="gl-list" aria-live="polite"></ul>
     <p class="gl-empty" id="gl-empty">Chưa có thuật ngữ nào.</p>
+    <div class="gl-action-bar" id="gl-action-bar" role="region" aria-live="polite" hidden>
+      <p class="gl-action-msg" id="gl-action-msg"></p>
+      <div class="gl-action-btns" id="gl-action-btns"></div>
+    </div>
     <div class="gl-io-row">
       <button type="button" class="btn-mini" id="btn-gl-import">Nhập JSON/CSV</button>
       <button type="button" class="btn-mini" id="btn-gl-exp-json">Xuất JSON</button>
       <button type="button" class="btn-mini" id="btn-gl-exp-csv">Xuất CSV</button>
+      <button type="button" class="btn-mini gl-btn-danger" id="btn-gl-clear">Xóa hết</button>
       <input type="file" id="gl-import-file" accept=".json,.csv,application/json,text/csv" hidden />
     </div>
     <p class="tr-privacy-note gl-privacy-note">Chỉ gửi các mục xuất hiện trong đoạn đang dịch để giữ nhất quán tên riêng và tiết kiệm token.</p>
@@ -1447,6 +1454,7 @@
       <details class="tr-profile-details">
         <summary>Bảng xưng hô (A → B: xưng / gọi) <span class="tr-profile-count" id="tr-profile-pronouns-count">0/30</span></summary>
         <div class="tr-profile-field">
+          <small>Chỉ dùng quy tắc cố định cho các quan hệ ổn định. Bật bảng này trong Dịch AI → Bộ nhớ truyện → Tùy chọn cho sách này.</small>
           <small id="tr-profile-pronouns-inherit" hidden></small>
           <ul class="tr-pronoun-list" id="tr-profile-pronouns-list" aria-label="Các cặp xưng hô riêng"></ul>
           <div class="tr-pronoun-add-grid" role="group" aria-label="Thêm cặp xưng hô">
@@ -1460,9 +1468,10 @@
       </details>
 
       <details class="tr-profile-details">
-        <summary>Tóm tắt mạch truyện <span class="tr-profile-count" id="tr-profile-summary-count">0/500</span></summary>
+        <summary>Tóm tắt chưa gắn mốc <span class="tr-profile-count" id="tr-profile-summary-count">0/500</span></summary>
         <div class="tr-profile-field">
-          <textarea class="field-input tr-profile-style" id="tr-profile-summary" rows="3" maxlength="500" placeholder="Tự cập nhật khi dịch hết chương (nếu bật trong Cài đặt), hoặc tự ghi/sửa tay…" aria-label="Tóm tắt mạch truyện" aria-describedby="tr-profile-summary-hint"></textarea>
+          <textarea class="field-input tr-profile-style" id="tr-profile-summary" rows="3" maxlength="500" placeholder="Ghi tạm tại đây, sau đó gắn vào đúng chương trong Bộ nhớ truyện…" aria-label="Tóm tắt mạch truyện" aria-describedby="tr-profile-summary-hint"></textarea>
+          <small>Để tránh lộ diễn biến, phần này chỉ được dùng sau khi bạn gắn mốc trong trình đọc → Dịch AI → Bộ nhớ truyện.</small>
           <div class="tr-profile-summary-bar">
             <small id="tr-profile-summary-hint" hidden></small>
             <button type="button" class="btn-mini" id="btn-tr-summary-clear">Xóa tóm tắt</button>
@@ -1636,6 +1645,71 @@
       </li>
     </ul>
   </nav>
+
+  <dialog id="story-memory" class="story-memory" aria-labelledby="mem-title">
+    <header>
+      <div><h2 id="mem-title">Bộ nhớ truyện</h2><small id="mem-position"></small></div>
+      <button class="btn-mini" type="button" id="mem-close">Xong</button>
+    </header>
+    <div class="mem-body">
+      <section class="mem-source">
+        <strong id="mem-source"></strong>
+        <p id="mem-context"></p>
+        <small id="mem-warning"></small>
+      </section>
+      <details id="mem-summaries">
+        <summary>Tóm tắt theo chương</summary>
+        <label>Xem mốc đã lưu<select class="field-input" id="mem-history"></select></label>
+        <textarea class="field-input" id="mem-summary" aria-label="Tóm tắt cuối chương" maxlength="500" rows="5"></textarea>
+        <small>Tối đa 500 ký tự. Tóm tắt cuối chương chỉ áp dụng từ chương kế tiếp. Bản lưu tay được bảo vệ.</small>
+        <div class="mem-actions">
+          <button class="btn-mini" id="mem-import" type="button">Lấy từ cấu hình</button>
+          <button class="btn-mini" id="mem-remove" type="button">Xóa mốc</button>
+          <button class="btn-mini btn-mini--active" id="mem-save" type="button">Lưu tóm tắt</button>
+        </div>
+      </details>
+      <details id="mem-editor">
+        <summary id="mem-editor-title">Ghi chú theo đoạn</summary>
+        <form id="mem-form">
+          <div class="mem-grid">
+            <label>Từ đoạn<input class="field-input" type="number" id="mem-start" min="1" required /></label>
+            <label>Đến hết đoạn<input class="field-input" type="number" id="mem-end" min="1" placeholder="Để ngỏ" /></label>
+          </div>
+          <small id="mem-sample"></small>
+          <div class="mem-grid">
+            <label>Người nói<input class="field-input" id="mem-from" maxlength="60" placeholder="Tên trong truyện" /></label>
+            <label>Người nghe<input class="field-input" id="mem-to" maxlength="60" placeholder="Ví dụ Rimuru" /></label>
+            <label>Xưng<input class="field-input" id="mem-self" maxlength="30" placeholder="Tùy cảnh" /></label>
+            <label>Gọi<input class="field-input" id="mem-call" maxlength="30" placeholder="Tùy cảnh" /></label>
+          </div>
+          <label>Quan hệ, danh hiệu hoặc thông tin đã biết
+            <textarea class="field-input" id="mem-text" maxlength="240" rows="3" placeholder="Hai bên đang đàm phán. Giọng điệu dè chừng."></textarea>
+          </label>
+          <label class="mem-check"><input type="checkbox" id="mem-flashback" />Hồi tưởng trong khoảng đã chọn</label>
+          <small>Để trống đoạn kết để duy trì sang chương sau trong sách. Hồi tưởng cần đoạn kết và chỉ dùng ghi chú hồi tưởng trong cảnh đó.</small>
+          <div class="mem-actions">
+            <button class="btn-mini" type="button" id="mem-new">Nhập mới</button>
+            <button class="btn-mini btn-mini--active" type="submit" id="mem-submit">Lưu mốc</button>
+          </div>
+        </form>
+      </details>
+      <details id="mem-list-wrap">
+        <summary id="mem-count">Mốc và đề xuất</summary>
+        <div id="mem-list"></div>
+      </details>
+      <details>
+        <summary>Tùy chọn cho sách này</summary>
+        <label class="mem-check"><input type="checkbox" id="mem-suggest" />Đề xuất thay đổi quan hệ khi dịch lô AI</label>
+        <small>Đề xuất có đoạn dẫn chứng. Chỉ áp dụng sau khi bạn duyệt. Có thể tăng số token.</small>
+        <label class="mem-check"><input type="checkbox" id="mem-inherit" />Dùng tóm tắt tập trước nếu thiếu mốc trong sách</label>
+        <label class="mem-check"><input type="checkbox" id="mem-usePairs" />Dùng bảng xưng hô cố định</label>
+        <label class="mem-check"><input type="checkbox" id="mem-useNotes" />Gửi cả ghi chú glossary chưa gắn mốc</label>
+        <small>Ghi chú cũ và quy tắc cố định có thể tiết lộ quan hệ về sau. Tên khớp với nguyên văn vẫn được gửi.</small>
+      </details>
+      <small>Thay đổi áp dụng cho lượt dịch mới. Chọn “Dịch lại chương” nếu bản dịch cũ cần sửa.</small>
+    </div>
+    <footer><span id="mem-status" role="status"></span><button type="button" class="btn-mini" id="mem-undo" hidden>Hoàn tác</button></footer>
+  </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
