@@ -337,7 +337,7 @@ export function createBatchTranslateEngine(customDeps = null) {
     startIndex = 0,
     endIndex = null,
     totalChapters = 0,
-    translateTitles = true,
+    translateTitles = false,
     targetLang = ''
   } = {}) {
     if (!book?.id) throw new Error('Hãy chọn một cuốn sách trước khi dịch');

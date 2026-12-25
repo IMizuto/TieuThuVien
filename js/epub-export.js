@@ -340,9 +340,59 @@ export function flattenTocItems(items = [], depth = 0, maxDepth = 6, out = []) {
   return out;
 }
 
-export function resolveExportChapterTitle(
+export function looksLikeChapterTitle(text) {
+  const s = normalizeBlockText(text);
+  if (s.length < 2 || s.length > 140) return false;
+  if (/[.!?。！？]\s+\S.*[.!?。！？]/.test(s)) return false;
+  return true;
+}
+
+/**
+ * Build both `srcHash -> rec` index and `chapterId -> first translated title` map
+ * strictly from translations already stored for the book (zero extra AI calls).
+ */
+export function buildChapterTitleIndex(records = [], { preferredTargetLang = 'vi' } = {}) {
+  const translationIndex = buildTranslationIndex(records, { preferredTargetLang });
+  const bestByChapter = new Map(); // chapterId -> { score, dst }
+  const wantLang = String(preferredTargetLang || '').trim();
+
+  for (const rec of Array.isArray(records) ? records : []) {
+    if (!rec || typeof rec.dst !== 'string') continue;
+    const dst = normalizeBlockText(rec.dst);
+    if (!dst || !looksLikeChapterTitle(dst)) continue;
+    const key = String(rec.key || '');
+    const firstSep = key.indexOf('::');
+    const lastSep = key.lastIndexOf('::');
+    if (firstSep < 0 || lastSep <= firstSep) continue;
+    const chapterId = key.slice(firstSep + 2, lastSep).trim();
+    const segId = key.slice(lastSep + 2).trim();
+    if (!chapterId || chapterId === 'toc:titles') continue;
+    if (!/^\d+$/.test(segId)) continue;
+    const segNum = Number(segId);
+    if (segNum !== 0 && segNum !== 1) continue;
+
+    const score = (segNum === 0 ? 10 : 0)
+      + (rec.manual ? 4 : 0)
+      + (wantLang && rec.targetLang === wantLang ? 2 : 0);
+    const prev = bestByChapter.get(chapterId);
+    if (!prev || score > prev.score || (score === prev.score && (Number(rec.createdAt) || 0) > (Number(prev.createdAt) || 0))) {
+      bestByChapter.set(chapterId, { score, dst, createdAt: Number(rec.createdAt) || 0 });
+    }
+  }
+
+  const chapterFirstDstMap = new Map();
+  for (const [chapterId, entry] of bestByChapter.entries()) {
+    chapterFirstDstMap.set(chapterId, entry.dst);
+  }
+  return { translationIndex, chapterFirstDstMap };
+}
+
+/**
+ * Resolve display TOC label from already-translated book content (never calls AI).
+ */
+export function resolveTranslatedTocLabel(
   rawTitle,
-  { blocks = [], translationIndex = null, translatedTitlesMap = null, layout = 'interleave' } = {}
+  { blocks = [], translationIndex = null, chapterFirstDstMap = null, chapterId = '', translatedTitlesMap = null } = {}
 ) {
   const base = String(rawTitle || '').trim();
   if (!base) return '';
@@ -359,15 +409,42 @@ export function resolveExportChapterTitle(
     if (direct) dst = direct;
   }
   if (!dst && translationIndex?.get && Array.isArray(blocks) && blocks.length) {
-    const first = blocks[0];
-    if (first?.tag && String(first.tag).startsWith('h') && first.text) {
-      const hHit = translationIndex.get(hashText(normalizeBlockText(first.text)))?.dst;
-      if (hHit) dst = hHit;
+    const limit = Math.min(3, blocks.length);
+    for (let i = 0; i < limit; i++) {
+      const blk = blocks[i];
+      if (!blk?.text) continue;
+      const isHeading = String(blk.tag || '').toLowerCase().startsWith('h');
+      if (!isHeading && !(i === 0 && looksLikeChapterTitle(blk.text))) continue;
+      const hHit = translationIndex.get(hashText(normalizeBlockText(blk.text)))?.dst;
+      if (hHit && looksLikeChapterTitle(hHit)) {
+        dst = hHit;
+        break;
+      }
     }
   }
+  if (!dst && chapterId && chapterFirstDstMap?.get) {
+    const byChap = chapterFirstDstMap.get(chapterId);
+    if (byChap && looksLikeChapterTitle(byChap)) dst = byChap;
+  }
 
-  const cleanDst = normalizeBlockText(dst);
-  if (!cleanDst) return base;
+  return normalizeBlockText(dst) || base;
+}
+
+export function resolveExportChapterTitle(
+  rawTitle,
+  { blocks = [], translationIndex = null, chapterFirstDstMap = null, chapterId = '', translatedTitlesMap = null, layout = 'interleave' } = {}
+) {
+  const base = String(rawTitle || '').trim();
+  if (!base) return '';
+  const normBase = normalizeBlockText(base);
+  const cleanDst = resolveTranslatedTocLabel(base, {
+    blocks,
+    translationIndex,
+    chapterFirstDstMap,
+    chapterId,
+    translatedTitlesMap
+  });
+  if (!cleanDst || cleanDst === base) return base;
   if (layout === 'translated-only') return cleanDst;
   if (cleanDst.toLowerCase() === normBase.toLowerCase()) return cleanDst;
   return `${cleanDst} — ${base}`;
@@ -382,6 +459,7 @@ export async function buildBilingualEpub({
   coverDataUrl = '',
   chapters = [],
   translationIndex = new Map(),
+  chapterFirstDstMap = null,
   translatedTitles = null,
   onProgress
 } = {}) {
@@ -397,6 +475,7 @@ export async function buildBilingualEpub({
       .filter((b) => b.text.length >= 2);
     if (!blocks.length) continue;
     chapList.push({
+      chapterId: String(ch?.chapterId || '').trim(),
       title: String(ch?.title || `Phần ${chapList.length + 1}`).trim() || `Phần ${chapList.length + 1}`,
       blocks
     });
@@ -468,6 +547,8 @@ export async function buildBilingualEpub({
     const displayTitle = resolveExportChapterTitle(ch.title, {
       blocks: ch.blocks,
       translationIndex,
+      chapterFirstDstMap,
+      chapterId: ch.chapterId,
       translatedTitlesMap: translatedTitles,
       layout: cleanLayout
     });

@@ -19,17 +19,17 @@ import {
   normalizeReadAnchor,
   pickNewerReadAnchor
 } from './db.js';
-import { getTranslatePrefs, translateBatch, hashText } from './translate.js';
+import { getTranslatePrefs } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
-  buildTranslationIndex,
+  buildChapterTitleIndex,
   buildBilingualEpub,
   extractBlocksFromDocument,
   splitPdfExportParagraphs,
   triggerEpubDownload,
   normalizeTocHref,
   flattenTocItems,
-  resolveExportChapterTitle
+  resolveTranslatedTocLabel
 } from './epub-export.js';
 import { blobToCoverDataUrl, extractCbzCover, extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
@@ -486,7 +486,10 @@ export function createReader({
     if (tocPanelEl) tocPanelEl.hidden = tab !== 'toc';
     if (bookmarksPanelEl) bookmarksPanelEl.hidden = tab !== 'bm';
     if (tab === 'bm') renderBookmarksPanel();
-    else renderTocPanel();
+    else {
+      renderTocPanel({ skipRefresh: true });
+      refreshTocTitleIndex();
+    }
   }
 
   function syncAaSheetUI() {
@@ -1313,7 +1316,61 @@ export function createReader({
     if (active && onBookmarkState) onBookmarkState(isCurrentBookmarked(), active.bookmarks.length);
   }
 
-  function renderTocPanel() {
+  function resolveTocItemChapterInfo(item) {
+    if (!active || !item) return { chapterId: '', blocks: [] };
+    if (active.mode === 'text') {
+      const idx = Number(item.href);
+      return {
+        chapterId: Number.isInteger(idx) ? `txt:${idx}` : '',
+        blocks: Number.isInteger(idx) ? (active.textChapters?.[idx]?.blocks || []) : []
+      };
+    }
+    if (active.mode === 'docx') {
+      const idx = Number(item.href);
+      return { chapterId: Number.isInteger(idx) ? `docx:${idx}` : '', blocks: [] };
+    }
+    if (active.mode === 'web') {
+      return { chapterId: item.href ? `web:${makeWebChapterId(item.href)}` : '', blocks: [] };
+    }
+    if (active.mode === 'foliate' && active.view?.book?.resolveHref && item.href) {
+      const raw = String(item.href).trim();
+      const cands = [raw];
+      try {
+        const dec = decodeURIComponent(raw);
+        if (dec && !cands.includes(dec)) cands.push(dec);
+      } catch (_) {}
+      const stripped = raw.replace(/^(?:\.\/)+/, '');
+      if (stripped && !cands.includes(stripped)) cands.push(stripped);
+      for (const c of cands) {
+        try {
+          const hit = active.view.book.resolveHref(c);
+          if (hit && Number.isInteger(hit.index)) {
+            return { chapterId: `sec:${hit.index}`, blocks: [] };
+          }
+        } catch (_) {}
+      }
+    }
+    return { chapterId: '', blocks: [] };
+  }
+
+  let tocRefreshInFlight = false;
+  async function refreshTocTitleIndex() {
+    const cur = active;
+    if (!cur?.meta?.id || cur.mode === 'comic' || tocRefreshInFlight) return;
+    tocRefreshInFlight = true;
+    try {
+      const records = await getTranslationsByBook(cur.meta.id).catch(() => []);
+      if (active !== cur) return;
+      cur.tocTitleIndex = buildChapterTitleIndex(records, {
+        preferredTargetLang: getTranslatePrefs().targetLang || 'vi'
+      });
+      renderTocPanel({ skipRefresh: true });
+    } finally {
+      tocRefreshInFlight = false;
+    }
+  }
+
+  function renderTocPanel({ skipRefresh = false } = {}) {
     if (!tocPanelEl || !active) return;
     tocPanelEl.replaceChildren();
     const toc = active.view?.book?.toc || active.toc || [];
@@ -1325,6 +1382,9 @@ export function createReader({
         : 'Sách này không có mục lục chương nhúng.';
       tocPanelEl.append(p);
       return;
+    }
+    if (!skipRefresh && !active.tocTitleIndex && active.mode !== 'comic') {
+      refreshTocTitleIndex();
     }
     const flatToc = flattenTocItems(toc);
     const curHrefNorm = normalizeTocHref(active.currentTocHref);
@@ -1378,7 +1438,18 @@ export function createReader({
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'drawer-jump';
-      btn.textContent = item.label || 'Chương';
+      const rawLabel = item.label || 'Chương';
+      const { chapterId, blocks } = resolveTocItemChapterInfo(item);
+      const displayLabel = active.tocTitleIndex
+        ? resolveTranslatedTocLabel(rawLabel, {
+            blocks,
+            translationIndex: active.tocTitleIndex.translationIndex,
+            chapterFirstDstMap: active.tocTitleIndex.chapterFirstDstMap,
+            chapterId
+          })
+        : rawLabel;
+      btn.textContent = displayLabel;
+      if (displayLabel !== rawLabel) btn.title = rawLabel;
       btn.addEventListener('click', () => {
         if (active.mode === 'docx' && active.renderDocxChapter) {
           active.renderDocxChapter(item.href);
@@ -1582,11 +1653,13 @@ export function createReader({
     }
 
     active.textData = { chapters };
+    active.textChapters = chapters;
     active.toc = chapters.length > 1
       ? chapters.map((ch, idx) => ({ label: ch.title || `Phần ${idx + 1}`, href: idx }))
       : [];
     active.extractChaptersForExport = async (onProgress) => {
       const out = chapters.map((ch, i) => ({
+        chapterId: `txt:${i}`,
         title: ch.title || `Phần ${i + 1}`,
         blocks: ch.blocks
       }));
@@ -1959,6 +2032,7 @@ export function createReader({
           if (blocks.length) {
             const headingTitle = blocks.find((b) => b.tag.startsWith('h'))?.text || '';
             chapters.push({
+              chapterId: `sec:${i}`,
               title: titleBySec.get(i) || headingTitle.slice(0, 100) || `Phần ${chapters.length + 1}`,
               blocks
             });
@@ -2012,7 +2086,7 @@ export function createReader({
         const doc = parser.parseFromString(`<!DOCTYPE html><html><body>${ch.html || ''}</body></html>`, 'text/html');
         const blocks = extractBlocksFromDocument(doc);
         if (blocks.length) {
-          chapters.push({ title: ch.title || `Phần ${i + 1}`, blocks });
+          chapters.push({ chapterId: `docx:${i}`, title: ch.title || `Phần ${i + 1}`, blocks });
         }
         onProgress?.((i + 1) / Math.max(1, docxData.chapters.length));
       }
@@ -2139,7 +2213,11 @@ export function createReader({
         const ch = cached[i];
         const blocks = extractParagraphBlocksFromHtml(ch.html || '');
         if (blocks.length) {
-          chapters.push({ title: ch.title || `Chương ${i + 1}`, blocks });
+          chapters.push({
+            chapterId: ch.url ? `web:${makeWebChapterId(ch.url)}` : '',
+            title: ch.title || `Chương ${i + 1}`,
+            blocks
+          });
         }
         onProgress?.((i + 1) / Math.max(1, cached.length));
       }
@@ -3297,52 +3375,12 @@ export function createReader({
     setProgress(0.08);
     const prefs = getTranslatePrefs();
     const records = await getTranslationsByBook(active.meta.id).catch(() => []);
-    const translationIndex = buildTranslationIndex(records, { preferredTargetLang: prefs.targetLang });
+    const { translationIndex, chapterFirstDstMap } = buildChapterTitleIndex(records, { preferredTargetLang: prefs.targetLang });
     setProgress(0.15);
     const chapters = await active.extractChaptersForExport((p) => setProgress(0.15 + p * 0.5));
     if (!chapters.length) {
       onToast?.('Không trích xuất được văn bản từ sách này (nếu là PDF scan hãy chạy OCR trước)');
       throw new Error('empty-content');
-    }
-    const translateTocChk = document.getElementById('epub-translate-toc');
-    const translatedTitles = new Map();
-    if (translateTocChk?.checked) {
-      const missingTitles = [];
-      const seenTitles = new Set();
-      for (const ch of chapters) {
-        const rawT = String(ch?.title || '').trim();
-        if (!rawT || seenTitles.has(rawT)) continue;
-        seenTitles.add(rawT);
-        const already = resolveExportChapterTitle(rawT, {
-          blocks: ch.blocks,
-          translationIndex,
-          layout: 'translated-only'
-        });
-        if (already !== rawT && !translationIndex?.get?.(hashText(rawT))) continue;
-        if (translationIndex?.get?.(hashText(rawT))?.dst) continue;
-        if (/^Phần\s+\d+$/i.test(rawT) || /^Trang\s+\d+/i.test(rawT)) continue;
-        missingTitles.push({ id: rawT, text: rawT });
-        if (missingTitles.length >= 120) break;
-      }
-      if (missingTitles.length) {
-        try {
-          onToast?.(`Đang dịch nhanh ${missingTitles.length} tiêu đề mục lục…`, 2800);
-          const batchRes = await translateBatch(missingTitles, {
-            bookId: active.meta.id,
-            bookMeta: active.meta,
-            seriesMeta: active.seriesMeta || null,
-            chapterId: 'toc:titles',
-            disableNewTerms: true,
-            autoUpdateSummary: false
-          });
-          for (const [rawT, rec] of batchRes.entries()) {
-            const dstText = typeof rec === 'string' ? rec : rec?.dst;
-            if (dstText && String(dstText).trim()) translatedTitles.set(rawT, String(dstText).trim());
-          }
-        } catch (err) {
-          onToast?.(`Không dịch được tiêu đề mục lục (${err?.message || 'kiểm tra API key'}) — giữ tiêu đề gốc`);
-        }
-      }
     }
     setProgress(0.68);
     const { bytes, stats } = await buildBilingualEpub({
@@ -3354,7 +3392,7 @@ export function createReader({
       coverDataUrl: active.meta.coverDataUrl || '',
       chapters,
       translationIndex,
-      translatedTitles,
+      chapterFirstDstMap,
       onProgress: (p) => setProgress(0.7 + p * 0.25)
     });
     const info = await triggerEpubDownload(bytes, active.meta.title, epubExportLayout);

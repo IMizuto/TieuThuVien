@@ -24,8 +24,10 @@ import {
   buildBilingualEpub,
   escapeXml,
   buildTranslationIndex,
+  buildChapterTitleIndex,
   normalizeTocHref,
   flattenTocItems,
+  resolveTranslatedTocLabel,
   resolveExportChapterTitle
 } from '../js/epub-export.js';
 import { hashText } from '../js/translate.js';
@@ -225,6 +227,48 @@ test('buildBilingualEpub translates TOC titles in nav.xhtml/toc.ncx and aligns l
   const biNav = biZip.get('OEBPS/nav.xhtml') || '';
   assert.ok(biNav.includes('Chương 1: Buổi sáng — Chapter 1: Morning'));
   assert.ok(biNav.includes('Chương 2: Lên đường — Chapter 2: Departure'));
+});
+
+test('buildChapterTitleIndex & resolveTranslatedTocLabel reuse only already-translated book titles', async () => {
+  const longProse = 'Đây là một đoạn văn mở đầu rất dài nhằm kiểm tra việc không lấy nhầm thân chương làm tiêu đề mục lục. '.repeat(3);
+  const records = [
+    { key: 'b1::sec:0::0', srcHash: hashText('Chapter 1: Dawn'), dst: 'Chương 1: Bình minh', targetLang: 'vi', createdAt: 10 },
+    { key: 'b1::txt:1::0', srcHash: hashText('Chapter 2'), dst: longProse, targetLang: 'vi', createdAt: 10 },
+    { key: 'b1::txt:2::0', srcHash: hashText('First line'), dst: 'Chương 3: Khởi hành', targetLang: 'vi', createdAt: 10 }
+  ];
+  const { translationIndex, chapterFirstDstMap } = buildChapterTitleIndex(records, { preferredTargetLang: 'vi' });
+  assert.equal(chapterFirstDstMap.get('sec:0'), 'Chương 1: Bình minh');
+  assert.equal(chapterFirstDstMap.has('txt:1'), false);
+  assert.equal(chapterFirstDstMap.get('txt:2'), 'Chương 3: Khởi hành');
+
+  // Resolves from chapterFirstDstMap even when raw TOC label differs from heading text
+  assert.equal(
+    resolveTranslatedTocLabel('Part 1', { translationIndex, chapterFirstDstMap, chapterId: 'sec:0' }),
+    'Chương 1: Bình minh'
+  );
+  // Resolves from translated first block <p> when short & title-like
+  assert.equal(
+    resolveTranslatedTocLabel('Chapter 3 raw', {
+      blocks: [{ tag: 'p', text: 'First line' }],
+      translationIndex
+    }),
+    'Chương 3: Khởi hành'
+  );
+  // Keeps original label when chapter has not been translated
+  assert.equal(
+    resolveTranslatedTocLabel('Chapter 9: Untranslated', { translationIndex, chapterFirstDstMap, chapterId: 'sec:9' }),
+    'Chapter 9: Untranslated'
+  );
+  // buildBilingualEpub picks chapterFirstDstMap automatically without separate AI translatedTitles Map
+  const epub = await buildBilingualEpub({
+    title: 'Local Titles Only',
+    layout: 'translated-only',
+    chapters: [{ chapterId: 'sec:0', title: 'Part 1', blocks: [{ tag: 'p', text: 'Chapter 1: Dawn' }] }],
+    translationIndex,
+    chapterFirstDstMap
+  });
+  const nav = readZipEntries(epub.bytes).get('OEBPS/nav.xhtml') || '';
+  assert.ok(nav.includes('<a href="ch001.xhtml">Chương 1: Bình minh</a>'));
 });
 
 test('backup prefs validator rejects invalid/stale prefs without touching newer local prefs', async () => {

@@ -752,7 +752,7 @@ export function createBookStudioController({
       startIndex: startIdx,
       endIndex: endIdx,
       totalChapters: selectedBookTotal,
-      translateTitles: translateTitlesChk ? translateTitlesChk.checked : true
+      translateTitles: translateTitlesChk ? translateTitlesChk.checked : false
     });
     currentUiJob = job;
     void runJob(job);
