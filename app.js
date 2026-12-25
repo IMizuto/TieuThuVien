@@ -1248,8 +1248,9 @@ const pasteContent = document.getElementById('paste-content');
 let splitCtrl = null;
 
 async function handleFiles(files) {
-  if (!files || !files.length) return;
-  const f = files[0];
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const f = list[0];
   splitCtrl?.flashState('busy', 'Đang lưu…');
   try {
     const meta = await library.importFile(f);
@@ -1284,8 +1285,9 @@ splitCtrl = initSplitAction(document.getElementById('split-add-book'), async (ac
 });
 
 fileInput?.addEventListener('change', () => {
-  handleFiles(fileInput.files);
+  const picked = Array.from(fileInput.files || []);
   fileInput.value = '';
+  if (picked.length) handleFiles(picked);
 });
 
 const dropZone = document.getElementById('drop-zone');

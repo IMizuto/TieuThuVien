@@ -117,12 +117,12 @@ class NativeTtsManager(
         val allowedLangs = setOf("vi", "en", "zh", "ja", "ko")
         val filtered = voices
             .filter { v ->
-                !v.isNetworkConnectionRequired &&
-                    allowedLangs.contains(v.locale?.language?.lowercase(Locale.ROOT).orEmpty())
+                allowedLangs.contains(v.locale?.language?.lowercase(Locale.ROOT).orEmpty())
             }
             .sortedWith(
                 compareBy<Voice>(
                     { langPriority(it.locale?.language?.lowercase(Locale.ROOT).orEmpty()) },
+                    { if (it.isNetworkConnectionRequired) 1 else 0 },
                     { it.quality * -1 },
                     { it.locale?.country.orEmpty() },
                     { it.name }
@@ -135,7 +135,7 @@ class NativeTtsManager(
             val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
             val localeTag = v.locale?.toLanguageTag().orEmpty()
             val shortName = v.name.substringAfterLast('-').ifBlank { v.name }
-            val qualityTag = if (v.quality >= Voice.QUALITY_HIGH) "Cao" else "Chuẩn"
+            val qualityTag = voiceTagLabel(v.quality, v.isNetworkConnectionRequired)
             val label = "${v.locale?.displayLanguage ?: lang} ($localeTag · $shortName · $qualityTag)"
             arr.put(
                 JSONObject()
@@ -143,6 +143,7 @@ class NativeTtsManager(
                     .put("lang", lang)
                     .put("label", label)
                     .put("quality", v.quality)
+                    .put("network", v.isNetworkConnectionRequired)
                     .put("supportsPitch", true)
             )
         }
@@ -211,7 +212,9 @@ class NativeTtsManager(
             val langOk = applyLanguageWithFallback(req.langTag)
             if (!langOk) {
                 activeUtteranceId = null
-                emitEvent(req.utteranceId, "error", error = "tts_language_unavailable")
+                val wantLang = Locale.forLanguageTag(req.langTag).language.lowercase(Locale.ROOT)
+                val errCode = if (wantLang == "vi") "tts_vi_unavailable" else "tts_language_unavailable"
+                emitEvent(req.utteranceId, "error", error = errCode)
                 return
             }
         }
@@ -245,13 +248,56 @@ class NativeTtsManager(
     }
 
     private fun applyLanguageWithFallback(langTag: String): Boolean {
-        val candidates = listOf(
-            Locale.forLanguageTag(langTag),
-            Locale.forLanguageTag("vi-VN"),
-            Locale.US,
-            Locale.getDefault()
-        )
-        for (loc in candidates) {
+        val wantLocale = Locale.forLanguageTag(langTag)
+        val wantLang = wantLocale.language.lowercase(Locale.ROOT)
+
+        val preferredLocales = if (wantLang == "vi") {
+            listOf(Locale.forLanguageTag("vi-VN"), Locale("vi"))
+        } else {
+            listOf(wantLocale, Locale(wantLang))
+        }
+
+        for (loc in preferredLocales) {
+            val res = try {
+                tts.setLanguage(loc)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            if (res >= TextToSpeech.LANG_AVAILABLE) {
+                return true
+            }
+        }
+
+        // Try matching an installed voice for the requested language (offline first, then network)
+        val bestMatchingVoice = try {
+            tts.voices.orEmpty()
+                .filter { v -> v.locale?.language?.lowercase(Locale.ROOT) == wantLang }
+                .sortedWith(
+                    compareBy<Voice>(
+                        { if (it.isNetworkConnectionRequired) 1 else 0 },
+                        { it.quality * -1 }
+                    )
+                )
+                .firstOrNull()
+        } catch (_: Exception) {
+            null
+        }
+        if (bestMatchingVoice != null) {
+            val applied = try {
+                tts.voice = bestMatchingVoice
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (applied) return true
+        }
+
+        // Never silently read Vietnamese text with Locale.US
+        if (!shouldFallbackToUs(langTag)) {
+            return false
+        }
+
+        for (loc in listOf(Locale.US, Locale.getDefault())) {
             val res = try {
                 tts.setLanguage(loc)
             } catch (_: Exception) {
@@ -335,6 +381,16 @@ class NativeTtsManager(
 
         fun qualityLabel(quality: Int): String =
             if (quality >= Voice.QUALITY_HIGH) "Cao" else "Chuẩn"
+
+        fun voiceTagLabel(quality: Int, isNetwork: Boolean): String {
+            val q = qualityLabel(quality)
+            return if (isNetwork) "$q · Mạng" else "$q · Offline"
+        }
+
+        fun shouldFallbackToUs(langTag: String): Boolean {
+            val lang = Locale.forLanguageTag(langTag).language.lowercase(Locale.ROOT)
+            return lang != "vi"
+        }
 
         private fun langPriority(lang: String): Int = when (lang) {
             "vi" -> 0

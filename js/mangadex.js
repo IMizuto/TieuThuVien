@@ -544,7 +544,7 @@ export async function getMangaFeed(
 
 export async function getChapterPages(
     chapterId,
-    { quality = 'data-saver' } = {},
+    { quality = 'data-saver', forcePort443 = true } = {},
     deps = {},
 ) {
     assertUuid(chapterId, 'chương');
@@ -554,6 +554,9 @@ export async function getChapterPages(
     }
 
     const url = apiUrl(`at-home/server/${chapterId}`);
+    if (forcePort443 !== false) {
+        url.searchParams.set('forcePort443', 'true');
+    }
     const result = await requestMangaDexJson(url.toString(), deps);
     const validatedBaseUrl = validateMangaDexUrl(result.baseUrl, 'page');
     const parsedBaseUrl = new URL(validatedBaseUrl);

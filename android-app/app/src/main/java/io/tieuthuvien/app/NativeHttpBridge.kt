@@ -436,25 +436,40 @@ object NativeHttpBridge {
         acceptLanguage: String,
         maxBytes: Int
     ): RawHttpResponse {
+        val candidates = addresses
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
+            .take(3)
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val socket = factory.createSocket() as SSLSocket
-        socket.use { tls ->
-            tls.soTimeout = TIMEOUT_MS
-            val params = tls.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            if (!NativeHttpIo.isIpLiteral(target.host)) {
-                params.serverNames = listOf(SNIHostName(target.host))
-            }
-            tls.sslParameters = params
+        var lastConnectError: IOException? = null
+        var socket: SSLSocket? = null
 
+        for (addr in candidates) {
+            val candidateSocket = factory.createSocket() as SSLSocket
             try {
-                tls.connect(InetSocketAddress(addresses.first(), target.port), TIMEOUT_MS)
-                tls.startHandshake()
+                candidateSocket.soTimeout = TIMEOUT_MS
+                val params = candidateSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                if (!NativeHttpIo.isIpLiteral(target.host)) {
+                    params.serverNames = listOf(SNIHostName(target.host))
+                }
+                candidateSocket.sslParameters = params
+                candidateSocket.connect(InetSocketAddress(addr, target.port), TIMEOUT_MS)
+                candidateSocket.startHandshake()
+                socket = candidateSocket
+                break
             } catch (_: SSLException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
                 throw IOException("Lỗi chứng chỉ TLS/SSL khi kết nối nguồn truyện")
-            } catch (_: IOException) {
-                throw IOException("Không thể kết nối tới nguồn truyện")
+            } catch (ex: IOException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                lastConnectError = ex
             }
+        }
+
+        val connectedSocket = socket
+            ?: throw IOException("Không thể kết nối tới nguồn truyện", lastConnectError)
+
+        connectedSocket.use { tls ->
 
             val hostHeader = if (target.host.contains(':')) {
                 if (target.port == 443) "[${target.host}]" else "[${target.host}]:${target.port}"

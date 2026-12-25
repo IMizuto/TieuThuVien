@@ -13,6 +13,7 @@ import {
   getAndroidTtsVoices,
   androidTtsSpeak,
   androidTtsStop,
+  openAndroidTtsSettings,
   onAndroidTtsEvent
 } from './android-bridge.js';
 
@@ -203,6 +204,36 @@ export function resolveVoiceForItem(item, prefs = {}) {
   return resolveVoiceForText(text, prefVoice);
 }
 
+export function pickWebSpeechVoice(voices = [], langTag = 'vi-VN') {
+  const list = Array.isArray(voices) ? voices : [];
+  if (!list.length) return null;
+  const want = String(langTag || 'vi-VN').trim().toLowerCase().replace(/_/g, '-');
+  const wantBase = want.split('-', 1)[0];
+
+  const rankVoice = (v) => {
+    const vLang = String(v?.lang || '').trim().toLowerCase().replace(/_/g, '-');
+    const vBase = vLang.split('-', 1)[0];
+    if (vLang !== want && vBase !== wantBase) return -1;
+    let score = vLang === want ? 100 : 60;
+    const name = String(v?.name || '').toLowerCase();
+    if (/(natural|neural|hoaimy|namminh|online)/.test(name)) score += 16;
+    if (name.includes('google')) score += 12;
+    if (v?.localService) score += 6;
+    return score;
+  };
+
+  let best = null;
+  let bestScore = -1;
+  for (const v of list) {
+    const sc = rankVoice(v);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = v;
+    }
+  }
+  return best;
+}
+
 /** Parse numeric segment index from IndexedDB `translations.key` (`bookId::chapterId::idx`). */
 export function parseTranslationSegmentIndex(rec, fallbackIdx = 0) {
   const rawKey = String(rec?.key || '');
@@ -318,6 +349,7 @@ export function createTtsController({
 
   const voiceSelect = document.getElementById('tts-voice');
   const dstVoiceSelect = document.getElementById('tts-dst-voice');
+  const androidSettingsBtn = document.getElementById('tts-android-settings');
   const presetSelect = document.getElementById('tts-preset');
   const speedBtn = document.getElementById('tts-speed');
   const pitchBtn = document.getElementById('tts-pitch');
@@ -386,6 +418,8 @@ export function createTtsController({
       serverHasEdge = false;
       edgeCheckedAt = Date.now();
       const nativeVoices = getAndroidTtsVoices();
+      const hasVi = nativeVoices.some((v) => String(v?.lang || '').toLowerCase().startsWith('vi'));
+      if (androidSettingsBtn) androidSettingsBtn.hidden = hasVi;
       availableVoices = nativeVoices.length ? nativeVoices : FALLBACK_VOICES;
       populateVoiceSelect();
       return false;
@@ -854,9 +888,27 @@ export function createTtsController({
       paused = false;
       loading = false;
       syncUI();
-      onToast?.('Không phát được giọng đọc Android TTS (hãy kiểm tra gói giọng tiếng Việt trên máy)');
+      if (ev.error === 'tts_vi_unavailable') {
+        if (androidSettingsBtn) androidSettingsBtn.hidden = false;
+        onToast?.("Máy chưa có gói giọng tiếng Việt — chạm 'Cài gói giọng Việt (Android)' để bật trong Google Speech Services", 5000);
+      } else {
+        onToast?.('Không phát được giọng đọc Android TTS (hãy kiểm tra gói giọng tiếng Việt trên máy)');
+      }
     }
   });
+
+  function resolveAndroidVoiceParam(item, langTag) {
+    const rawVoice = (!item.isDst && prefs.voice && prefs.voice !== 'auto')
+      ? prefs.voice
+      : (item.isDst && prefs.dstVoice && prefs.dstVoice !== 'auto' ? prefs.dstVoice : 'auto');
+    if (rawVoice === 'auto') return 'auto';
+    const wantBase = String(langTag || '').toLowerCase().split('-', 1)[0];
+    const match = availableVoices.find((v) => v && v.id === rawVoice);
+    if (wantBase === 'vi' && (!match || !String(match.lang || '').toLowerCase().startsWith('vi'))) {
+      return 'auto';
+    }
+    return rawVoice;
+  }
 
   function playAndroidTts(item) {
     engineUsed = 'android';
@@ -867,9 +919,7 @@ export function createTtsController({
     renderKaraokeWords(item.text, []);
     const targetVoice = resolveVoiceForItem(item, prefs);
     const langTag = langCodeFromVoice(targetVoice);
-    const voiceName = (!item.isDst && prefs.voice && prefs.voice !== 'auto')
-      ? prefs.voice
-      : (item.isDst && prefs.dstVoice && prefs.dstVoice !== 'auto' ? prefs.dstVoice : 'auto');
+    const voiceName = resolveAndroidVoiceParam(item, langTag);
     loading = false;
     playing = true;
     paused = false;
@@ -902,6 +952,19 @@ export function createTtsController({
     const utter = new SpeechSynthesisUtterance(item.text);
     const targetVoice = resolveVoiceForItem(item, prefs);
     utter.lang = langCodeFromVoice(targetVoice);
+    const synthVoices = window.speechSynthesis.getVoices?.() || [];
+    const matchedVoice = pickWebSpeechVoice(synthVoices, utter.lang);
+    if (matchedVoice) {
+      utter.voice = matchedVoice;
+    } else if (!synthVoices.length && typeof window.speechSynthesis.addEventListener === 'function') {
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        if (playing && engineUsed === 'webspeech') {
+          const loaded = window.speechSynthesis.getVoices?.() || [];
+          const hit = pickWebSpeechVoice(loaded, utter.lang);
+          if (hit) utter.voice = hit;
+        }
+      }, { once: true });
+    }
     utter.rate = prefs.speed;
     utter.onboundary = (e) => {
       if (e.name !== 'word') return;
@@ -1202,6 +1265,11 @@ export function createTtsController({
     prefs = saveTtsPrefs({ dstVoice: dstVoiceSelect.value });
     syncUI();
     if (playing) playCurrent();
+  });
+
+  androidSettingsBtn?.addEventListener('click', () => {
+    const ok = openAndroidTtsSettings();
+    if (!ok) onToast?.('Chỉ mở được trực tiếp trên ứng dụng Android APK');
   });
 
   presetSelect?.addEventListener('change', () => {

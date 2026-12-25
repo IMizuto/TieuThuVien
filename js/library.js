@@ -37,6 +37,13 @@ import {
 import { resolveEffectiveTranslatePrefs } from './translate.js';
 import { formatTranslateChipLabel } from './translate-profile.js';
 import { checkWebBookUpdates } from './web-reader.js';
+import {
+  SUPPORTED_BOOK_EXTS,
+  detectBookFormat,
+  cleanBookTitle
+} from './txt-utils.js';
+
+const MAX_INMEM_FILE_BYTES = 80 * 1024 * 1024;
 
 export const LIBRARY_PREFS_KEY = 'ttv.libraryPrefs';
 export const SYSTEM_SHELVES = [
@@ -45,41 +52,6 @@ export const SYSTEM_SHELVES = [
   { id: 'favorite', label: 'Yêu thích' },
   { id: 'completed', label: 'Đã xong' }
 ];
-
-const SUPPORTED_EXT = new Set([
-  'epub', 'mobi', 'azw3', 'kf8', 'fb2', 'fbz', 'cbz', 'cbr', 'docx', 'txt', 'md', 'html', 'htm', 'pdf'
-]);
-
-const MIME_TO_EXT = {
-  'application/pdf': 'pdf',
-  'application/epub+zip': 'epub',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-  'application/x-cbz': 'cbz',
-  'application/vnd.comicbook+zip': 'cbz',
-  'application/x-cbr': 'cbr',
-  'application/vnd.comicbook-rar': 'cbr',
-  'text/html': 'html',
-  'text/markdown': 'md',
-  'text/plain': 'txt'
-};
-
-function detectFormat(fileName = '', mime = '') {
-  const lower = String(fileName || '').toLowerCase();
-  if (lower.endsWith('.fb2.zip')) return 'fbz';
-  const dot = lower.lastIndexOf('.');
-  if (dot >= 0) {
-    const ext = lower.slice(dot + 1);
-    if (SUPPORTED_EXT.has(ext)) return ext;
-  }
-  const cleanMime = String(mime || '').split(';', 1)[0].trim().toLowerCase();
-  if (MIME_TO_EXT[cleanMime]) return MIME_TO_EXT[cleanMime];
-  return dot >= 0 ? lower.slice(dot + 1) : 'txt';
-}
-
-function cleanTitle(fileName = '') {
-  const noExt = fileName.replace(/\.(fb2\.zip|[^.]+)$/i, '');
-  return noExt.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Tài liệu mới';
-}
 
 function formatBytes(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
@@ -1093,12 +1065,36 @@ export function createLibrary({
 
   async function importFile(file) {
     if (!file) return null;
-    const fmt = detectFormat(file.name, file.type);
-    if (!SUPPORTED_EXT.has(fmt)) {
+    const rawName = String(file.name || '');
+    const rawMime = String(file.type || '');
+    let fmt = detectBookFormat(rawName, rawMime);
+    const hasCleanExt = /\.[a-z0-9]{2,5}$/i.test(rawName);
+    if (!SUPPORTED_BOOK_EXTS.has(fmt) || !hasCleanExt) {
+      let headBytes = null;
+      try {
+        headBytes = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+      } catch (_) {}
+      fmt = detectBookFormat(rawName, rawMime, headBytes);
+    }
+    if (!SUPPORTED_BOOK_EXTS.has(fmt)) {
       onToast?.(`Chưa hỗ trợ định dạng .${fmt}`);
       return null;
     }
-    const fingerprint = await computeBookFingerprint(file).catch(() => '');
+
+    // Copy into standalone Blob so Android SAF content:// URIs don't lose read permission later
+    let storeBlob = file;
+    const fallbackMime = fmt === 'txt' ? 'text/plain;charset=utf-8' : (fmt === 'md' ? 'text/markdown;charset=utf-8' : '');
+    const blobMime = rawMime || fallbackMime;
+    if ((Number(file.size) || 0) <= MAX_INMEM_FILE_BYTES) {
+      try {
+        const buf = await file.arrayBuffer();
+        storeBlob = new Blob([buf], { type: blobMime });
+      } catch (_) {
+        storeBlob = file;
+      }
+    }
+
+    const fingerprint = await computeBookFingerprint(storeBlob).catch(() => '');
     if (fingerprint) {
       const existingList = await listBooks();
       const matched = existingList.find((b) => b && b.fingerprint === fingerprint);
@@ -1111,13 +1107,13 @@ export function createLibrary({
         }
         const attached = {
           ...matched,
-          fileName: file.name,
-          mime: file.type || matched.mime || '',
-          size: file.size,
+          fileName: rawName || matched.fileName,
+          mime: blobMime || matched.mime || '',
+          size: storeBlob.size,
           fingerprint,
           updatedAt: matched.updatedAt || matched.lastOpenedAt || Date.now()
         };
-        await saveBook(attached, file);
+        await saveBook(attached, storeBlob);
         await refresh();
         onToast?.(`Đã ghép tệp vào tiến độ đã đồng bộ của "${matched.title}"`);
         return attached;
@@ -1126,12 +1122,12 @@ export function createLibrary({
     const now = Date.now();
     const meta = {
       id: uid('book'),
-      title: cleanTitle(file.name),
+      title: cleanBookTitle(rawName),
       author: '',
-      fileName: file.name,
+      fileName: rawName,
       format: fmt,
-      mime: file.type || '',
-      size: file.size,
+      mime: blobMime,
+      size: storeBlob.size,
       fingerprint,
       addedAt: now,
       lastOpenedAt: now,
@@ -1145,10 +1141,10 @@ export function createLibrary({
       favorite: activeShelf === 'favorite',
       status: 'unread'
     };
-    await saveBook(meta, file);
+    await saveBook(meta, storeBlob);
     await refresh();
     if (COVER_SCAN_FORMATS.has(fmt)) {
-      extractCoverFromBookFile(file, fmt, meta).then((coverUrl) => {
+      extractCoverFromBookFile(storeBlob, fmt, meta).then((coverUrl) => {
         if (!coverUrl) return;
         meta.coverDataUrl = coverUrl;
         updateBook(meta.id, { coverDataUrl: coverUrl })

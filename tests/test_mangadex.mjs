@@ -1202,3 +1202,54 @@ async function run() {
 }
 
 await run();
+
+// Phase 17.5 checks: forcePort443=true on at-home/server & remote image retry on dead node
+{
+    const seenUrls = [];
+    const pages = await getChapterPages(CHAPTER_ID, { quality: 'data-saver' }, {
+        minIntervalMs: 0,
+        fetchText: async ({ url }) => {
+            seenUrls.push(url);
+            return jsonResponse(pagePayload());
+        },
+    });
+    assert.equal(seenUrls.length, 1);
+    const parsed = new URL(seenUrls[0]);
+    assert.equal(parsed.pathname, `/at-home/server/${CHAPTER_ID}`);
+    assert.equal(parsed.searchParams.get('forcePort443'), 'true');
+    assert.ok(pages.pages[0].url.startsWith(`${PAGE_BASE}/data-saver/${HASH}/`));
+}
+
+{
+    const { openRemoteMangaSource } = await import('../js/comic.js');
+    const fetchedArgs = [];
+    let loadCalls = 0;
+    const tinyPng = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' });
+    const src = await openRemoteMangaSource({
+        chapterId: CHAPTER_ID,
+        quality: 'data-saver',
+        loadPages: async () => {
+            loadCalls += 1;
+            const host = loadCalls === 1 ? 'dead-node.mangadex.network' : 'good-node.mangadex.network';
+            return {
+                quality: 'data-saver',
+                pages: [{ index: 0, fileName: '1.png', url: `https://${host}/data-saver/${HASH}/1.png` }],
+            };
+        },
+        fetchImage: async (url, opts) => {
+            fetchedArgs.push({ url, opts });
+            if (typeof url !== 'string' || url.includes('dead-node')) {
+                throw new Error('Node dead');
+            }
+            return tinyPng;
+        },
+    });
+    const blob = await src.getPageBlob(0);
+    assert.equal(blob.size, tinyPng.size);
+    assert.equal(loadCalls, 2);
+    assert.equal(fetchedArgs.length, 2);
+    assert.equal(typeof fetchedArgs[0].url, 'string');
+    assert.equal(fetchedArgs[0].url.includes('dead-node.mangadex.network'), true);
+    assert.equal(fetchedArgs[1].url.includes('good-node.mangadex.network'), true);
+    src.destroy();
+}

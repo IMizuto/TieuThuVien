@@ -487,7 +487,8 @@ def _resolve_public_source_ip(host: str, port: int) -> str:
         raise ValueError("Không phân giải được tên miền nguồn truyện") from exc
     if not infos:
         raise ValueError("Không tìm thấy địa chỉ IP cho nguồn truyện")
-    valid_ip: str | None = None
+    valid_v4: str | None = None
+    valid_v6: str | None = None
     for info in infos:
         ip_str = info[4][0]
         try:
@@ -496,8 +497,11 @@ def _resolve_public_source_ip(host: str, port: int) -> str:
             continue
         if _is_forbidden_source_ip(ip_obj):
             raise PermissionError("Địa chỉ IP nguồn truyện bị chặn (nội bộ/loopback/link-local)")
-        if valid_ip is None:
-            valid_ip = ip_str
+        if ip_obj.version == 4 and valid_v4 is None:
+            valid_v4 = ip_str
+        elif ip_obj.version == 6 and valid_v6 is None:
+            valid_v6 = ip_str
+    valid_ip = valid_v4 or valid_v6
     if not valid_ip:
         raise ValueError("Không tìm thấy địa chỉ IP hợp lệ cho nguồn truyện")
     return valid_ip

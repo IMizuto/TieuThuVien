@@ -317,6 +317,62 @@ blockquote {
 }
 `;
 
+export function normalizeTocHref(href) {
+  if (href === null || href === undefined) return '';
+  if (typeof href === 'number') return String(href);
+  let s = String(href).trim().replace(/\\/g, '/');
+  if (!s) return '';
+  try {
+    s = decodeURIComponent(s);
+  } catch (_) {}
+  return s.replace(/^(?:\.\/)+/, '').replace(/\/{2,}/g, '/');
+}
+
+export function flattenTocItems(items = [], depth = 0, maxDepth = 6, out = []) {
+  if (!Array.isArray(items) || depth > maxDepth) return out;
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    out.push({ ...item, depth });
+    if (Array.isArray(item.subitems) && item.subitems.length) {
+      flattenTocItems(item.subitems, depth + 1, maxDepth, out);
+    }
+  }
+  return out;
+}
+
+export function resolveExportChapterTitle(
+  rawTitle,
+  { blocks = [], translationIndex = null, translatedTitlesMap = null, layout = 'interleave' } = {}
+) {
+  const base = String(rawTitle || '').trim();
+  if (!base) return '';
+  const normBase = normalizeBlockText(base);
+
+  let dst = '';
+  if (translatedTitlesMap instanceof Map) {
+    dst = translatedTitlesMap.get(base) || translatedTitlesMap.get(normBase) || '';
+  } else if (translatedTitlesMap && typeof translatedTitlesMap === 'object') {
+    dst = translatedTitlesMap[base] || translatedTitlesMap[normBase] || '';
+  }
+  if (!dst && translationIndex?.get) {
+    const direct = translationIndex.get(hashText(normBase))?.dst;
+    if (direct) dst = direct;
+  }
+  if (!dst && translationIndex?.get && Array.isArray(blocks) && blocks.length) {
+    const first = blocks[0];
+    if (first?.tag && String(first.tag).startsWith('h') && first.text) {
+      const hHit = translationIndex.get(hashText(normalizeBlockText(first.text)))?.dst;
+      if (hHit) dst = hHit;
+    }
+  }
+
+  const cleanDst = normalizeBlockText(dst);
+  if (!cleanDst) return base;
+  if (layout === 'translated-only') return cleanDst;
+  if (cleanDst.toLowerCase() === normBase.toLowerCase()) return cleanDst;
+  return `${cleanDst} — ${base}`;
+}
+
 export async function buildBilingualEpub({
   title = 'Tiểu Thư Viện',
   author = '',
@@ -326,6 +382,7 @@ export async function buildBilingualEpub({
   coverDataUrl = '',
   chapters = [],
   translationIndex = new Map(),
+  translatedTitles = null,
   onProgress
 } = {}) {
   const cleanLayout = layout === 'translated-only' ? 'translated-only' : 'interleave';
@@ -354,6 +411,7 @@ export async function buildBilingualEpub({
 
   let totalBlocks = 0;
   let translatedBlocks = 0;
+  let translatedTitlesCount = 0;
 
   const entries = [
     { name: 'mimetype', data: 'application/epub+zip', store: true },
@@ -407,11 +465,18 @@ export async function buildBilingualEpub({
     const num = String(i + 1).padStart(3, '0');
     const id = `ch${num}`;
     const href = `${id}.xhtml`;
+    const displayTitle = resolveExportChapterTitle(ch.title, {
+      blocks: ch.blocks,
+      translationIndex,
+      translatedTitlesMap: translatedTitles,
+      layout: cleanLayout
+    });
+    if (displayTitle && displayTitle !== ch.title) translatedTitlesCount++;
 
     const bodyParts = [];
     const firstTag = ch.blocks[0]?.tag || '';
     if (!firstTag.startsWith('h')) {
-      bodyParts.push(`<h1 class="ttv-chapter-title">${escapeXml(ch.title)}</h1>`);
+      bodyParts.push(`<h1 class="ttv-chapter-title">${escapeXml(displayTitle)}</h1>`);
     }
 
     for (const blk of ch.blocks) {
@@ -438,7 +503,7 @@ export async function buildBilingualEpub({
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(cleanLang)}" lang="${escapeXml(cleanLang)}">
 <head>
   <meta charset="utf-8"/>
-  <title>${escapeXml(ch.title)}</title>
+  <title>${escapeXml(displayTitle)}</title>
   <link rel="stylesheet" type="text/css" href="styles.css"/>
 </head>
 <body>
@@ -449,9 +514,9 @@ export async function buildBilingualEpub({
     entries.push({ name: `OEBPS/${href}`, data: xhtml });
     manifestItems.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
     spineItems.push(`<itemref idref="${id}"/>`);
-    navLinks.push(`<li><a href="${href}">${escapeXml(ch.title)}</a></li>`);
+    navLinks.push(`<li><a href="${href}">${escapeXml(displayTitle)}</a></li>`);
     ncxPoints.push(`    <navPoint id="np-${num}" playOrder="${i + 1}">
-      <navLabel><text>${escapeXml(ch.title)}</text></navLabel>
+      <navLabel><text>${escapeXml(displayTitle)}</text></navLabel>
       <content src="${href}"/>
     </navPoint>`);
 
@@ -525,6 +590,7 @@ ${ncxPoints.join('\n')}
       chapters: chapList.length,
       totalBlocks,
       translatedBlocks,
+      translatedTitlesCount,
       layout: cleanLayout
     }
   };

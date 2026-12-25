@@ -19,14 +19,17 @@ import {
   normalizeReadAnchor,
   pickNewerReadAnchor
 } from './db.js';
-import { getTranslatePrefs } from './translate.js';
+import { getTranslatePrefs, translateBatch, hashText } from './translate.js';
 import { initBackupDownloadButton } from './backup.js';
 import {
   buildTranslationIndex,
   buildBilingualEpub,
   extractBlocksFromDocument,
   splitPdfExportParagraphs,
-  triggerEpubDownload
+  triggerEpubDownload,
+  normalizeTocHref,
+  flattenTocItems,
+  resolveExportChapterTitle
 } from './epub-export.js';
 import { blobToCoverDataUrl, extractCbzCover, extractFoliateCover, pdfPageToCoverDataUrl } from './covers.js';
 import { createBilingualController } from './bilingual.js';
@@ -43,6 +46,11 @@ import { mountComicReader } from './comic.js';
 import { getChapterPages } from './mangadex.js';
 import { fetchExternalSourceImage } from './android-bridge.js';
 import { openDocxBlob } from './docx.js';
+import {
+  SUPPORTED_BOOK_EXTS,
+  decodeTextBytes,
+  splitTextIntoChapters
+} from './txt-utils.js';
 import { loadOrFetchWebChapter, prefetchWebChapters, makeWebChapterId, checkWebBookUpdates } from './web-reader.js';
 import { extractParagraphBlocksFromHtml, resolveSafeHttpsUrl, MAX_WEB_TOC } from './sources.js';
 
@@ -258,7 +266,8 @@ function buildFoliateCSS({ theme, fontSize, lineHeight, flow = 'scrolled', paral
       font-family: "Lora", Georgia, "Times New Roman", serif !important;
       font-size: ${fs}px !important;
       line-height: ${lh} !important;
-      overscroll-behavior-y: contain !important;
+      overscroll-behavior-y: auto !important;
+      touch-action: pan-y pinch-zoom;
       -webkit-font-smoothing: antialiased;
       ${pad}
     }
@@ -562,7 +571,7 @@ export function createReader({
       }
       atTop = r.start <= 12;
       atBottom = r.viewSize <= r.size + 4 || r.end >= r.viewSize - 28;
-    } else if ((active.mode === 'docx' || active.mode === 'web') && stageEl) {
+    } else if ((active.mode === 'docx' || active.mode === 'web' || (active.mode === 'text' && active.renderTextChapter)) && stageEl) {
       const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
       atTop = stageEl.scrollTop <= 12;
       atBottom = max <= 4 || stageEl.scrollTop >= max - 28;
@@ -627,6 +636,13 @@ export function createReader({
       }
       resetMoveState();
       active.renderDocxChapter(active.sectionIndex + (dir === 'next' ? 1 : -1), { toEnd: dir === 'prev' && toEnd });
+    } else if (active.mode === 'text' && active.renderTextChapter) {
+      if (!canMoveSection(dir)) {
+        if (onToast) onToast(dir === 'prev' ? 'Đang ở chương đầu tiên' : 'Đã đến cuối sách');
+        return;
+      }
+      resetMoveState();
+      active.renderTextChapter(active.sectionIndex + (dir === 'next' ? 1 : -1), { toEnd: dir === 'prev' && toEnd });
     } else if (active.mode === 'web' && active.renderWebChapter) {
       const targetUrl = dir === 'next' ? active.webNextUrl : active.webPrevUrl;
       if (!targetUrl) {
@@ -647,6 +663,11 @@ export function createReader({
     if (active.mode === 'foliate') return getAdjacentSectionIndex(dir) != null;
     if (active.mode === 'docx') {
       const total = active.docxData?.chapters?.length || 0;
+      const cur = active.sectionIndex ?? 0;
+      return dir === 'next' ? cur < total - 1 : cur > 0;
+    }
+    if (active.mode === 'text' && active.textData?.chapters?.length > 1) {
+      const total = active.textData.chapters.length;
       const cur = active.sectionIndex ?? 0;
       return dir === 'next' ? cur < total - 1 : cur > 0;
     }
@@ -884,6 +905,9 @@ export function createReader({
       } else if (active?.mode === 'docx' && active.renderDocxChapter) {
         e.preventDefault();
         active.renderDocxChapter(active.sectionIndex + 1);
+      } else if (active?.mode === 'text' && active.renderTextChapter) {
+        e.preventDefault();
+        active.renderTextChapter(active.sectionIndex + 1);
       } else if (active?.mode === 'web') {
         e.preventDefault();
         triggerSectionMove('next');
@@ -903,6 +927,9 @@ export function createReader({
       } else if (active?.mode === 'docx' && active.renderDocxChapter) {
         e.preventDefault();
         active.renderDocxChapter(active.sectionIndex - 1);
+      } else if (active?.mode === 'text' && active.renderTextChapter) {
+        e.preventDefault();
+        active.renderTextChapter(active.sectionIndex - 1);
       } else if (active?.mode === 'web') {
         e.preventDefault();
         triggerSectionMove('prev');
@@ -914,7 +941,11 @@ export function createReader({
   function attachStageOverscrollGate(el) {
     if (!el || el.dataset.ttvStageGateBound) return;
     el.dataset.ttvStageGateBound = '1';
-    const isStageChapMode = () => active && (active.mode === 'docx' || active.mode === 'web');
+    const isStageChapMode = () => active && (
+      active.mode === 'docx' ||
+      active.mode === 'web' ||
+      (active.mode === 'text' && Boolean(active.renderTextChapter))
+    );
     const isAtEdge = (dir) => {
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
       if (dir === 'prev') return el.scrollTop <= 12;
@@ -1124,7 +1155,7 @@ export function createReader({
     }
     if (stageEl) {
       stageEl.replaceChildren();
-      stageEl.classList.remove('is-foliate');
+      stageEl.classList.remove('is-foliate', 'is-comic');
     }
     if (ocrBannerEl) ocrBannerEl.hidden = true;
     if (ocrProgBar) ocrProgBar.hidden = true;
@@ -1139,11 +1170,13 @@ export function createReader({
     if (!active) return null;
     const savedAt = Date.now();
     if (active.mode === 'text') {
-      return normalizeReadAnchor({
+      const rawAnchor = {
         mode: 'text',
         ...captureScrollBlockAnchor(stageEl, stageEl),
         savedAt
-      });
+      };
+      if (active.renderTextChapter) rawAnchor.chapterIdx = active.sectionIndex ?? 0;
+      return normalizeReadAnchor(rawAnchor);
     }
     if (active.mode === 'docx') {
       return normalizeReadAnchor({
@@ -1293,12 +1326,53 @@ export function createReader({
       tocPanelEl.append(p);
       return;
     }
+    const flatToc = flattenTocItems(toc);
+    const curHrefNorm = normalizeTocHref(active.currentTocHref);
+    const curHrefBase = curHrefNorm.split('#', 1)[0];
+    const jumpFoliateToc = async (href) => {
+      if (!active?.view) return;
+      const raw = String(href || '').trim();
+      const candidates = [raw];
+      try {
+        const dec = decodeURIComponent(raw);
+        if (dec && !candidates.includes(dec)) candidates.push(dec);
+      } catch (_) {}
+      const stripped = raw.replace(/^(?:\.\/)+/, '');
+      if (stripped && !candidates.includes(stripped)) candidates.push(stripped);
+      const book = active.view.book;
+      if (typeof book?.resolveHref === 'function') {
+        for (const c of candidates) {
+          try {
+            const resolved = book.resolveHref(c);
+            if (resolved) {
+              await active.view.goTo(c);
+              return;
+            }
+          } catch (_) {}
+        }
+      }
+      for (const c of candidates) {
+        try {
+          await active.view.goTo(c);
+          return;
+        } catch (_) {}
+      }
+      onToast?.('Không tìm thấy vị trí chương này trong sách');
+    };
     const ul = document.createElement('ul');
     ul.className = 'drawer-list';
-    toc.forEach((item) => {
+    flatToc.forEach((item) => {
       const li = document.createElement('li');
       li.className = 'drawer-item u275-item';
-      if (active.currentTocHref !== null && active.currentTocHref !== undefined && item.href === active.currentTocHref) {
+      if (item.depth > 0) li.dataset.depth = String(Math.min(6, item.depth));
+      const itemNorm = normalizeTocHref(item.href);
+      const itemBase = itemNorm.split('#', 1)[0];
+      const isCur = active.currentTocHref !== null && active.currentTocHref !== undefined && (
+        item.href === active.currentTocHref ||
+        (curHrefNorm && itemNorm === curHrefNorm) ||
+        (active.mode === 'foliate' && curHrefBase && itemBase === curHrefBase && !itemNorm.includes('#'))
+      );
+      if (isCur) {
         li.classList.add('is-current');
       }
       const btn = document.createElement('button');
@@ -1308,6 +1382,8 @@ export function createReader({
       btn.addEventListener('click', () => {
         if (active.mode === 'docx' && active.renderDocxChapter) {
           active.renderDocxChapter(item.href);
+        } else if (active.mode === 'text' && active.renderTextChapter) {
+          active.renderTextChapter(item.href);
         } else if (active.mode === 'web' && active.renderWebChapter) {
           active.renderWebChapter(item.href);
         } else if (active.mode === 'comic' && active.openMangaDexChapter) {
@@ -1318,7 +1394,7 @@ export function createReader({
         } else if (active.mode === 'comic' && active.comicCtrl) {
           active.comicCtrl.goToPage(item.href);
         } else {
-          active.view?.goTo(item.href);
+          jumpFoliateToc(item.href);
         }
         closeOverlays();
         setHudOpen(false);
@@ -1414,9 +1490,14 @@ export function createReader({
   async function jumpToLocation(location) {
     if (!active || location == null) return;
     if (active.mode === 'text') {
-      const ratio = Number(location) || 0;
-      const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
-      stageEl.scrollTo({ top: Math.round(ratio * max), behavior: isReducedMotion() ? 'auto' : 'smooth' });
+      if (active.renderTextChapter) {
+        const total = active.textData?.chapters?.length || 1;
+        active.renderTextChapter(Math.max(0, Math.min(total - 1, Number(location) || 0)));
+      } else {
+        const ratio = Number(location) || 0;
+        const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
+        stageEl.scrollTo({ top: Math.round(ratio * max), behavior: isReducedMotion() ? 'auto' : 'smooth' });
+      }
     } else if (active.mode === 'foliate' && active.view) {
       await active.view.goTo(location);
     } else if (active.mode === 'pdf') {
@@ -1434,8 +1515,14 @@ export function createReader({
     if (!active) return;
     const clamped = Math.max(0, Math.min(1, Number(frac) || 0));
     if (active.mode === 'text') {
-      const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
-      stageEl.scrollTop = Math.round(clamped * max);
+      if (active.renderTextChapter) {
+        const total = active.textData?.chapters?.length || 1;
+        const target = Math.max(0, Math.min(total - 1, Math.round(clamped * (total - 1))));
+        active.renderTextChapter(target);
+      } else {
+        const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
+        stageEl.scrollTop = Math.round(clamped * max);
+      }
     } else if (active.mode === 'foliate' && active.view) {
       await active.view.goToFraction(clamped);
     } else if (active.mode === 'pdf') {
@@ -1457,103 +1544,240 @@ export function createReader({
   }
 
   async function openTextBook(meta, blob) {
-    const raw = await blob.text();
-    const ext = getExt(meta.fileName || meta.format);
-    const article = document.createElement('article');
-    article.className = 'reader-prose';
-    article.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;
-    article.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const raw = decodeTextBytes(bytes);
+    const fmt = String(meta.format || '').toLowerCase();
+    const ext = SUPPORTED_BOOK_EXTS.has(fmt) ? fmt : getExt(meta.fileName || fmt);
 
-    let blocks = [];
+    let chapters = [];
     if (ext === 'html' || ext === 'htm') {
-      blocks = extractBlocksFromHtml(raw);
-    } else {
-      splitParagraphsFromText(raw).forEach((text) => {
-        if (ext === 'md' && /^#{1,3}\s+/.test(text)) {
-          const level = text.match(/^(#+)/)[1].length;
-          blocks.push({ tag: `h${Math.min(3, level + 1)}`, text: text.replace(/^#{1,3}\s+/, '') });
-        } else {
-          blocks.push({ tag: 'p', text });
-        }
-      });
-    }
-    if (!blocks.length) blocks.push({ tag: 'p', text: 'Tệp này không có nội dung văn bản.' });
-
-    blocks.forEach((blk, idx) => {
-      const el = document.createElement(blk.tag === 'li' ? 'p' : blk.tag);
-      el.textContent = blk.text;
-      el.dataset.para = String(idx);
-      article.append(el);
-    });
-
-    stageEl.append(article);
-    active.currentChapter = meta.title;
-    active.currentSnippet = (blocks[0]?.text || '').slice(0, 90);
-    active.extractChaptersForExport = async (onProgress) => {
+      const blocks = extractBlocksFromHtml(raw);
+      if (!blocks.length) blocks.push({ tag: 'p', text: 'Tệp này không có nội dung văn bản.' });
       const hasHeadings = blocks.some((b) => b.tag === 'h1' || b.tag === 'h2');
-      if (!hasHeadings) {
-        onProgress?.(1);
-        return [{ title: meta.title, blocks }];
-      }
-      const chapters = [];
-      let current = null;
-      for (const blk of blocks) {
-        if ((blk.tag === 'h1' || blk.tag === 'h2') && (!current || current.blocks.length > 0)) {
-          current = { title: blk.text.slice(0, 120), blocks: [blk] };
-          chapters.push(current);
-        } else {
-          if (!current) {
-            current = { title: meta.title, blocks: [] };
+      if (hasHeadings) {
+        let current = null;
+        for (const blk of blocks) {
+          if ((blk.tag === 'h1' || blk.tag === 'h2') && (!current || current.blocks.length > 0)) {
+            current = { title: blk.text.slice(0, 120), blocks: [blk] };
             chapters.push(current);
+          } else {
+            if (!current) {
+              current = { title: meta.title || 'Mở đầu', blocks: [] };
+              chapters.push(current);
+            }
+            current.blocks.push(blk);
           }
-          current.blocks.push(blk);
         }
+        if (chapters.filter((c) => c.blocks.length > 0).length < 2) {
+          chapters = [{ title: meta.title, blocks }];
+        }
+      } else {
+        chapters = [{ title: meta.title, blocks }];
       }
-      onProgress?.(1);
-      return chapters;
-    };
-    updateFlowButtonUI('scrolled');
-    active.currentDocCtx = { root: stageEl, isIframe: false };
-    const initAnchor = active.initialAnchor?.mode === 'text' ? active.initialAnchor : null;
-    const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
-    let userScrolled = false;
-    let restoringPos = false;
-    const markUserScrolled = () => { userScrolled = true; };
-    const restorePos = () => {
-      if (!active || active.mode !== 'text' || !stageEl) return;
-      restoringPos = true;
-      if (initAnchor) {
-        restoreScrollBlockAnchor(stageEl, stageEl, initAnchor);
-      } else if (savedRatio > 0) {
-        const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
-        if (max > 0) stageEl.scrollTop = Math.round(savedRatio * max);
-      }
-      requestAnimationFrame(() => { restoringPos = false; });
-    };
-    stageEl.addEventListener('wheel', markUserScrolled, { passive: true, once: true });
-    stageEl.addEventListener('touchstart', markUserScrolled, { passive: true, once: true });
-    bilingual?.attachDocument(stageEl, {
-      bookId: meta.id,
-      chapterId: 'txt:0',
-      isIframe: false,
-      onHydrated: () => { if (!userScrolled) restorePos(); }
-    });
+    } else {
+      chapters = splitTextIntoChapters(raw, { format: ext, fallbackTitle: meta.title });
+    }
+    if (!chapters.length) {
+      chapters = [{ title: meta.title, blocks: [{ tag: 'p', text: 'Tệp này không có nội dung văn bản.' }] }];
+    }
 
-    requestAnimationFrame(() => {
-      restorePos();
+    active.textData = { chapters };
+    active.toc = chapters.length > 1
+      ? chapters.map((ch, idx) => ({ label: ch.title || `Phần ${idx + 1}`, href: idx }))
+      : [];
+    active.extractChaptersForExport = async (onProgress) => {
+      const out = chapters.map((ch, i) => ({
+        title: ch.title || `Phần ${i + 1}`,
+        blocks: ch.blocks
+      }));
+      onProgress?.(1);
+      return out;
+    };
+
+    const appendBlocksToArticle = (article, blocks) => {
+      blocks.forEach((blk, idx) => {
+        const el = document.createElement(blk.tag === 'li' ? 'p' : blk.tag);
+        el.textContent = blk.text;
+        el.dataset.para = String(idx);
+        article.append(el);
+      });
+    };
+
+    const total = chapters.length;
+    if (total === 1) {
+      const blocks = chapters[0].blocks;
+      const article = document.createElement('article');
+      article.className = 'reader-prose';
+      article.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;
+      article.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
+      appendBlocksToArticle(article, blocks);
+
+      stageEl.append(article);
+      active.currentChapter = meta.title;
+      active.currentSnippet = (blocks[0]?.text || '').slice(0, 90);
+      renderTocPanel();
+      updateFlowButtonUI('scrolled');
+      active.currentDocCtx = { root: stageEl, isIframe: false };
+      const initAnchor = active.initialAnchor?.mode === 'text' ? active.initialAnchor : null;
+      const savedRatio = Number(meta.location ?? meta.progress ?? 0) || 0;
+      let userScrolled = false;
+      let restoringPos = false;
+      const markUserScrolled = () => { userScrolled = true; };
+      const restorePos = () => {
+        if (!active || active.mode !== 'text' || !stageEl) return;
+        restoringPos = true;
+        if (initAnchor) {
+          restoreScrollBlockAnchor(stageEl, stageEl, initAnchor);
+        } else if (savedRatio > 0) {
+          const max = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+          if (max > 0) stageEl.scrollTop = Math.round(savedRatio * max);
+        }
+        requestAnimationFrame(() => { restoringPos = false; });
+      };
+      stageEl.addEventListener('wheel', markUserScrolled, { passive: true, once: true });
+      stageEl.addEventListener('touchstart', markUserScrolled, { passive: true, once: true });
+      bilingual?.attachDocument(stageEl, {
+        bookId: meta.id,
+        chapterId: 'txt:0',
+        isIframe: false,
+        onHydrated: () => { if (!userScrolled) restorePos(); }
+      });
+
+      requestAnimationFrame(() => {
+        restorePos();
+        emitBookmarkUI();
+      });
+      setTimeout(() => { userScrolled = true; }, 1600);
+
+      let lastY = 0;
+      active.scrollHandler = () => {
+        if (!active || active.mode !== 'text') return;
+        if (restoringPos) return;
+        const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
+        const ratio = Math.max(0, Math.min(1, stageEl.scrollTop / max));
+        if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
+        lastY = stageEl.scrollTop;
+        scheduleSave(Number(ratio.toFixed(4)), ratio);
+        emitBookmarkUI();
+      };
+      stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
+      return;
+    }
+
+    const renderTextChapter = (idx, { toEnd = false, restoreAnchor = null } = {}) => {
+      if (!active || active.mode !== 'text') return;
+      const clamped = Math.max(0, Math.min(total - 1, Number(idx) || 0));
+      active.sectionIndex = clamped;
+      active.currentLocation = clamped;
+      active.currentTocHref = clamped;
+      const ch = chapters[clamped];
+      active.currentChapter = ch.title || `Phần ${clamped + 1}`;
+      active.currentFraction = total > 1 ? clamped / (total - 1) : 1;
+
+      const article = document.createElement('article');
+      article.className = 'reader-prose';
+      article.style.fontSize = `${Number(active.prefs.fontSize) || 18}px`;
+      article.style.setProperty('--reader-lh', String(active.prefs.lineHeight || 1.78));
+      appendBlocksToArticle(article, ch.blocks);
+
+      const nav = document.createElement('nav');
+      nav.className = 'docx-chap-nav';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'btn-mini';
+      prevBtn.textContent = '← Chương trước';
+      prevBtn.disabled = clamped <= 0;
+      prevBtn.addEventListener('click', () => renderTextChapter(clamped - 1));
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'btn-mini btn-mini--active';
+      nextBtn.textContent = 'Chương sau →';
+      nextBtn.disabled = clamped >= total - 1;
+      nextBtn.addEventListener('click', () => renderTextChapter(clamped + 1));
+      nav.append(prevBtn, nextBtn);
+      article.append(nav);
+
+      stageEl.replaceChildren(article);
+      active.userScrolledInChap = false;
+      active.restoringInChap = Boolean(restoreAnchor);
+      if (restoreAnchor) {
+        requestAnimationFrame(() => {
+          if (stageEl && active?.mode === 'text' && active.sectionIndex === clamped) {
+            restoreScrollBlockAnchor(stageEl, stageEl, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+            updateEdgeNav();
+          }
+        });
+      } else if (toEnd) {
+        requestAnimationFrame(() => {
+          if (stageEl) {
+            stageEl.scrollTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+            updateEdgeNav();
+          }
+        });
+      } else {
+        stageEl.scrollTop = 0;
+      }
+      active.currentSnippet = (ch.blocks[0]?.text || '').slice(0, 90);
+      active.currentDocCtx = { root: stageEl, isIframe: false };
+      updateFlowButtonUI('scrolled');
+      updateProgressUI(active.currentFraction, active.currentChapter);
+      renderTocPanel();
+      bilingual?.attachDocument(stageEl, {
+        bookId: meta.id,
+        chapterId: `txt:${clamped}`,
+        isIframe: false,
+        onHydrated: restoreAnchor ? () => {
+          if (active?.mode === 'text' && active.sectionIndex === clamped && !active.userScrolledInChap) {
+            active.restoringInChap = true;
+            restoreScrollBlockAnchor(stageEl, stageEl, restoreAnchor);
+            requestAnimationFrame(() => { if (active) active.restoringInChap = false; });
+          }
+        } : null
+      });
+      tts?.onChapterChanged();
+      if (!restoreAnchor) {
+        scheduleSave(clamped, active.currentFraction);
+      } else {
+        active.currentReadAnchor = restoreAnchor;
+      }
+      updateEdgeNav();
       emitBookmarkUI();
+    };
+
+    active.renderTextChapter = renderTextChapter;
+    const initAnchor = active.initialAnchor?.mode === 'text' ? active.initialAnchor : null;
+    let startIdx = 0;
+    if (Number.isSafeInteger(initAnchor?.chapterIdx) && initAnchor.chapterIdx >= 0) {
+      startIdx = Math.min(total - 1, initAnchor.chapterIdx);
+    } else {
+      const savedLoc = Number(meta.location);
+      if (Number.isFinite(savedLoc) && savedLoc > 0) {
+        if (savedLoc < 1 && !Number.isInteger(savedLoc)) {
+          startIdx = Math.round(savedLoc * (total - 1));
+        } else {
+          startIdx = Math.floor(savedLoc);
+        }
+      } else if ((Number(meta.progress) || 0) > 0 && (Number(meta.progress) || 0) <= 1) {
+        startIdx = Math.round(Number(meta.progress) * (total - 1));
+      }
+      startIdx = Math.max(0, Math.min(total - 1, startIdx));
+    }
+
+    renderTextChapter(startIdx, {
+      restoreAnchor: initAnchor && initAnchor.chapterIdx === startIdx ? initAnchor : null
     });
-    setTimeout(() => { userScrolled = true; }, 1600);
 
     let lastY = 0;
     active.scrollHandler = () => {
       if (!active || active.mode !== 'text') return;
-      if (restoringPos) return;
-      const max = Math.max(1, stageEl.scrollHeight - stageEl.clientHeight);
-      const ratio = Math.max(0, Math.min(1, stageEl.scrollTop / max));
       if (hudOpen && Math.abs(stageEl.scrollTop - lastY) > 28) setHudOpen(false);
       lastY = stageEl.scrollTop;
-      scheduleSave(Number(ratio.toFixed(4)), ratio);
+      if (!active.restoringInChap) {
+        active.userScrolledInChap = true;
+        scheduleSave(active.sectionIndex ?? 0, active.currentFraction);
+      }
+      updateEdgeNav();
       emitBookmarkUI();
     };
     stageEl.addEventListener('scroll', active.scrollHandler, { passive: true });
@@ -1698,14 +1922,29 @@ export function createReader({
       const sections = Array.isArray(book?.sections) ? book.sections : [];
       if (!sections.length) return [];
       const titleBySec = new Map();
+      const resolveTocHref = (href) => {
+        if (!href || !book.resolveHref) return null;
+        const cands = [String(href).trim()];
+        try {
+          const dec = decodeURIComponent(cands[0]);
+          if (dec && !cands.includes(dec)) cands.push(dec);
+        } catch (_) {}
+        const stripped = cands[0].replace(/^(?:\.\/)+/, '');
+        if (stripped && !cands.includes(stripped)) cands.push(stripped);
+        for (const c of cands) {
+          try {
+            const hit = book.resolveHref(c);
+            if (hit) return hit;
+          } catch (_) {}
+        }
+        return null;
+      };
       const walkToc = (items) => {
         for (const it of Array.isArray(items) ? items : []) {
-          try {
-            const resolved = it?.href && book.resolveHref ? book.resolveHref(it.href) : null;
-            if (resolved && typeof resolved.index === 'number' && !titleBySec.has(resolved.index) && it.label) {
-              titleBySec.set(resolved.index, String(it.label).trim());
-            }
-          } catch (_) {}
+          const resolved = resolveTocHref(it?.href);
+          if (resolved && typeof resolved.index === 'number' && !titleBySec.has(resolved.index) && it.label) {
+            titleBySec.set(resolved.index, String(it.label).trim());
+          }
           if (it?.subitems?.length) walkToc(it.subitems);
         }
       };
@@ -2221,6 +2460,7 @@ export function createReader({
   }
 
   async function openPdfBook(meta, blob) {
+    stageEl?.classList.remove('is-foliate', 'is-comic');
     const pdfjsLib = await ensurePdfjs();
     const buf = await blob.arrayBuffer();
     let pdfDoc;
@@ -2670,8 +2910,8 @@ export function createReader({
       };
     }
 
-    const ext = getExt(meta.fileName || meta.format);
     const fmt = String(meta.format || '').toLowerCase();
+    const ext = SUPPORTED_BOOK_EXTS.has(fmt) ? fmt : getExt(meta.fileName || fmt);
     const mode = fmt === 'web'
       ? 'web'
       : fmt === 'mangadex'
@@ -2728,6 +2968,7 @@ export function createReader({
       else if (mode === 'pdf') await openPdfBook(meta, blob);
       else if (mode === 'docx') await openDocxBook(meta, blob);
       else if (mode === 'comic') {
+        stageEl?.classList.add('is-comic');
         const isMangaDex = fmt === 'mangadex';
         if (isMangaDex) {
           const chapters = Array.isArray(meta.mangaDexChapters) ? meta.mangaDexChapters : [];
@@ -2790,7 +3031,7 @@ export function createReader({
                   chapters,
                   chapterIndex: chIdx,
                   loadPages: (chapterId, q) => getChapterPages(chapterId, { quality: q }),
-                  fetchImage: ({ url, maxBytes }) => fetchExternalSourceImage({ url, maxBytes }),
+                  fetchImage: (url, opts) => fetchExternalSourceImage(url, { ...(opts || {}), throwOnError: true }),
                   onSwitchChapter: async (targetIdx) => {
                     if (active !== myActive || mySeq !== mdOpenSeq) return;
                     await openMangaDexChapter(targetIdx, 1, meta.mangaDexQuality || 'data-saver');
@@ -3058,11 +3299,52 @@ export function createReader({
     const records = await getTranslationsByBook(active.meta.id).catch(() => []);
     const translationIndex = buildTranslationIndex(records, { preferredTargetLang: prefs.targetLang });
     setProgress(0.15);
-    const chapters = await active.extractChaptersForExport((p) => setProgress(0.15 + p * 0.55));
+    const chapters = await active.extractChaptersForExport((p) => setProgress(0.15 + p * 0.5));
     if (!chapters.length) {
       onToast?.('Không trích xuất được văn bản từ sách này (nếu là PDF scan hãy chạy OCR trước)');
       throw new Error('empty-content');
     }
+    const translateTocChk = document.getElementById('epub-translate-toc');
+    const translatedTitles = new Map();
+    if (translateTocChk?.checked) {
+      const missingTitles = [];
+      const seenTitles = new Set();
+      for (const ch of chapters) {
+        const rawT = String(ch?.title || '').trim();
+        if (!rawT || seenTitles.has(rawT)) continue;
+        seenTitles.add(rawT);
+        const already = resolveExportChapterTitle(rawT, {
+          blocks: ch.blocks,
+          translationIndex,
+          layout: 'translated-only'
+        });
+        if (already !== rawT && !translationIndex?.get?.(hashText(rawT))) continue;
+        if (translationIndex?.get?.(hashText(rawT))?.dst) continue;
+        if (/^Phần\s+\d+$/i.test(rawT) || /^Trang\s+\d+/i.test(rawT)) continue;
+        missingTitles.push({ id: rawT, text: rawT });
+        if (missingTitles.length >= 120) break;
+      }
+      if (missingTitles.length) {
+        try {
+          onToast?.(`Đang dịch nhanh ${missingTitles.length} tiêu đề mục lục…`, 2800);
+          const batchRes = await translateBatch(missingTitles, {
+            bookId: active.meta.id,
+            bookMeta: active.meta,
+            seriesMeta: active.seriesMeta || null,
+            chapterId: 'toc:titles',
+            disableNewTerms: true,
+            autoUpdateSummary: false
+          });
+          for (const [rawT, rec] of batchRes.entries()) {
+            const dstText = typeof rec === 'string' ? rec : rec?.dst;
+            if (dstText && String(dstText).trim()) translatedTitles.set(rawT, String(dstText).trim());
+          }
+        } catch (err) {
+          onToast?.(`Không dịch được tiêu đề mục lục (${err?.message || 'kiểm tra API key'}) — giữ tiêu đề gốc`);
+        }
+      }
+    }
+    setProgress(0.68);
     const { bytes, stats } = await buildBilingualEpub({
       title: active.meta.title,
       author: active.meta.author || '',
@@ -3072,13 +3354,15 @@ export function createReader({
       coverDataUrl: active.meta.coverDataUrl || '',
       chapters,
       translationIndex,
+      translatedTitles,
       onProgress: (p) => setProgress(0.7 + p * 0.25)
     });
     const info = await triggerEpubDownload(bytes, active.meta.title, epubExportLayout);
     if (info.cancelled) {
       onToast?.('Đã hủy lưu tệp EPUB');
     } else {
-      onToast?.(`Đã xuất ${info.fileName} (${stats.translatedBlocks}/${stats.totalBlocks} đoạn đã dịch · ${stats.chapters} chương)`, 4200);
+      const tocNote = stats.translatedTitlesCount ? ` · ${stats.translatedTitlesCount} tiêu đề dịch` : '';
+      onToast?.(`Đã xuất ${info.fileName} (${stats.translatedBlocks}/${stats.totalBlocks} đoạn đã dịch · ${stats.chapters} chương${tocNote})`, 4200);
     }
   });
   btnTts?.addEventListener('click', () => {

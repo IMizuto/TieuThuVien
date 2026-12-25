@@ -8,6 +8,7 @@ import {
   pitchHzToAndroidMultiplier,
   getEffectiveProsody,
   resolveVoiceForItem,
+  pickWebSpeechVoice,
   parseTranslationSegmentIndex,
   buildTtsQueueFromCached
 } from '../js/tts.js';
@@ -113,5 +114,18 @@ assert.equal(pitchHzToAndroidMultiplier(99), 1.45);
 const storyProsody = getEffectiveProsody({ stylePreset: 'story', speed: 0.92, pitch: -4 });
 assert.equal(storyProsody.rateStr, '-8%');
 assert.equal(storyProsody.pitchStr, '-4Hz');
+
+// 8. Web Speech voice picker chooses Vietnamese voice properly and avoids foreign fallback
+const webVoices = [
+  { name: 'Microsoft David', lang: 'en-US', localService: true },
+  { name: 'Google Tiếng Việt', lang: 'vi-VN', localService: false },
+  { name: 'Microsoft An Online (Natural)', lang: 'vi-VN', localService: false },
+  { name: 'Google 日本語', lang: 'ja-JP', localService: false }
+];
+assert.equal(pickWebSpeechVoice(webVoices, 'vi-VN')?.name, 'Microsoft An Online (Natural)');
+assert.equal(pickWebSpeechVoice(webVoices, 'vi')?.lang, 'vi-VN');
+assert.equal(pickWebSpeechVoice(webVoices, 'ja-JP')?.name, 'Google 日本語');
+assert.equal(pickWebSpeechVoice(webVoices, 'fr-FR'), null);
+assert.equal(pickWebSpeechVoice([], 'vi-VN'), null);
 
 console.log('TTS_MODES_TEST_OK');

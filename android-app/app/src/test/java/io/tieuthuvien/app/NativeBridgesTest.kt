@@ -159,5 +159,12 @@ class NativeBridgesTest {
         assertEquals(1.0f, NativeTtsManager.clampPitch(Float.NaN), 0.001f)
         assertEquals("Cao", NativeTtsManager.qualityLabel(400))
         assertEquals("Chuẩn", NativeTtsManager.qualityLabel(300))
+        assertEquals("Cao · Offline", NativeTtsManager.voiceTagLabel(400, false))
+        assertEquals("Cao · Mạng", NativeTtsManager.voiceTagLabel(400, true))
+        assertEquals("Chuẩn · Offline", NativeTtsManager.voiceTagLabel(300, false))
+        assertFalse(NativeTtsManager.shouldFallbackToUs("vi-VN"))
+        assertFalse(NativeTtsManager.shouldFallbackToUs("vi"))
+        assertTrue(NativeTtsManager.shouldFallbackToUs("en-US"))
+        assertTrue(NativeTtsManager.shouldFallbackToUs("ja-JP"))
     }
 }

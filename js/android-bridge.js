@@ -328,44 +328,68 @@ async function androidSourceFetchImage({ url, maxBytes = 2 * 1024 * 1024 } = {})
 }
 
 /**
- * Fetch an external HTTPS cover image as a Blob through the zero-log SSRF-safe bridge:
- *  - Android APK: delegates to NativeHttpBridge.fetchImage (magic-byte checked, 2 MB cap).
+ * Fetch an external HTTPS image as a Blob through the zero-log SSRF-safe bridge:
+ *  - Supports both `fetchExternalSourceImage({ url, maxBytes, throwOnError })`
+ *    and `fetchExternalSourceImage(urlString, { maxBytes, throwOnError })`.
+ *  - Android APK: delegates to NativeHttpBridge.fetchImage (magic-byte checked).
  *  - Local Web/PWA with server.py: delegates to POST ./api/source/image.
  */
-export async function fetchExternalSourceImage({ url, maxBytes = 2 * 1024 * 1024 } = {}) {
-  const cleanUrl = String(url || '').trim();
-  if (!cleanUrl || !/^https:\/\//i.test(cleanUrl)) return null;
+export async function fetchExternalSourceImage(arg1, arg2 = {}) {
+  const opts = typeof arg1 === 'string'
+    ? { ...(arg2 && typeof arg2 === 'object' ? arg2 : {}), url: arg1 }
+    : (arg1 && typeof arg1 === 'object' ? arg1 : {});
+  const cleanUrl = String(opts.url || '').trim();
+  const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 2 * 1024 * 1024;
+  const throwOnError = Boolean(opts.throwOnError);
+  const fail = (msg) => {
+    if (throwOnError) throw new Error(msg);
+    return null;
+  };
+
+  if (!cleanUrl || !/^https:\/\//i.test(cleanUrl)) {
+    return fail('URL ảnh phải bắt đầu bằng https://');
+  }
 
   let data = null;
   if (isAndroidApp()) {
     data = await androidSourceFetchImage({ url: cleanUrl, maxBytes });
+    if (!data) return fail('Không nhận được phản hồi tải ảnh từ Android Native');
   } else {
     const hasProxy = await isSourceProxyAvailable();
-    if (!hasProxy) return null;
+    if (!hasProxy) {
+      return fail('Cần chạy server.py cục bộ (Mo-TieuThuVien.bat) hoặc dùng Android APK để tải ảnh MangaDex');
+    }
     try {
       const res = await fetch('./api/source/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: cleanUrl,
-          maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+          maxBytes
         })
       });
-      if (!res.ok) return null;
-      data = await res.json();
-    } catch (_) {
-      return null;
+      try {
+        data = await res.json();
+      } catch (_) {
+        return fail(`Proxy ảnh trả về lỗi HTTP ${res.status}`);
+      }
+      if (!res.ok || !data?.ok) {
+        return fail(data?.error || `Không tải được ảnh (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      return fail(err?.message || 'Lỗi mạng khi gọi proxy ảnh cục bộ');
     }
   }
 
   try {
-    if (!data?.ok || !data?.base64 || !data?.contentType) return null;
+    if (!data?.ok) return fail(data?.error || 'Không tải được ảnh từ máy chủ nguồn');
+    if (!data?.base64 || !data?.contentType) return fail('Dữ liệu ảnh trả về rỗng hoặc thiếu định dạng');
     const bin = atob(data.base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new Blob([bytes], { type: String(data.contentType) });
-  } catch (_) {
-    return null;
+  } catch (err) {
+    return fail(err?.message || 'Không giải mã được dữ liệu ảnh');
   }
 }
 
@@ -407,6 +431,15 @@ export function androidTtsSpeak({ utteranceId, text, langTag, voiceName, rate, p
 export function androidTtsStop() {
   if (!isAndroidApp()) return;
   try { window.TtvAndroid.ttsStop(); } catch (_) {}
+}
+
+export function openAndroidTtsSettings() {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.openTtsSettings !== 'function') return false;
+  try {
+    return Boolean(window.TtvAndroid.openTtsSettings());
+  } catch (_) {
+    return false;
+  }
 }
 
 export function onAndroidTtsEvent(handler) {

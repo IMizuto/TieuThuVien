@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
@@ -500,6 +502,26 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         if (::nativeTts.isInitialized) {
             nativeTts.stop()
         }
+    }
+
+    override fun onOpenTtsSettings(): Boolean {
+        runOnUiThread {
+            val candidates = listOf(
+                Intent("com.android.settings.TTS_SETTINGS"),
+                Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+            for (intent in candidates) {
+                try {
+                    startActivity(intent)
+                    return@runOnUiThread
+                } catch (_: ActivityNotFoundException) {
+                } catch (_: Exception) {
+                }
+            }
+            Toast.makeText(this, "Không mở được Cài đặt TTS trên thiết bị.", Toast.LENGTH_SHORT).show()
+        }
+        return true
     }
 
     override fun onWebDavRequest(requestId: String, payloadJson: String) {

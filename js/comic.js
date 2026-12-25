@@ -594,19 +594,19 @@ export async function openRemoteMangaSource({
   }
 
   const result = await loadPages(chapterId, requestedQuality);
-  const pages = Array.isArray(result?.pages) ? result.pages : [];
+  let pages = Array.isArray(result?.pages) ? result.pages : [];
 
   if (!pages.length) {
     throw new Error('Chương này không có trang ảnh hợp lệ.');
   }
 
-  const effectiveQuality = normalizeQuality(
+  let effectiveQuality = normalizeQuality(
     result.quality || requestedQuality
   );
 
   if (typeof fetchImage !== 'function') {
     const bridge = await import('./android-bridge.js');
-    fetchImage = bridge.fetchExternalSourceImage;
+    fetchImage = (url, opts) => bridge.fetchExternalSourceImage(url, { ...(opts || {}), throwOnError: true });
   }
 
   if (typeof fetchImage !== 'function') {
@@ -622,6 +622,51 @@ export async function openRemoteMangaSource({
   });
 
   let destroyed = false;
+  let refreshPromise = null;
+  let lastRefreshAt = 0;
+
+  async function refreshPagesOnce() {
+    if (destroyed) throw createAbortError();
+    if (refreshPromise) return refreshPromise;
+    const now = Date.now();
+    if (lastRefreshAt && now - lastRefreshAt < 2000) return false;
+    lastRefreshAt = now;
+    refreshPromise = Promise.resolve()
+      .then(() => loadPages(chapterId, effectiveQuality))
+      .then((fresh) => {
+        if (destroyed) return false;
+        const freshPages = Array.isArray(fresh?.pages) ? fresh.pages : [];
+        if (freshPages.length === pages.length) {
+          pages = freshPages;
+          effectiveQuality = normalizeQuality(fresh.quality || effectiveQuality);
+          return true;
+        }
+        return false;
+      })
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+    return refreshPromise;
+  }
+
+  async function fetchSinglePageBlob(index) {
+    const page = pages[index];
+    let url;
+    try {
+      url = new URL(page?.url);
+    } catch (_) {
+      throw new Error(`Địa chỉ ảnh trang ${index + 1} không hợp lệ.`);
+    }
+    if (url.protocol !== 'https:' || url.username || url.password) {
+      throw new Error('Địa chỉ ảnh truyện phải sử dụng HTTPS hợp lệ.');
+    }
+    const image = await fetchImage(url.href, { maxBytes });
+    if (destroyed) throw createAbortError();
+    const blob = await normalizeRemoteImage(image, names[index], maxBytes);
+    if (destroyed) throw createAbortError();
+    return blob;
+  }
 
   const pageCache = createPageCache({
     count: pages.length,
@@ -629,38 +674,14 @@ export async function openRemoteMangaSource({
 
     async readBlob(index) {
       if (destroyed) throw createAbortError();
-
-      const page = pages[index];
-
-      let url;
-
       try {
-        url = new URL(page?.url);
-      } catch (_) {
-        throw new Error(`Địa chỉ ảnh trang ${index + 1} không hợp lệ.`);
+        return await fetchSinglePageBlob(index);
+      } catch (firstErr) {
+        if (destroyed || isAbortError(firstErr)) throw firstErr;
+        const refreshed = await refreshPagesOnce();
+        if (!refreshed) throw firstErr;
+        return await fetchSinglePageBlob(index);
       }
-
-      if (
-        url.protocol !== 'https:' ||
-        url.username ||
-        url.password
-      ) {
-        throw new Error('Địa chỉ ảnh truyện phải sử dụng HTTPS hợp lệ.');
-      }
-
-      const image = await fetchImage(url.href, { maxBytes });
-
-      if (destroyed) throw createAbortError();
-
-      const blob = await normalizeRemoteImage(
-        image,
-        names[index],
-        maxBytes
-      );
-
-      if (destroyed) throw createAbortError();
-
-      return blob;
     }
   });
 
@@ -817,6 +838,7 @@ export async function mountComicReader({
 
   root.style.display = 'flex';
   root.style.flexDirection = 'column';
+  root.style.flex = '1 1 0%';
   root.style.width = '100%';
   root.style.height = '100%';
   root.style.minHeight = '0';
@@ -835,10 +857,11 @@ export async function mountComicReader({
   viewport.tabIndex = 0;
   viewport.setAttribute('role', 'region');
   viewport.setAttribute('aria-label', 'Trang truyện tranh');
-  viewport.style.flex = '1 1 auto';
+  viewport.style.flex = '1 1 0%';
   viewport.style.minHeight = '0';
   viewport.style.minWidth = '0';
   viewport.style.overflow = 'auto';
+  viewport.style.webkitOverflowScrolling = 'touch';
   viewport.style.overscrollBehavior = 'contain';
   viewport.style.touchAction = 'pan-x pan-y pinch-zoom';
   viewport.style.position = 'relative';

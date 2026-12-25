@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { inflateRawSync } from 'node:zlib';
 
 // Provide minimal in-memory localStorage for modules that touch it
 const memStorage = new Map();
@@ -20,9 +21,14 @@ import {
 } from '../js/webdav.js';
 import {
   buildZipArchive,
+  buildBilingualEpub,
   escapeXml,
-  buildTranslationIndex
+  buildTranslationIndex,
+  normalizeTocHref,
+  flattenTocItems,
+  resolveExportChapterTitle
 } from '../js/epub-export.js';
+import { hashText } from '../js/translate.js';
 import { buildDocxChapters, escapeHtml } from '../js/docx.js';
 import { makeTtsChunkKey } from '../js/tts.js';
 import { restoreFromBackupObject, applyBackupPrefs } from '../js/backup.js';
@@ -122,6 +128,103 @@ test('makeTtsChunkKey differentiates identical prefixes of equal length', () => 
   const k1 = makeTtsChunkKey(a, 'vi-VN-HoaiMyNeural', '+0%', '+0Hz');
   const k2 = makeTtsChunkKey(b, 'vi-VN-HoaiMyNeural', '+0%', '+0Hz');
   assert.notEqual(k1, k2);
+});
+
+function readZipEntries(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const entries = new Map();
+  let off = 0;
+  while (off + 30 <= bytes.length && view.getUint32(off, true) === 0x04034b50) {
+    const method = view.getUint16(off + 8, true);
+    const compSize = view.getUint32(off + 18, true);
+    const nameLen = view.getUint16(off + 26, true);
+    const extraLen = view.getUint16(off + 28, true);
+    const name = decoder.decode(bytes.subarray(off + 30, off + 30 + nameLen));
+    const dataStart = off + 30 + nameLen + extraLen;
+    const raw = bytes.subarray(dataStart, dataStart + compSize);
+    const plain = method === 8 ? new Uint8Array(inflateRawSync(raw)) : raw;
+    entries.set(name, decoder.decode(plain));
+    off = dataStart + compSize;
+  }
+  return entries;
+}
+
+test('normalizeTocHref and flattenTocItems handle nested subitems and URL encoding', () => {
+  assert.equal(normalizeTocHref('./OEBPS/Ch%201.xhtml#sec1'), 'OEBPS/Ch 1.xhtml#sec1');
+  assert.equal(normalizeTocHref('OEBPS\\sub\\part.xhtml'), 'OEBPS/sub/part.xhtml');
+  const flat = flattenTocItems([
+    {
+      label: 'Volume 1',
+      href: 'v1.xhtml',
+      subitems: [
+        { label: 'Chapter 1', href: 'c1.xhtml' },
+        { label: 'Chapter 2', href: 'c2.xhtml', subitems: [{ label: 'Scene A', href: 'c2.xhtml#a' }] }
+      ]
+    }
+  ]);
+  assert.deepEqual(
+    flat.map((x) => [x.depth, x.label]),
+    [[0, 'Volume 1'], [1, 'Chapter 1'], [1, 'Chapter 2'], [2, 'Scene A']]
+  );
+});
+
+test('buildBilingualEpub translates TOC titles in nav.xhtml/toc.ncx and aligns links with spine', async () => {
+  const ch1Title = 'Chapter 1: Morning';
+  const ch2Title = 'Chapter 2: Departure';
+  const trIndex = buildTranslationIndex([
+    { srcHash: hashText(ch1Title), dst: 'Chương 1: Buổi sáng', targetLang: 'vi', createdAt: 10 },
+    { srcHash: hashText('Hello world.'), dst: 'Xin chào thế giới.', targetLang: 'vi', createdAt: 10 }
+  ], { preferredTargetLang: 'vi' });
+  const translatedTitles = new Map([[ch2Title, 'Chương 2: Lên đường']]);
+
+  assert.equal(
+    resolveExportChapterTitle(ch1Title, { translationIndex: trIndex, layout: 'translated-only' }),
+    'Chương 1: Buổi sáng'
+  );
+  assert.equal(
+    resolveExportChapterTitle(ch1Title, { translationIndex: trIndex, layout: 'interleave' }),
+    'Chương 1: Buổi sáng — Chapter 1: Morning'
+  );
+
+  const chapters = [
+    { title: ch1Title, blocks: [{ tag: 'p', text: 'Hello world.' }] },
+    { title: ch2Title, blocks: [{ tag: 'p', text: 'Time to go.' }] }
+  ];
+
+  // translated-only layout
+  const onlyRes = await buildBilingualEpub({
+    title: 'Test Novel',
+    layout: 'translated-only',
+    chapters,
+    translationIndex: trIndex,
+    translatedTitles
+  });
+  assert.equal(onlyRes.stats.translatedTitlesCount, 2);
+  const onlyZip = readZipEntries(onlyRes.bytes);
+  const onlyNav = onlyZip.get('OEBPS/nav.xhtml') || '';
+  const onlyNcx = onlyZip.get('OEBPS/toc.ncx') || '';
+  const onlyOpf = onlyZip.get('OEBPS/content.opf') || '';
+  assert.ok(onlyNav.includes('<a href="ch001.xhtml">Chương 1: Buổi sáng</a>'));
+  assert.ok(onlyNav.includes('<a href="ch002.xhtml">Chương 2: Lên đường</a>'));
+  assert.ok(onlyNcx.includes('<text>Chương 1: Buổi sáng</text>'));
+  assert.ok(onlyNcx.includes('<content src="ch002.xhtml"/>'));
+  assert.ok(onlyOpf.includes('<item id="ch001" href="ch001.xhtml"'));
+  assert.ok(onlyOpf.includes('<itemref idref="ch001"/>'));
+  assert.ok(onlyOpf.includes('<itemref idref="ch002"/>'));
+
+  // interleave layout
+  const biRes = await buildBilingualEpub({
+    title: 'Test Novel',
+    layout: 'interleave',
+    chapters,
+    translationIndex: trIndex,
+    translatedTitles
+  });
+  const biZip = readZipEntries(biRes.bytes);
+  const biNav = biZip.get('OEBPS/nav.xhtml') || '';
+  assert.ok(biNav.includes('Chương 1: Buổi sáng — Chapter 1: Morning'));
+  assert.ok(biNav.includes('Chương 2: Lên đường — Chapter 2: Departure'));
 });
 
 test('backup prefs validator rejects invalid/stale prefs without touching newer local prefs', async () => {
