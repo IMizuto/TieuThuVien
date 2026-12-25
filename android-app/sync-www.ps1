@@ -44,6 +44,9 @@ foreach ($d in $rootDirs) {
 $requiredChecks = @(
     'index.html',
     'js\reader.js',
+    'js\book-studio.js',
+    'js\batch-translate.js',
+    'js\book-studio-ui.js',
     'js\mangadex.js',
     'js\comic-translate.js',
     'data\hanviet-core.json',

@@ -2750,3 +2750,455 @@ button {
     transition: none !important;
   }
 }
+
+/* =====================================================================
+ * Phase 18 · Step 18.3 — Book Studio (TXT→EPUB & Batch Translation Queue)
+ * Uses strictly Warm Folio tokens from styles/tokens.css
+ * ===================================================================== */
+.explore-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-4) 0 var(--space-3);
+  padding: 4px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-btn);
+  background: var(--bg-well);
+}
+.explore-subtab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: calc(var(--radius-btn) - 3px);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.explore-subtab.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.bs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bs-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--line-hairline);
+}
+.bs-mode-tab {
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-chip);
+  background: var(--bg-page);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bs-mode-tab.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.bs-tool-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bs-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+.bs-file-toolbar,
+.bs-cover-row,
+.bs-action-row,
+.bs-export-controls,
+.bs-resume-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.bs-file-pick,
+.bs-cover-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+.bs-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bs-file-list:empty {
+  display: none;
+}
+.bs-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+}
+.bs-file-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bs-file-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.bs-file-size {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+}
+.bs-file-acts {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bs-icon-btn {
+  min-width: 36px;
+  min-height: 36px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-well);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bs-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.bs-icon-btn--danger {
+  color: var(--flag);
+}
+.bs-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.bs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bs-field--grow {
+  flex: 1 1 220px;
+}
+.bs-field--narrow {
+  max-width: 280px;
+}
+.bs-field--num {
+  width: 110px;
+}
+.bs-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+.bs-extra-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bs-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bs-chip {
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-chip);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bs-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.bs-cover-preview {
+  width: 44px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--line-hairline);
+}
+.bs-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.bs-status.is-error {
+  background: var(--bg-page);
+  border-color: var(--flag);
+  color: var(--flag);
+}
+.bs-status-msg {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.bs-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+}
+.bs-preview-stats {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.bs-toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.bs-toc-item {
+  display: grid;
+  grid-template-columns: 20px 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.bs-toc-num {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+  text-align: right;
+}
+.bs-toc-input {
+  min-height: 38px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+.bs-toc-meta {
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+}
+.bs-toc-more {
+  align-self: center;
+  min-height: 40px;
+}
+.bs-resume-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-cover);
+  background: var(--accent-soft);
+}
+.bs-resume-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.bs-batch-book-row,
+.bs-ai-bar,
+.bs-range-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+.bs-ai-bar {
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+}
+.bs-ai-info {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.bs-refresh-btn {
+  min-height: 42px;
+}
+.bs-range-chips {
+  padding-bottom: 2px;
+}
+.bs-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 12.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.bs-btn-danger {
+  border-color: var(--flag);
+  color: var(--flag);
+}
+.bs-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+}
+.bs-progress-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.bs-progress-eta {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.bs-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-chip);
+  background: var(--line-hairline);
+  overflow: hidden;
+}
+.bs-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.bs-progress-stats {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.bs-export-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-cover);
+  background: var(--bg-well);
+}
+.bs-export-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.bs-export-sub {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+}
+.bs-export-select {
+  width: auto;
+  min-width: 150px;
+}
+.bs-log {
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line-hairline);
+  border-radius: var(--radius-cover);
+  background: var(--bg-page);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+.bs-log:empty {
+  display: none;
+}
+.bs-log-line {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line-hairline);
+  overflow-wrap: anywhere;
+}
+.bs-log-line:last-child {
+  border-bottom: 0;
+}
+@media (max-width: 639px) {
+  .bs-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .bs-field--num {
+    flex: 1 1 90px;
+  }
+  .bs-action-row > button,
+  .bs-action-row > label,
+  .bs-export-controls > button,
+  .bs-export-select {
+    flex: 1 1 100%;
+  }
+  .bs-toc-item {
+    grid-template-columns: 20px 24px minmax(0, 1fr);
+  }
+  .bs-toc-meta {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bs-progress-fill {
+    transition: none;
+  }
+}

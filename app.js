@@ -16,6 +16,7 @@ import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
 import { createTranslateProfileSheet } from './js/translate-profile.js';
 import { createExploreController } from './js/web-reader.js';
+import { createBookStudioController } from './js/book-studio-ui.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
@@ -328,7 +329,10 @@ function switchTab(tabId) {
   });
   notchedTabs?.sync(tabId);
   if (tabId === 'library' && library) library.refresh().catch(() => {});
-  if (tabId === 'explore' && explore) explore.refreshSources().catch(() => {});
+  if (tabId === 'explore') {
+    explore?.refreshSources().catch(() => {});
+    bookStudio?.refreshBooks().catch(() => {});
+  }
   if (tabId === 'settings') refreshTranslateCacheUI();
   updateBackToTopVisibility();
   window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
@@ -1133,6 +1137,13 @@ const explore = createExploreController({
   onToast: showToast
 });
 
+const bookStudio = createBookStudioController({
+  onOpenBook: (meta, blob) => openBookInReader(meta, blob),
+  onLibraryChanged: () => library?.refresh?.().catch(() => {}),
+  onToast: showToast,
+  onOpenSettings: () => switchTab('settings')
+});
+
 const folioStageEl = document.getElementById('folio-stage');
 const dropZoneEl = document.getElementById('drop-zone');
 const heroIntroEl = document.getElementById('hero-intro');
@@ -1537,6 +1548,7 @@ window.__ttvHandleBack = () => {
     return true;
   }
   if (explore?.handleBack?.()) return true;
+  if (bookStudio?.handleBack?.()) return true;
   if (pasteModal && !pasteModal.hidden) {
     pasteModal.hidden = true;
     return true;

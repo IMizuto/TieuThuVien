@@ -247,15 +247,236 @@
         <ul class="lib-grid" id="library-list"></ul>
       </section>
 
-      <!-- VIEW 1B: KHÁM PHÁ (MangaDex · Truyện tranh) -->
-      <section class="view" id="view-explore" aria-label="Khám phá MangaDex">
+      <!-- VIEW 1B: KHÁM PHÁ (Xưởng Sách · MangaDex) -->
+      <section class="view" id="view-explore" aria-label="Xưởng Sách và MangaDex">
         <div class="explore-hero">
-          <p class="eyebrow">Khám phá truyện tranh</p>
-          <h2 class="explore-title">Khám phá &amp; Đọc <em>MangaDex</em></h2>
-          <p class="explore-sub">Tìm truyện tranh an toàn qua API chính thức <strong>api.mangadex.org</strong>, lưu vào tủ sách và dịch khung thoại trực tiếp trên trang.</p>
+          <p class="eyebrow">Xưởng Sách &amp; Khám phá</p>
+          <h2 class="explore-title">Xưởng Sách &amp; <em>MangaDex</em></h2>
+          <p class="explore-sub">Đóng gói tệp TXT thành EPUB chuẩn, dịch hàng loạt nhiều chương ngay trên máy hoặc tìm truyện tranh qua API chính thức <strong>api.mangadex.org</strong>.</p>
         </div>
 
+        <div class="explore-subtabs" role="tablist" aria-label="Chuyển đổi Xưởng Sách và MangaDex">
+          <button
+            id="btn-explore-tab-studio"
+            class="explore-subtab is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="explore-panel-studio"
+          >Xưởng Sách</button>
+          <button
+            id="btn-explore-tab-mangadex"
+            class="explore-subtab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="explore-panel-mangadex"
+          >MangaDex</button>
+        </div>
+
+        <!-- Book Studio Panel (Phase 18 · Step 18.3) -->
+        <section
+          id="explore-panel-studio"
+          class="explore-sources-panel bs-panel"
+          role="tabpanel"
+          aria-labelledby="btn-explore-tab-studio"
+        >
+          <div class="bs-mode-tabs" role="tablist" aria-label="Chọn công cụ Xưởng Sách">
+            <button
+              id="btn-bs-mode-pack"
+              class="bs-mode-tab is-active"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="bs-panel-pack"
+            >Đóng gói TXT → EPUB</button>
+            <button
+              id="btn-bs-mode-batch"
+              class="bs-mode-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="bs-panel-batch"
+            >Dịch hàng loạt</button>
+          </div>
+
+          <!-- Tool 1: TXT -> EPUB Packager -->
+          <div id="bs-panel-pack" class="bs-tool-panel" role="tabpanel" aria-labelledby="btn-bs-mode-pack">
+            <p class="bs-note">Xử lý 100% cục bộ trên thiết bị. Chọn 1 hoặc nhiều tệp <strong>.txt / .md</strong>, sắp thứ tự, sửa tiêu đề mục lục rồi lưu thành EPUB 3.</p>
+
+            <div class="bs-file-toolbar">
+              <label class="btn-primary btn-primary--sm bs-file-pick" for="bs-txt-files">
+                <span>+ Chọn tệp TXT / MD</span>
+                <input id="bs-txt-files" type="file" accept=".txt,.md,text/plain,text/markdown" multiple hidden />
+              </label>
+              <button id="btn-bs-clear-files" class="btn-mini" type="button" hidden>Xóa danh sách</button>
+            </div>
+
+            <ul id="bs-file-list" class="bs-file-list" aria-label="Danh sách tệp nguồn"></ul>
+
+            <div class="bs-form-grid">
+              <label class="bs-field" for="bs-book-title">
+                <span class="bs-field-label">Tên sách</span>
+                <input id="bs-book-title" class="modal-field" type="text" placeholder="Tự lấy theo tệp đầu tiên…" maxlength="140" />
+              </label>
+              <label class="bs-field" for="bs-book-author">
+                <span class="bs-field-label">Tác giả</span>
+                <input id="bs-book-author" class="modal-field" type="text" placeholder="Tùy chọn…" maxlength="80" />
+              </label>
+              <label class="bs-field" for="bs-book-lang">
+                <span class="bs-field-label">Ngôn ngữ</span>
+                <select id="bs-book-lang" class="modal-field">
+                  <option value="vi" selected>Tiếng Việt</option>
+                  <option value="zh">Tiếng Trung</option>
+                  <option value="ja">Tiếng Nhật</option>
+                  <option value="en">Tiếng Anh</option>
+                  <option value="ko">Tiếng Hàn</option>
+                </select>
+              </label>
+              <label class="bs-field" for="bs-split-mode">
+                <span class="bs-field-label">Cách tách chương</span>
+                <select id="bs-split-mode" class="modal-field">
+                  <option value="auto" selected>Tự động nhận diện</option>
+                  <option value="file">Mỗi tệp 1 chương</option>
+                  <option value="custom">Regex tùy chỉnh</option>
+                  <option value="chunk">Chia đều theo độ dài</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="bs-custom-regex-wrap" class="bs-extra-row" hidden>
+              <label class="bs-field" for="bs-custom-regex">
+                <span class="bs-field-label">Biểu thức tách chương (regex)</span>
+                <input id="bs-custom-regex" class="modal-field" type="text" placeholder="VD: ^\s*Chương\s+\d+" maxlength="160" spellcheck="false" />
+              </label>
+              <div id="bs-regex-presets" class="bs-chip-row" aria-label="Mẫu regex gợi ý"></div>
+            </div>
+
+            <div id="bs-chunk-size-wrap" class="bs-extra-row" hidden>
+              <label class="bs-field bs-field--narrow" for="bs-chunk-size">
+                <span class="bs-field-label">Số ký tự mỗi phần (5.000 – 100.000)</span>
+                <input id="bs-chunk-size" class="modal-field" type="number" min="5000" max="100000" step="1000" value="30000" />
+              </label>
+            </div>
+
+            <div class="bs-cover-row">
+              <label class="btn-mini bs-cover-pick" for="bs-cover-input">
+                <span>Chọn ảnh bìa (tùy chọn)</span>
+                <input id="bs-cover-input" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+              </label>
+              <img id="bs-cover-preview" class="bs-cover-preview" alt="Xem trước ảnh bìa" hidden />
+              <button id="btn-bs-cover-clear" class="btn-mini" type="button" hidden>Gỡ bìa</button>
+            </div>
+
+            <div class="bs-action-row">
+              <button id="btn-bs-preview" class="btn-mini btn-mini--active" type="button">Xem trước mục lục</button>
+              <button id="btn-bs-save-library" class="btn-primary btn-primary--sm" type="button" disabled>Đóng gói &amp; Lưu vào Thư viện</button>
+              <button id="btn-bs-download-epub" class="btn-mini" type="button" disabled>Tải tệp .epub</button>
+            </div>
+
+            <div id="bs-pack-status" class="bs-status" role="status" aria-live="polite" hidden></div>
+
+            <div id="bs-preview-box" class="bs-preview-box" hidden>
+              <div class="bs-preview-head">
+                <span id="bs-preview-stats" class="bs-preview-stats"></span>
+              </div>
+              <ul id="bs-toc-list" class="bs-toc-list" aria-label="Danh sách chương xem trước"></ul>
+              <button id="btn-bs-toc-more" class="btn-mini bs-toc-more" type="button" hidden>Xem thêm 50 chương</button>
+            </div>
+          </div>
+
+          <!-- Tool 2: Persistent Batch Translation Queue -->
+          <div id="bs-panel-batch" class="bs-tool-panel" role="tabpanel" aria-labelledby="btn-bs-mode-batch" hidden>
+            <p class="bs-note">Dịch tuần tự từng chương qua bộ điều tốc toàn cục (chống 429), tự tái dùng Glossary &amp; Bộ nhớ AI, lưu tiến độ sau mỗi chương để tiếp tục bất kỳ lúc nào.</p>
+
+            <div id="bs-resume-banner" class="bs-resume-banner" hidden>
+              <div class="bs-resume-info">
+                <strong id="bs-resume-title">Phiên dịch dở dang</strong>
+                <span id="bs-resume-meta"></span>
+              </div>
+              <div class="bs-resume-actions">
+                <button id="btn-bs-banner-resume" class="btn-primary btn-primary--sm" type="button">Tiếp tục ngay</button>
+                <button id="btn-bs-banner-dismiss" class="btn-mini" type="button">Xóa phiên</button>
+              </div>
+            </div>
+
+            <div class="bs-batch-book-row">
+              <label class="bs-field bs-field--grow" for="bs-batch-book">
+                <span class="bs-field-label">Chọn sách trong Thư viện</span>
+                <select id="bs-batch-book" class="modal-field"></select>
+              </label>
+              <button id="btn-bs-refresh-books" class="btn-mini bs-refresh-btn" type="button" aria-label="Làm mới danh sách sách">Làm mới</button>
+            </div>
+
+            <div class="bs-ai-bar">
+              <span id="bs-batch-ai-info" class="bs-ai-info">Đang tải cấu hình AI…</span>
+              <button id="btn-bs-open-settings" class="btn-mini" type="button">Cài đặt AI</button>
+            </div>
+
+            <div class="bs-range-row">
+              <label class="bs-field bs-field--num" for="bs-range-start">
+                <span class="bs-field-label">Từ chương</span>
+                <input id="bs-range-start" class="modal-field" type="number" min="1" value="1" />
+              </label>
+              <label class="bs-field bs-field--num" for="bs-range-end">
+                <span class="bs-field-label">Đến chương</span>
+                <input id="bs-range-end" class="modal-field" type="number" min="1" value="1" />
+              </label>
+              <div class="bs-chip-row bs-range-chips" aria-label="Chọn nhanh khoảng chương">
+                <button class="bs-chip" type="button" data-bs-range="10">+10</button>
+                <button class="bs-chip" type="button" data-bs-range="25">+25</button>
+                <button class="bs-chip" type="button" data-bs-range="all">Cả cuốn</button>
+              </div>
+            </div>
+
+            <label class="bs-check-row" for="bs-translate-titles">
+              <input id="bs-translate-titles" type="checkbox" checked />
+              <span>Tự dịch tiêu đề mục lục (lưu cache chung với Xuất EPUB)</span>
+            </label>
+
+            <div class="bs-action-row">
+              <button id="btn-bs-start" class="btn-primary btn-primary--sm" type="button">Bắt đầu dịch</button>
+              <button id="btn-bs-pause" class="btn-mini" type="button" hidden>Tạm dừng</button>
+              <button id="btn-bs-resume" class="btn-primary btn-primary--sm" type="button" hidden>Tiếp tục</button>
+              <button id="btn-bs-cancel" class="btn-mini bs-btn-danger" type="button" hidden>Hủy</button>
+            </div>
+
+            <div id="bs-progress-box" class="bs-progress-box" hidden>
+              <div class="bs-progress-head">
+                <strong id="bs-progress-text">Sẵn sàng</strong>
+                <span id="bs-progress-eta" class="bs-progress-eta"></span>
+              </div>
+              <div class="bs-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bs-progress-track">
+                <div class="bs-progress-fill" id="bs-progress-bar"></div>
+              </div>
+              <p id="bs-progress-stats" class="bs-progress-stats"></p>
+            </div>
+
+            <div id="bs-quick-export" class="bs-export-box">
+              <div class="bs-export-head">
+                <strong>Xuất EPUB bản dịch nhanh</strong>
+                <span class="bs-export-sub">Gom toàn bộ bản dịch đã lưu trong máy thành sách EPUB 3.</span>
+              </div>
+              <div class="bs-export-controls">
+                <select id="bs-export-layout" class="modal-field bs-export-select" aria-label="Bố cục EPUB xuất ra">
+                  <option value="interleave" selected>Song ngữ xen kẽ</option>
+                  <option value="translated-only">Chỉ bản dịch</option>
+                </select>
+                <button id="btn-bs-export-epub" class="btn-mini btn-mini--active" type="button">Xuất EPUB bản dịch ngay</button>
+              </div>
+            </div>
+
+            <div id="bs-batch-log" class="bs-log" role="log" aria-live="polite" aria-label="Nhật ký dịch hàng loạt"></div>
+          </div>
+        </section>
+
         <!-- MangaDex Official JSON API Panel (Phase 16 · Step 16.2) -->
+        <div
+          id="explore-panel-mangadex"
+          role="tabpanel"
+          aria-labelledby="btn-explore-tab-mangadex"
+          hidden
+        >
         <section
           class="explore-sources-panel md-panel"
           aria-labelledby="md-panel-title"
@@ -324,6 +545,7 @@
             <div id="md-detail-chapters" class="md-chapter-list" role="region" aria-label="Danh sách chương MangaDex" tabindex="0"></div>
           </section>
         </section>
+        </div>
       </section>
 
       <!-- VIEW 2: ĐANG ĐỌC (Fullscreen Immersive Reader) -->

@@ -596,13 +596,38 @@ ${ncxPoints.join('\n')}
   };
 }
 
+export async function buildPlainEpub({
+  title = 'Tiểu Thư Viện',
+  author = '',
+  language = 'vi',
+  coverDataUrl = '',
+  chapters = [],
+  onProgress
+} = {}) {
+  const cleanLang = String(language || 'vi').trim() || 'vi';
+  return buildBilingualEpub({
+    title,
+    author,
+    language: cleanLang,
+    targetLang: cleanLang,
+    layout: 'translated-only',
+    coverDataUrl,
+    chapters,
+    translationIndex: new Map(),
+    translatedTitles: null,
+    onProgress
+  });
+}
+
 export function makeSafeEpubFileName(title = 'tieu-thu-vien', layout = 'interleave') {
   const base = String(title || 'tieu-thu-vien')
     .replace(/[\\/:*?"<>|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80) || 'tieu-thu-vien';
-  const suffix = layout === 'translated-only' ? '-ban-dich.epub' : '-song-ngu.epub';
+  const suffix = layout === 'plain'
+    ? '.epub'
+    : (layout === 'translated-only' ? '-ban-dich.epub' : '-song-ngu.epub');
   return `${base}${suffix}`;
 }
 

@@ -1,15 +1,16 @@
-/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v6)
+/* Tiểu Thư Viện — IndexedDB storage layer (ttv-db v7)
  * Keeps book metadata separate from raw Blob files to stay light on 8 GB RAM.
  * v2 adds `glossary` (two-tier: bookId or '*') & `dictCache` stores without touching v1 data.
  * v3 adds `chapterKey` index on `translations` plus `manual`/dynamic-glossary fields (additive, lossless).
  * v4 adds `shelves`, `series` stores and `seriesId` index on `books` for 2-layer shelves, series & 3-tier glossary (additive, lossless).
  * v5 adds `sources` & `webChapters` stores for external reading sources & offline chapter cache (additive, lossless).
+ * v7 adds `batchJobs` store for persistent resumable batch-translation queue metadata (additive, lossless, zero-secret).
  */
 
 import { memoryKey, normalizeMemory } from './story-memory.js';
 
 const DB_NAME = 'ttv-db';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const FP_CHUNK_BYTES = 65536;
 
 export const GLOSSARY_TYPES = ['character', 'place', 'term', 'skill', 'title'];
@@ -430,6 +431,12 @@ function openDB() {
         const wc = db.createObjectStore('webChapters', { keyPath: 'key' });
         wc.createIndex('bookId', 'bookId', { unique: false });
       }
+      // v7 store (safe additive migration; preserves all v1-v6 data)
+      if (!db.objectStoreNames.contains('batchJobs')) {
+        const bj = db.createObjectStore('batchJobs', { keyPath: 'id' });
+        bj.createIndex('bookId', 'bookId', { unique: false });
+        bj.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
     };
     req.onerror = () => {
       dbPromise = null;
@@ -557,7 +564,7 @@ export async function ensureBookFingerprints() {
 /** Delete book metadata, raw Blob, bookmarks, cached translations, OCR cache, and book-scoped glossary (returns backup snapshot for Undo). */
 export async function deleteBook(id) {
   const db = await openDB();
-  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readonly');
+  const snapTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory', 'batchJobs'], 'readonly');
   const meta = await reqToPromise(snapTx.objectStore('books').get(id));
   const fileRec = await reqToPromise(snapTx.objectStore('files').get(id));
   const bookmarks = await reqToPromise(snapTx.objectStore('bookmarks').index('bookId').getAll(id));
@@ -566,11 +573,12 @@ export async function deleteBook(id) {
   const glossaryItems = await reqToPromise(snapTx.objectStore('glossary').index('bookId').getAll(id));
   const webChapters = await reqToPromise(snapTx.objectStore('webChapters').index('bookId').getAll(id));
   const storyMemory = await reqToPromise(snapTx.objectStore('storyMemory').index('bookId').getAll(id));
+  const batchJobs = await reqToPromise(snapTx.objectStore('batchJobs').index('bookId').getAll(id));
   await txDone(snapTx);
 
   if (!meta) return null;
 
-  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readwrite');
+  const delTx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory', 'batchJobs'], 'readwrite');
   delTx.objectStore('books').delete(id);
   delTx.objectStore('files').delete(id);
   const bmStore = delTx.objectStore('bookmarks');
@@ -584,6 +592,8 @@ export async function deleteBook(id) {
   const wcStore = delTx.objectStore('webChapters');
   webChapters.forEach((c) => wcStore.delete(c.key));
   storyMemory.forEach(r => delTx.objectStore('storyMemory').delete(r.key));
+  const bjStore = delTx.objectStore('batchJobs');
+  batchJobs.forEach((j) => bjStore.delete(j.id));
   await txDone(delTx);
 
   return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters, storyMemory };
@@ -2186,4 +2196,88 @@ export async function smartMergeSyncData(incomingData = {}) {
 
 export async function mergeBackupData(data = {}) {
   return smartMergeSyncData(data);
+}
+
+/* ---- Batch Translation Queue Jobs (v7, zero-secret metadata only) ---- */
+
+const BATCH_JOB_STATUSES = new Set(['idle', 'running', 'paused', 'completed', 'cancelled', 'error']);
+
+export function normalizeBatchJobRecord(raw = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const bookId = String(raw.bookId || '').trim();
+  if (!bookId) return null;
+  const now = Date.now();
+  const totalChapters = Math.max(0, Math.floor(Number(raw.totalChapters) || 0));
+  const maxIdx = Math.max(0, totalChapters - 1);
+  const startIndex = Math.max(0, Math.min(maxIdx, Math.floor(Number(raw.startIndex) || 0)));
+  const rawEnd = raw.endIndex == null ? maxIdx : Math.floor(Number(raw.endIndex) || 0);
+  const endIndex = Math.max(startIndex, Math.min(maxIdx, rawEnd));
+  const rawCurrent = raw.currentIndex == null ? startIndex : Math.floor(Number(raw.currentIndex) || 0);
+  const currentIndex = Math.max(startIndex, Math.min(endIndex + 1, rawCurrent));
+  const rawStatus = String(raw.status || 'idle');
+  const status = BATCH_JOB_STATUSES.has(rawStatus) ? rawStatus : 'idle';
+  const rawStats = raw.stats && typeof raw.stats === 'object' ? raw.stats : {};
+  const logs = Array.isArray(raw.logs)
+    ? raw.logs.map((l) => String(l || '').slice(0, 220)).filter(Boolean).slice(-30)
+    : [];
+  return {
+    id: String(raw.id || uid('batch')).trim().slice(0, 80),
+    bookId,
+    bookTitle: String(raw.bookTitle || '').trim().slice(0, 160),
+    format: String(raw.format || '').trim().toLowerCase().slice(0, 16),
+    startIndex,
+    endIndex,
+    currentIndex,
+    totalChapters,
+    status,
+    translateTitles: raw.translateTitles !== false,
+    targetLang: String(raw.targetLang || 'vi').trim().slice(0, 16) || 'vi',
+    stats: {
+      completedChapters: Math.max(0, Math.floor(Number(rawStats.completedChapters) || 0)),
+      skippedChapters: Math.max(0, Math.floor(Number(rawStats.skippedChapters) || 0)),
+      failedChapters: Math.max(0, Math.floor(Number(rawStats.failedChapters) || 0)),
+      translatedBlocks: Math.max(0, Math.floor(Number(rawStats.translatedBlocks) || 0)),
+      cachedBlocks: Math.max(0, Math.floor(Number(rawStats.cachedBlocks) || 0))
+    },
+    lastError: String(raw.lastError || '').slice(0, 400),
+    logs,
+    createdAt: Number(raw.createdAt) || now,
+    updatedAt: Number(raw.updatedAt) || now
+  };
+}
+
+export async function getBatchJob(id) {
+  if (!id) return null;
+  const db = await openDB();
+  const tx = db.transaction('batchJobs', 'readonly');
+  const rec = await reqToPromise(tx.objectStore('batchJobs').get(id));
+  return rec ? normalizeBatchJobRecord(rec) : null;
+}
+
+export async function listBatchJobs() {
+  const db = await openDB();
+  const tx = db.transaction('batchJobs', 'readonly');
+  const all = await reqToPromise(tx.objectStore('batchJobs').getAll());
+  return (Array.isArray(all) ? all : [])
+    .map(normalizeBatchJobRecord)
+    .filter(Boolean)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export async function saveBatchJob(job) {
+  const norm = normalizeBatchJobRecord({ ...job, updatedAt: Date.now() });
+  if (!norm) throw new Error('Thiếu thông tin phiên dịch hàng loạt');
+  const db = await openDB();
+  const tx = db.transaction('batchJobs', 'readwrite');
+  tx.objectStore('batchJobs').put(norm);
+  await txDone(tx);
+  return norm;
+}
+
+export async function deleteBatchJob(id) {
+  if (!id) return;
+  const db = await openDB();
+  const tx = db.transaction('batchJobs', 'readwrite');
+  tx.objectStore('batchJobs').delete(id);
+  await txDone(tx);
 }
