@@ -13,9 +13,12 @@ class TtvAndroidBridge(private val host: Host) {
         fun onSaveFileText(requestId: String, fileName: String, mimeType: String, textContent: String)
         fun onSaveFileBase64(requestId: String, fileName: String, mimeType: String, base64Data: String)
         fun onGetTtsVoicesJson(): String
+        fun onGetTtsEnginesJson(): String
+        fun onSetTtsEngine(enginePackage: String): Boolean
         fun onTtsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float, pitch: Float)
         fun onTtsStop()
         fun onOpenTtsSettings(): Boolean
+        fun onEdgeTtsSynthesize(requestId: String, payloadJson: String)
         fun onWebDavRequest(requestId: String, payloadJson: String)
         fun onSourceFetch(requestId: String, payloadJson: String)
         fun onSourceFetchImage(requestId: String, payloadJson: String)
@@ -50,6 +53,12 @@ class TtvAndroidBridge(private val host: Host) {
     fun getTtsVoicesJson(): String = host.onGetTtsVoicesJson()
 
     @JavascriptInterface
+    fun getTtsEnginesJson(): String = host.onGetTtsEnginesJson()
+
+    @JavascriptInterface
+    fun setTtsEngine(enginePackage: String): Boolean = host.onSetTtsEngine(enginePackage)
+
+    @JavascriptInterface
     fun ttsSpeak(utteranceId: String, text: String, langTag: String, voiceName: String, rate: Float) {
         host.onTtsSpeak(utteranceId, text, langTag, voiceName, rate, 1.0f)
     }
@@ -66,6 +75,11 @@ class TtvAndroidBridge(private val host: Host) {
 
     @JavascriptInterface
     fun openTtsSettings(): Boolean = host.onOpenTtsSettings()
+
+    @JavascriptInterface
+    fun edgeTtsSynthesize(requestId: String, payloadJson: String) {
+        host.onEdgeTtsSynthesize(requestId, payloadJson)
+    }
 
     @JavascriptInterface
     fun webdavRequest(requestId: String, payloadJson: String) {

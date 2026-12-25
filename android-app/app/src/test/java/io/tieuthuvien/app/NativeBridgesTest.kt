@@ -167,4 +167,19 @@ class NativeBridgesTest {
         assertTrue(NativeTtsManager.shouldFallbackToUs("en-US"))
         assertTrue(NativeTtsManager.shouldFallbackToUs("ja-JP"))
     }
+
+    @Test
+    fun normalizesAndClassifiesTtsVoiceLanguages() {
+        assertEquals("vi", NativeTtsManager.normalizeLangCode("vi-VN"))
+        assertEquals("vi", NativeTtsManager.normalizeLangCode("vie"))
+        assertEquals("en", NativeTtsManager.normalizeLangCode("eng"))
+        assertEquals("zh", NativeTtsManager.normalizeLangCode("zho"))
+        assertEquals("ja", NativeTtsManager.normalizeLangCode("jpn"))
+        assertEquals("ko", NativeTtsManager.normalizeLangCode("kor"))
+        assertEquals("other", NativeTtsManager.normalizeLangCode(""))
+        assertEquals("vi", NativeTtsManager.classifyVoiceLang("und", "vi-VN-x-gft-local"))
+        assertEquals("vi", NativeTtsManager.classifyVoiceLang("", "Vbee-NgocHuyen"))
+        assertEquals("en", NativeTtsManager.classifyVoiceLang("en", "en-us-x-sfg-local"))
+        assertFalse(NativeTtsManager.shouldFallbackToUs("vie"))
+    }
 }

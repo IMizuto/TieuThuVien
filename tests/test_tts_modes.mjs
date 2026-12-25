@@ -4,6 +4,7 @@ import {
   READ_MODES,
   READ_MODE_LABELS,
   TTS_STYLE_PRESETS,
+  analyzeContextTone,
   pitchToEdgeHz,
   pitchHzToAndroidMultiplier,
   getEffectiveProsody,
@@ -100,8 +101,13 @@ const srcQueue = buildTtsQueueFromCached({
 assert.equal(srcQueue.length, 1);
 assert.equal(srcQueue[0].isDst, false);
 
-// 7. Style presets & pitch clamping
-assert.equal(TTS_STYLE_PRESETS.length, 4);
+// 7. Style presets, genre presets & pitch clamping
+assert.equal(TTS_STYLE_PRESETS.length, 8);
+const presetIds = TTS_STYLE_PRESETS.map((p) => p.id);
+assert.ok(presetIds.includes('xianxia'));
+assert.ok(presetIds.includes('romance'));
+assert.ok(presetIds.includes('lightnovel'));
+assert.ok(presetIds.includes('mystery'));
 assert.equal(pitchToEdgeHz(-4), '-4Hz');
 assert.equal(pitchToEdgeHz(0), '+0Hz');
 assert.equal(pitchToEdgeHz(99), '+30Hz');
@@ -114,6 +120,24 @@ assert.equal(pitchHzToAndroidMultiplier(99), 1.45);
 const storyProsody = getEffectiveProsody({ stylePreset: 'story', speed: 0.92, pitch: -4 });
 assert.equal(storyProsody.rateStr, '-8%');
 assert.equal(storyProsody.pitchStr, '-4Hz');
+
+// 7b. Context-aware tone analyzer (local rule-based, zero API)
+assert.equal(analyzeContextTone('Chương 12: Kiếm khí phá vân').kind, 'heading');
+assert.equal(analyzeContextTone('“Ngươi dám động vào sư muội ta sao?!”').kind, 'dialogue-intense');
+assert.equal(analyzeContextTone('“Ta… ta không cố ý…”').kind, 'dialogue-soft');
+assert.equal(analyzeContextTone('Hắn lặng lẽ nhìn bầu trời đêm…').kind, 'pensive');
+assert.equal(analyzeContextTone('Sáng hôm sau trời nắng dịu.').kind, 'narration');
+const ctxOn = getEffectiveProsody(
+  { stylePreset: 'natural', speed: 1, pitch: 0, contextTone: true },
+  '“Ngươi dám động vào sư muội ta sao?!”'
+);
+assert.ok(ctxOn.speed > 1 && ctxOn.pitch > 0);
+const ctxOff = getEffectiveProsody(
+  { stylePreset: 'natural', speed: 1, pitch: 0, contextTone: false },
+  '“Ngươi dám động vào sư muội ta sao?!”'
+);
+assert.equal(ctxOff.speed, 1);
+assert.equal(ctxOff.pitch, 0);
 
 // 8. Web Speech voice picker chooses Vietnamese voice properly and avoids foreign fallback
 const webVoices = [

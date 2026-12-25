@@ -485,6 +485,12 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
     override fun onGetTtsVoicesJson(): String =
         if (::nativeTts.isInitialized) nativeTts.getVoicesJson() else "[]"
 
+    override fun onGetTtsEnginesJson(): String =
+        if (::nativeTts.isInitialized) nativeTts.getEnginesJson() else "[]"
+
+    override fun onSetTtsEngine(enginePackage: String): Boolean =
+        if (::nativeTts.isInitialized) nativeTts.setEngine(enginePackage) else false
+
     override fun onTtsSpeak(
         utteranceId: String,
         text: String,
@@ -522,6 +528,41 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
             Toast.makeText(this, "Không mở được Cài đặt TTS trên thiết bị.", Toast.LENGTH_SHORT).show()
         }
         return true
+    }
+
+    override fun onEdgeTtsSynthesize(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val res = NativeEdgeTtsClient.synthesize(
+                        text = obj.optString("text"),
+                        voice = obj.optString("voice"),
+                        rate = obj.optString("rate", "+0%"),
+                        pitch = obj.optString("pitch", "+0Hz")
+                    )
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("audioBase64", res.audioBase64)
+                        .put("mime", res.mime)
+                        .put("cached", res.cached)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu Edge Neural không hợp lệ")
+                } catch (e: Exception) {
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không kết nối được tới Microsoft Edge Neural"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_EDGE_TTS_RESULT, resultJson)
+        }
     }
 
     override fun onWebDavRequest(requestId: String, payloadJson: String) {
@@ -872,6 +913,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        if (::nativeTts.isInitialized) nativeTts.notifyResumed()
         if (waitingInstallPermission && ::updater.isInitialized && packageManager.canRequestPackageInstalls()) {
             waitingInstallPermission = false
             val info = latestUpdateInfo
@@ -929,6 +971,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_SOURCE_IMAGE_RESULT = "ttv-native-source-image-result"
         private const val EVENT_LLM_RESULT = "ttv-native-llm-result"
         private const val EVENT_TTS = "ttv-native-tts"
+        private const val EVENT_EDGE_TTS_RESULT = "ttv-native-edge-tts-result"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"
         private const val MAX_EXPORT_BYTES = 64 * 1024 * 1024

@@ -404,6 +404,26 @@ export function getAndroidTtsVoices() {
   }
 }
 
+export function getAndroidTtsEngines() {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.getTtsEnginesJson !== 'function') return [];
+  try {
+    const raw = window.TtvAndroid.getTtsEnginesJson();
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function setAndroidTtsEngine(enginePackage) {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.setTtsEngine !== 'function') return false;
+  try {
+    return Boolean(window.TtvAndroid.setTtsEngine(String(enginePackage || '')));
+  } catch (_) {
+    return false;
+  }
+}
+
 export function androidTtsSpeak({ utteranceId, text, langTag, voiceName, rate, pitch = 1 }) {
   if (!isAndroidApp()) return false;
   const p = Number.isFinite(Number(pitch)) ? Number(pitch) : 1;
@@ -449,6 +469,76 @@ export function onAndroidTtsEvent(handler) {
   };
   window.addEventListener('ttv-native-tts', listener);
   return () => window.removeEventListener('ttv-native-tts', listener);
+}
+
+export function hasAndroidEdgeTts() {
+  return isAndroidApp() && typeof window.TtvAndroid?.edgeTtsSynthesize === 'function';
+}
+
+export async function androidEdgeTtsSynthesize({ text, voice, rate = '+0%', pitch = '+0Hz', signal } = {}) {
+  if (!hasAndroidEdgeTts()) {
+    throw new Error('Không hỗ trợ Edge Neural TTS trên bản Android này');
+  }
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
+  const requestId = nextReqId('edgetts');
+  const payload = JSON.stringify({
+    text: String(text || ''),
+    voice: String(voice || 'vi-VN-HoaiMyNeural'),
+    rate: String(rate || '+0%'),
+    pitch: String(pitch || '+0Hz')
+  });
+
+  const detail = await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('ttv-native-edge-tts-result', onEvent);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onEvent = (ev) => {
+      if (settled) return;
+      const d = ev?.detail;
+      if (!d || d.requestId !== requestId) return;
+      settled = true;
+      cleanup();
+      resolve(d);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Hết thời gian chờ Microsoft Edge Neural'));
+    }, 25_000);
+    window.addEventListener('ttv-native-edge-tts-result', onEvent);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      window.TtvAndroid.edgeTtsSynthesize(requestId, payload);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    }
+  });
+
+  if (!detail?.ok || !detail?.audioBase64) {
+    throw new Error(detail?.error || 'Microsoft Edge Neural không trả về âm thanh');
+  }
+  return {
+    ok: true,
+    audioBase64: String(detail.audioBase64),
+    mime: String(detail.mime || 'audio/mpeg'),
+    words: []
+  };
 }
 
 export function getAndroidUpdateState() {

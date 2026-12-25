@@ -11,6 +11,7 @@
   background: var(--accent-soft);
   border-radius: 8px;
   box-shadow: -8px 0 0 var(--accent-soft), 8px 0 0 var(--accent-soft), -11px 0 0 var(--accent);
+  scroll-margin-top: 84px;
   transition: background-color var(--dur-base) var(--ease-standard);
 }
 
@@ -160,6 +161,15 @@ body.reader-hud-open .tts-player {
   border-radius: 12px;
   background: var(--bg-page);
   border: 1px solid var(--line-hairline);
+}
+
+.u476-box[hidden] {
+  display: none !important;
+}
+
+body.tts-open .reader-doc,
+body.tts-open .reader-page {
+  padding-bottom: 240px;
 }
 
 .u476-tx {
@@ -409,6 +419,10 @@ body.reader-hud-open .tts-player {
   flex: 1 1 130px;
 }
 
+.tts-select--engine {
+  flex: 1 1 100%;
+}
+
 .tts-select--preset {
   flex: 1 1 120px;
 }
@@ -431,6 +445,12 @@ body.reader-hud-open .tts-player {
 
 .tts-pill-btn:hover {
   background: var(--bg-well);
+}
+
+.tts-pill-btn.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .tts-pill-btn.is-muted {

@@ -918,8 +918,8 @@
                 </div>
               </div>
 
-              <!-- #476 Word-by-word karaoke box -->
-              <div class="u476-box" id="tts-karaoke" aria-live="off">
+              <!-- #476 Word-by-word karaoke box (hidden to avoid overlapping book text) -->
+              <div class="u476-box" id="tts-karaoke" aria-live="off" hidden>
                 <p class="u476-status">Bấm phát để bắt đầu nghe — chạm vào từ bất kỳ để tua nhanh.</p>
               </div>
 
@@ -949,6 +949,7 @@
               </div>
 
               <div class="tts-opts">
+                <select class="tts-select tts-select--engine" id="tts-android-engine" aria-label="Bộ đọc TTS (Android)" hidden></select>
                 <select class="tts-select" id="tts-voice" aria-label="Chọn giọng đọc"></select>
                 <select class="tts-select tts-select--dst" id="tts-dst-voice" aria-label="Giọng đọc bản dịch" hidden></select>
               </div>
@@ -958,6 +959,7 @@
                 <select class="tts-select tts-select--preset" id="tts-preset" aria-label="Phong cách đọc"></select>
                 <button type="button" class="tts-pill-btn" id="tts-speed" title="Đổi tốc độ đọc">1×</button>
                 <button type="button" class="tts-pill-btn" id="tts-pitch" title="Độ trầm/bổng (Hz) — hiệu lực với giọng Đa ngữ/Ngoại ngữ">0Hz</button>
+                <button type="button" class="tts-pill-btn" id="tts-context-tone" aria-pressed="true" title="Tự điều chỉnh tốc độ &amp; cao độ theo lời thoại, cảm thán, suy tư">Tone: Ngữ cảnh</button>
               </div>
             </div>
 
