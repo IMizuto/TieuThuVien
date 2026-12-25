@@ -322,4 +322,58 @@ class NativeHttpBridgeTest {
         }.isFailure
         assertTrue("Expected oversized gzip image (>2 MB) to be rejected", bombRejected)
     }
+
+    @Test
+    fun sanitizesLlmHeadersWithWhitelistAndRejectsCrlf() {
+        val cleaned = NativeHttpBridge.sanitizeLlmHeaders(
+            mapOf(
+                "authorization" to "Bearer secret-token",
+                "X-Title" to "Tieu Thu Vien",
+                "x-goog-api-key" to "goog-key",
+                "Cookie" to "sid=abc",
+                "Host" to "evil.example",
+                "X-Evil" to "1"
+            )
+        )
+        assertEquals(
+            mapOf(
+                "Authorization" to "Bearer secret-token",
+                "X-Title" to "Tieu Thu Vien",
+                "x-goog-api-key" to "goog-key"
+            ),
+            cleaned
+        )
+
+        assertTrue(
+            runCatching {
+                NativeHttpBridge.sanitizeLlmHeaders(mapOf("Authorization" to "Bearer ok\r\nX-Inject: 1"))
+            }.exceptionOrNull() is IllegalArgumentException
+        )
+        assertTrue(
+            runCatching {
+                NativeHttpBridge.sanitizeLlmHeaders(mapOf("Authorization\nEvil" to "Bearer x"))
+            }.exceptionOrNull() is IllegalArgumentException
+        )
+        assertTrue(
+            runCatching {
+                NativeHttpBridge.sanitizeLlmHeaders(mapOf("Authorization" to "a".repeat(4097)))
+            }.exceptionOrNull() is IllegalArgumentException
+        )
+    }
+
+    @Test
+    fun postLlmRejectsNonHttpsEmptyAndOversizedBody() {
+        listOf(
+            NativeHttpBridge.LlmRequest(url = "http://api.deploy.com/api/v1/chat/completions", body = "{}"),
+            NativeHttpBridge.LlmRequest(url = "https://localhost/api/v1/chat/completions", body = "{}"),
+            NativeHttpBridge.LlmRequest(url = "https://api-cdn.deploy.com/api/v1/chat/completions", body = ""),
+            NativeHttpBridge.LlmRequest(
+                url = "https://api-cdn.deploy.com/api/v1/chat/completions",
+                body = "x".repeat(NativeHttpBridge.MAX_LLM_REQ_BYTES + 1)
+            )
+        ).forEach { bad ->
+            val err = runCatching { NativeHttpBridge.postLlm(bad) }.exceptionOrNull()
+            assertTrue("Expected IllegalArgumentException for ${bad.url}", err is IllegalArgumentException)
+        }
+    }
 }

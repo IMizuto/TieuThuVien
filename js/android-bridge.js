@@ -489,3 +489,175 @@ export function onAndroidUpdateStatus(handler) {
   window.addEventListener('ttv-update-status', listener);
   return () => window.removeEventListener('ttv-update-status', listener);
 }
+
+let llmProxyAvailable = null;
+let llmProxyCheckedAt = 0;
+
+export function resetLlmProxyProbeCache() {
+  llmProxyAvailable = null;
+  llmProxyCheckedAt = 0;
+}
+
+function makeAbortError(message = 'Đã hủy yêu cầu') {
+  if (typeof DOMException === 'function') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export async function isLlmProxyAvailable(fetchImpl = fetch) {
+  if (isAndroidApp()) {
+    return typeof window.TtvAndroid?.llmProxyPost === 'function';
+  }
+  if (typeof window === 'undefined' || !window.location || !/^https?:$/i.test(window.location.protocol)) {
+    return false;
+  }
+  if (llmProxyAvailable === true) return true;
+  if (llmProxyAvailable === false && Date.now() - llmProxyCheckedAt < HEALTH_RETRY_TTL_MS) {
+    return false;
+  }
+  llmProxyCheckedAt = Date.now();
+  try {
+    const res = await fetchImpl('./api/health', { cache: 'no-store' });
+    if (!res.ok) {
+      llmProxyAvailable = false;
+      return false;
+    }
+    const data = await res.json();
+    llmProxyAvailable = Boolean(data?.llm_proxy);
+    return llmProxyAvailable;
+  } catch (_) {
+    llmProxyAvailable = false;
+    return false;
+  }
+}
+
+export async function androidLlmProxyPost({ url, headers = {}, body, signal } = {}) {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.llmProxyPost !== 'function') {
+    throw new Error('Không hỗ trợ proxy AI trên bản Android này');
+  }
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
+  const cleanUrl = String(url || '').trim();
+  const requestId = nextReqId('llm');
+  const payload = JSON.stringify({
+    url: cleanUrl,
+    headers,
+    body: typeof body === 'string' ? body : JSON.stringify(body)
+  });
+
+  const detail = await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('ttv-native-llm-result', onEvent);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onEvent = (ev) => {
+      if (settled) return;
+      const d = ev?.detail;
+      if (!d || d.requestId !== requestId) return;
+      settled = true;
+      cleanup();
+      resolve(d);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Hết thời gian chờ phản hồi từ máy chủ AI trên Android'));
+    }, 95_000);
+    window.addEventListener('ttv-native-llm-result', onEvent);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      window.TtvAndroid.llmProxyPost(requestId, payload);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    }
+  });
+
+  if (!detail?.ok) {
+    throw new Error(detail?.error || 'Không kết nối được tới máy chủ AI trên Android');
+  }
+  return {
+    ok: true,
+    status: Number(detail.status) || 0,
+    contentType: String(detail.contentType || ''),
+    retryAfter: String(detail.retryAfter || ''),
+    body: String(detail.body || ''),
+    via: 'android-native'
+  };
+}
+
+function buildProxyResponse(data) {
+  const upstreamStatus = Number(data?.status) || 0;
+  const retryAfter = String(data?.retryAfter || '');
+  const contentType = String(data?.contentType || '');
+  const bodyText = String(data?.body || '');
+  return {
+    ok: upstreamStatus >= 200 && upstreamStatus < 300,
+    status: upstreamStatus,
+    headers: {
+      get(name) {
+        const k = String(name || '').toLowerCase();
+        if (k === 'retry-after') return retryAfter || null;
+        if (k === 'content-type') return contentType || null;
+        return null;
+      }
+    },
+    async json() {
+      return JSON.parse(bodyText);
+    },
+    async text() {
+      return bodyText;
+    }
+  };
+}
+
+export async function postLlmViaLocalProxy({ url, headers = {}, body, signal, fetchImpl = fetch } = {}) {
+  const cleanUrl = String(url || '').trim();
+  if (!/^https:\/\//i.test(cleanUrl)) return null;
+
+  if (isAndroidApp()) {
+    if (typeof window.TtvAndroid?.llmProxyPost !== 'function') return null;
+    const detail = await androidLlmProxyPost({ url: cleanUrl, headers, body, signal });
+    return buildProxyResponse(detail);
+  }
+
+  const hasProxy = await isLlmProxyAvailable(fetchImpl);
+  if (!hasProxy) return null;
+
+  const res = await fetchImpl('./api/llm/proxy', {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: cleanUrl,
+      headers,
+      body: typeof body === 'string' ? body : JSON.stringify(body)
+    })
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (_) {
+    throw new Error(`Proxy AI cục bộ trả về lỗi HTTP ${res.status}`);
+  }
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Proxy AI cục bộ báo lỗi HTTP ${res.status}`);
+  }
+  return buildProxyResponse(data);
+}

@@ -48,6 +48,13 @@ import {
 } from './glossary.js';
 
 import { sceneContext, eventsAt } from './story-memory.js';
+import { postLlmViaLocalProxy } from './android-bridge.js';
+
+const corsProxyOrigins = new Set();
+
+export function resetLlmCorsProxyCache() {
+  corsProxyOrigins.clear();
+}
 
 export const TR_PREFS_KEY = 'ttv.translatePrefs';
 export const API_KEYS_STORAGE = 'ttv.apiKeys';
@@ -84,6 +91,12 @@ export const CUSTOM_PROVIDER_PRESETS = [
     label: 'SiliconFlow',
     baseUrl: 'https://api.siliconflow.com/v1',
     model: 'Qwen/Qwen2.5-7B-Instruct'
+  },
+  {
+    id: 'deploy',
+    label: 'Deploy',
+    baseUrl: 'https://api-cdn.deploy.com/api/v1',
+    model: 'deepseek-ai/deepseek-v4.1-flash-1214'
   }
 ];
 
@@ -861,6 +874,8 @@ export function formatTranslateErrorMessage(err) {
     hint = 'API key không hợp lệ hoặc thiếu quyền truy cập.';
   } else if ((status === 500 || status === 502 || status === 503 || status === 504) && !/quá tải/i.test(rawMsg)) {
     hint = 'Máy chủ AI đang quá tải — thử lại sau ít phút.';
+  } else if (!status && /failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+    hint = 'Không kết nối được tới API (có thể bị chặn CORS — hãy mở qua Mo-TieuThuVien.bat hoặc bản Android mới nhất).';
   }
 
   const head = tags.length ? `[${tags.join(' · ')}] ${rawMsg}` : rawMsg;
@@ -1744,6 +1759,7 @@ async function callOpenAICompat({
   temperature = DEFAULT_TRANSLATE_TEMPERATURE,
   jsonMode = false,
   fetchImpl = fetch,
+  proxyImpl = postLlmViaLocalProxy,
   beforeRequest = null
 }) {
   const headers = {
@@ -1763,12 +1779,35 @@ async function callOpenAICompat({
 
   if (beforeRequest) await beforeRequest();
 
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers,
-    signal,
-    body: JSON.stringify(body)
-  });
+  const isHttps = /^https:\/\//i.test(String(url || ''));
+  const origin = isHttps ? extractUrlOrigin(url) : '';
+  let res = null;
+  if (isHttps && origin && corsProxyOrigins.has(origin) && typeof proxyImpl === 'function') {
+    res = await proxyImpl({ url, headers, body, signal, fetchImpl });
+  }
+  if (!res) {
+    try {
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify(body)
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      if (isHttps && typeof proxyImpl === 'function') {
+        const proxied = await proxyImpl({ url, headers, body, signal, fetchImpl });
+        if (proxied) {
+          if (origin) corsProxyOrigins.add(origin);
+          res = proxied;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
   if (!res.ok) {
     let detail = '';
     try {
@@ -1777,10 +1816,13 @@ async function callOpenAICompat({
     } catch (_) {}
     if (jsonMode && isJsonFormatError(res.status, detail)) {
       return callOpenAICompat({
-        url, apiKey, model, systemPrompt, userPrompt, signal, extraHeaders, temperature, jsonMode: false, fetchImpl, beforeRequest
+        url, apiKey, model, systemPrompt, userPrompt, signal, extraHeaders, temperature, jsonMode: false, fetchImpl, proxyImpl, beforeRequest
       });
     }
-    throw makeHttpError(`HTTP ${res.status}${detail ? ': ' + detail : ''}`, res.status, {
+    const safeDetail = apiKey
+      ? String(detail || '').split(apiKey).join('[ĐÃ ẨN]').slice(0, 240)
+      : String(detail || '').slice(0, 240);
+    throw makeHttpError(`HTTP ${res.status}${safeDetail ? ': ' + safeDetail : ''}`, res.status, {
       model,
       retryAfterMs: parseRetryAfterMs(res)
     });
@@ -2007,6 +2049,7 @@ async function invokeLLM({
   responseSchema = null,
   jsonMode = false,
   fetchImpl = fetch,
+  proxyImpl = postLlmViaLocalProxy,
   paceKey = '',
   delayMs = 0
 }) {
@@ -2044,6 +2087,7 @@ async function invokeLLM({
     temperature,
     jsonMode,
     fetchImpl,
+    proxyImpl,
     beforeRequest
   });
 }
@@ -2114,6 +2158,7 @@ function createLlmTranslator(opts, {
     signal,
     temperature: opts.temperature ?? DEFAULT_TRANSLATE_TEMPERATURE,
     fetchImpl: opts.fetchImpl,
+    proxyImpl: opts.proxyImpl,
     paceKey,
     delayMs: paceDelayMs
   };
@@ -2756,6 +2801,7 @@ export async function explainTermWithAI(term, contextText = '', opts = {}) {
       signal: opts.signal,
       temperature: 0.3,
       fetchImpl: opts.fetchImpl,
+      proxyImpl: opts.proxyImpl,
       paceKey,
       delayMs: paceDelayMs
     });

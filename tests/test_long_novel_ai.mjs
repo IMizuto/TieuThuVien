@@ -16,9 +16,9 @@ const tr = await import('../js/translate.js');
 // 1. Custom OpenAI-compatible provider, presets & HTTPS-only validation (localhost exception)
 assert.ok(db.TRANSLATE_PROVIDER_IDS.includes('custom'));
 assert.ok(tr.PROVIDERS.custom && tr.PROVIDERS.custom.needsKey && tr.PROVIDERS.custom.isLLM);
-assert.equal(tr.CUSTOM_PROVIDER_PRESETS.length, 5);
+assert.equal(tr.CUSTOM_PROVIDER_PRESETS.length, 6);
 const presetIds = tr.CUSTOM_PROVIDER_PRESETS.map((p) => p.id);
-assert.deepEqual(presetIds, ['groq', 'cerebras', 'mistral', 'nvidia', 'siliconflow']);
+assert.deepEqual(presetIds, ['groq', 'cerebras', 'mistral', 'nvidia', 'siliconflow', 'deploy']);
 
 assert.equal(tr.validateCustomBaseUrl('https://api.groq.com/openai/v1/').baseUrl, 'https://api.groq.com/openai/v1');
 assert.equal(

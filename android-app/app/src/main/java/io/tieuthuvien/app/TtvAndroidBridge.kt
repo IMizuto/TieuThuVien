@@ -19,6 +19,7 @@ class TtvAndroidBridge(private val host: Host) {
         fun onWebDavRequest(requestId: String, payloadJson: String)
         fun onSourceFetch(requestId: String, payloadJson: String)
         fun onSourceFetchImage(requestId: String, payloadJson: String)
+        fun onLlmProxyPost(requestId: String, payloadJson: String)
         fun onGetUpdateStateJson(): String
         fun onCheckUpdate()
         fun onDownloadAndInstallUpdate()
@@ -79,6 +80,11 @@ class TtvAndroidBridge(private val host: Host) {
     @JavascriptInterface
     fun sourceFetchImage(requestId: String, payloadJson: String) {
         host.onSourceFetchImage(requestId, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun llmProxyPost(requestId: String, payloadJson: String) {
+        host.onLlmProxyPost(requestId, payloadJson)
     }
 
     @JavascriptInterface

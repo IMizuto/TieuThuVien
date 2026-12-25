@@ -655,6 +655,62 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    override fun onLlmProxyPost(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val url = obj.optString("url")
+                    val bodyRaw = if (obj.has("body") && !obj.isNull("body")) obj.opt("body") else null
+                    val bodyStr = when (bodyRaw) {
+                        is String -> bodyRaw
+                        is JSONObject -> bodyRaw.toString()
+                        is org.json.JSONArray -> bodyRaw.toString()
+                        else -> ""
+                    }
+                    if (bodyStr.isEmpty()) {
+                        throw IllegalArgumentException("Thiếu nội dung body yêu cầu AI")
+                    }
+                    val headersMap = LinkedHashMap<String, String>()
+                    val headersObj = obj.optJSONObject("headers")
+                    if (headersObj != null) {
+                        val keys = headersObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (!headersObj.isNull(k)) {
+                                headersMap[k] = headersObj.optString(k, "")
+                            }
+                        }
+                    }
+                    val resp = NativeHttpBridge.postLlm(
+                        NativeHttpBridge.LlmRequest(url = url, headers = headersMap, body = bodyStr)
+                    )
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("status", resp.status)
+                        .put("contentType", resp.contentType)
+                        .put("retryAfter", resp.retryAfter)
+                        .put("body", resp.body)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu AI không hợp lệ")
+                } catch (e: Exception) {
+                    // Zero-log compliance: never echo URLs, API keys, bodies or stack traces
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không thể kết nối tới máy chủ AI"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_LLM_RESULT, resultJson)
+        }
+    }
+
     override fun onGetUpdateStateJson(): String = updateStateJson
 
     override fun onCheckUpdate() {
@@ -871,6 +927,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_WEBDAV_RESULT = "ttv-native-webdav-result"
         private const val EVENT_SOURCE_RESULT = "ttv-native-source-result"
         private const val EVENT_SOURCE_IMAGE_RESULT = "ttv-native-source-image-result"
+        private const val EVENT_LLM_RESULT = "ttv-native-llm-result"
         private const val EVENT_TTS = "ttv-native-tts"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"

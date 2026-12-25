@@ -66,6 +66,16 @@ MAX_SOURCE_IMAGE_BYTES = 8 * 1024 * 1024
 SOURCE_TIMEOUT_SEC = 20
 SOURCE_MAX_REDIRECTS = 5
 ALLOWED_SOURCE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+MAX_LLM_REQ_BYTES = 2 * 1024 * 1024
+MAX_LLM_RESP_BYTES = 4 * 1024 * 1024
+LLM_PROXY_TIMEOUT_SEC = 90
+LLM_ALLOWED_HEADERS = {
+    "authorization": "Authorization",
+    "x-title": "X-Title",
+    "x-goog-api-key": "x-goog-api-key",
+    "http-referer": "HTTP-Referer",
+    "anthropic-version": "anthropic-version",
+}
 
 SOURCE_META_CHARSET_RE = re.compile(
     rb"""<meta[^>]*charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""",
@@ -923,6 +933,77 @@ def _fetch_external_source_image(url_str: str, max_bytes: int = DEFAULT_SOURCE_I
         }
 
 
+def _validate_llm_target(url_str: str) -> tuple[str, int, str, str]:
+    """Validate external LLM API target (HTTPS-only, public pinned IP against SSRF/rebinding)."""
+    _, host, port, path = _validate_source_url(url_str)
+    pinned_ip = _resolve_public_source_ip(host, port)
+    return host, port, path, pinned_ip
+
+
+def _sanitize_llm_headers(headers_in: object) -> dict[str, str]:
+    """Allow only safe LLM request headers and reject CRLF injection."""
+    if headers_in is None:
+        return {}
+    if not isinstance(headers_in, dict):
+        raise ValueError("Header yêu cầu AI không hợp lệ")
+    out: dict[str, str] = {}
+    for k, v in headers_in.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        if "\r" in k or "\n" in k or "\r" in v or "\n" in v:
+            raise ValueError("Header chứa ký tự không hợp lệ")
+        canon = LLM_ALLOWED_HEADERS.get(k.strip().lower())
+        if not canon:
+            continue
+        clean_v = v.strip()
+        if len(clean_v) > 4096:
+            raise ValueError("Giá trị header yêu cầu AI quá dài")
+        if clean_v:
+            out[canon] = clean_v
+    return out
+
+
+def _proxy_llm_post(url_str: str, headers_in: object, body_str: str) -> dict:
+    """Stateless zero-log HTTPS POST forwarder for OpenAI-compatible/LLM APIs (no redirects)."""
+    host, port, path, pinned_ip = _validate_llm_target(url_str)
+    body_bytes = body_str.encode("utf-8")
+    if len(body_bytes) <= 0:
+        raise ValueError("Nội dung yêu cầu AI bị rỗng")
+    if len(body_bytes) > MAX_LLM_REQ_BYTES:
+        raise OverflowError("Nội dung yêu cầu AI vượt quá 2 MB")
+
+    out_headers = {
+        "User-Agent": "TieuThuVien/3.0",
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+        "Content-Type": "application/json",
+        "Connection": "close",
+        "Content-Length": str(len(body_bytes)),
+    }
+    out_headers.update(_sanitize_llm_headers(headers_in))
+
+    ctx = ssl.create_default_context()
+    conn = _PinnedHTTPSConnection(host, port, pinned_ip, LLM_PROXY_TIMEOUT_SEC, ctx)
+    try:
+        conn.request("POST", path, body=body_bytes, headers=out_headers)
+        resp = conn.getresponse()
+        raw_resp = resp.read(MAX_LLM_RESP_BYTES + 1)
+        if len(raw_resp) > MAX_LLM_RESP_BYTES:
+            raise OverflowError("Phản hồi từ nguồn AI vượt quá 4 MB")
+        return {
+            "ok": True,
+            "status": resp.status,
+            "contentType": resp.getheader("Content-Type") or "",
+            "retryAfter": resp.getheader("Retry-After") or "",
+            "body": raw_resp.decode("utf-8", errors="replace"),
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
@@ -1100,6 +1181,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 "cbr_tool": cbr_kind,
                 "webdav_proxy": True,
                 "source_proxy": True,
+                "llm_proxy": True,
             })
             return
         if clean_path == "/api/tts/voices":
@@ -1472,6 +1554,50 @@ class TTVHandler(SimpleHTTPRequestHandler):
         except (OSError, TimeoutError, http.client.HTTPException, RuntimeError):
             self._send_json(502, {"ok": False, "error": "Không thể tải ảnh bìa từ nguồn truyện"})
 
+    def _handle_llm_proxy_post(self) -> None:
+        """Stateless zero-log HTTPS POST proxy on 127.0.0.1 for CORS-blocked LLM APIs."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_LLM_REQ_BYTES + 32768:
+            self._send_json(400, {"ok": False, "error": "Kích thước yêu cầu AI không hợp lệ"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON yêu cầu không hợp lệ"})
+            return
+        if not isinstance(req, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+        raw_body = req.get("body")
+        if isinstance(raw_body, dict):
+            body_str = json.dumps(raw_body, ensure_ascii=False)
+        elif isinstance(raw_body, str):
+            body_str = raw_body
+        else:
+            self._send_json(400, {"ok": False, "error": "Thiếu nội dung body yêu cầu AI"})
+            return
+        try:
+            result = _proxy_llm_post(
+                url_str=str(req.get("url") or ""),
+                headers_in=req.get("headers"),
+                body_str=body_str,
+            )
+            self._send_json(200, result)
+        except PermissionError as exc:
+            self._send_json(403, {"ok": False, "error": str(exc)})
+        except OverflowError as exc:
+            self._send_json(413, {"ok": False, "error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        except ssl.SSLError:
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi kết nối nguồn AI"})
+        except (OSError, TimeoutError, http.client.HTTPException):
+            # Intentionally never echo target URL, API key, or body
+            self._send_json(502, {"ok": False, "error": "Không kết nối được tới máy chủ AI"})
+
     def do_POST(self) -> None:
         if not self._check_local_host() or not self._check_api_origin():
             return
@@ -1484,6 +1610,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
         if clean_path == "/api/source/image":
             self._handle_source_image_post()
+            return
+        if clean_path == "/api/llm/proxy":
+            self._handle_llm_proxy_post()
             return
         if clean_path == "/api/ocr":
             self._handle_ocr_post()
@@ -1556,9 +1685,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
         })
 
     def log_message(self, format: str, *args) -> None:
-        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV or external source calls/URLs
+        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV, external source, or LLM proxy calls/URLs
         path = str(self.path or "")
-        if path.startswith("/api/webdav/") or path.startswith("/api/source/"):
+        if path.startswith("/api/webdav/") or path.startswith("/api/source/") or path.startswith("/api/llm/"):
             return
         sys.stdout.write(f"[TTV] {self.address_string()} - {format % args}\n")
 

@@ -40,6 +40,17 @@ object NativeHttpBridge {
     const val HARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024
     const val TIMEOUT_MS = 20_000
     const val MAX_REDIRECTS = 5
+    const val MAX_LLM_REQ_BYTES = 2 * 1024 * 1024
+    const val MAX_LLM_RESP_BYTES = 4 * 1024 * 1024
+    const val LLM_TIMEOUT_MS = 90_000
+
+    private val LLM_ALLOWED_HEADERS = mapOf(
+        "authorization" to "Authorization",
+        "x-title" to "X-Title",
+        "x-goog-api-key" to "x-goog-api-key",
+        "http-referer" to "HTTP-Referer",
+        "anthropic-version" to "anthropic-version"
+    )
 
     private val META_CHARSET_RE = Regex(
         """<meta[^>]*charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""",
@@ -118,6 +129,19 @@ object NativeHttpBridge {
         val base64: String
     )
 
+    data class LlmRequest(
+        val url: String,
+        val headers: Map<String, String> = emptyMap(),
+        val body: String
+    )
+
+    data class LlmResponse(
+        val status: Int,
+        val contentType: String,
+        val retryAfter: String,
+        val body: String
+    )
+
     data class RawHttpResponse(
         val status: Int,
         val contentType: String,
@@ -125,7 +149,8 @@ object NativeHttpBridge {
         val location: String,
         val server: String,
         val cfMitigated: String,
-        val rawBytes: ByteArray
+        val rawBytes: ByteArray,
+        val retryAfter: String = ""
     )
 
     data class BlockInfo(
@@ -429,6 +454,107 @@ object NativeHttpBridge {
         }
     }
 
+    internal fun sanitizeLlmHeaders(headersIn: Map<String, String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((rawKey, rawVal) in headersIn) {
+            if (rawKey.contains('\r') || rawKey.contains('\n') || rawVal.contains('\r') || rawVal.contains('\n')) {
+                throw IllegalArgumentException("Header chứa ký tự không hợp lệ")
+            }
+            val canon = LLM_ALLOWED_HEADERS[rawKey.trim().lowercase(Locale.ROOT)] ?: continue
+            val cleanVal = rawVal.trim()
+            if (cleanVal.length > 4096) {
+                throw IllegalArgumentException("Giá trị header yêu cầu AI quá dài")
+            }
+            if (cleanVal.isNotEmpty()) {
+                out[canon] = cleanVal
+            }
+        }
+        return out
+    }
+
+    /**
+     * Stateless, zero-log HTTPS POST bridge for CORS-blocked LLM APIs (no redirects).
+     */
+    fun postLlm(req: LlmRequest): LlmResponse {
+        val target = validateSourceUrlSyntax(req.url)
+        val bodyBytes = req.body.toByteArray(StandardCharsets.UTF_8)
+        if (bodyBytes.isEmpty()) {
+            throw IllegalArgumentException("Nội dung yêu cầu AI bị rỗng")
+        }
+        if (bodyBytes.size > MAX_LLM_REQ_BYTES) {
+            throw IllegalArgumentException("Nội dung yêu cầu AI vượt quá 2 MB")
+        }
+        val safeHeaders = sanitizeLlmHeaders(req.headers)
+        val addresses = resolveAndValidatePublicAddresses(target.host)
+        val candidates = addresses
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
+            .take(3)
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        var lastConnectError: IOException? = null
+        var socket: SSLSocket? = null
+
+        for (addr in candidates) {
+            val candidateSocket = factory.createSocket() as SSLSocket
+            try {
+                candidateSocket.soTimeout = LLM_TIMEOUT_MS
+                val params = candidateSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                if (!NativeHttpIo.isIpLiteral(target.host)) {
+                    params.serverNames = listOf(SNIHostName(target.host))
+                }
+                candidateSocket.sslParameters = params
+                candidateSocket.connect(InetSocketAddress(addr, target.port), TIMEOUT_MS)
+                candidateSocket.startHandshake()
+                socket = candidateSocket
+                break
+            } catch (_: SSLException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                throw IOException("Lỗi chứng chỉ TLS/SSL khi kết nối nguồn AI")
+            } catch (ex: IOException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                lastConnectError = ex
+            }
+        }
+
+        val connectedSocket = socket
+            ?: throw IOException("Không thể kết nối tới máy chủ AI", lastConnectError)
+
+        connectedSocket.use { tls ->
+            val hostHeader = if (target.host.contains(':')) {
+                if (target.port == 443) "[${target.host}]" else "[${target.host}]:${target.port}"
+            } else {
+                if (target.port == 443) target.host else "${target.host}:${target.port}"
+            }
+
+            val sb = StringBuilder(384)
+            sb.append("POST ").append(target.rawPathAndQuery).append(" HTTP/1.1\r\n")
+            sb.append("Host: ").append(hostHeader).append("\r\n")
+            sb.append("User-Agent: TieuThuVien-Android/1.0 (Local-First Reader)\r\n")
+            sb.append("Accept: application/json\r\n")
+            sb.append("Accept-Encoding: identity\r\n")
+            sb.append("Content-Type: application/json\r\n")
+            sb.append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            sb.append("Connection: close\r\n")
+            for ((k, v) in safeHeaders) {
+                sb.append(k).append(": ").append(v).append("\r\n")
+            }
+            sb.append("\r\n")
+
+            val out = tls.getOutputStream()
+            out.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+            out.write(bodyBytes)
+            out.flush()
+
+            val raw = parseRawHttpResponse(tls.getInputStream(), MAX_LLM_RESP_BYTES)
+            return LlmResponse(
+                status = raw.status,
+                contentType = raw.contentType,
+                retryAfter = raw.retryAfter,
+                body = String(raw.rawBytes, StandardCharsets.UTF_8)
+            )
+        }
+    }
+
     private fun executeSingleHop(
         target: ValidatedTarget,
         addresses: List<InetAddress>,
@@ -552,7 +678,8 @@ object NativeHttpBridge {
             location = headers["location"].orEmpty(),
             server = headers["server"].orEmpty(),
             cfMitigated = headers["cf-mitigated"].orEmpty(),
-            rawBytes = rawBody
+            rawBytes = rawBody,
+            retryAfter = headers["retry-after"].orEmpty()
         )
     }
 
