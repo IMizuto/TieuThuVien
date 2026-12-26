@@ -8,13 +8,9 @@
  */
 
 import {
-  saveBook,
-  listBooks,
   updateBook,
   putWebChapter,
-  getWebChapter,
-  listWebChapters,
-  uid
+  getWebChapter
 } from './db.js';
 import { fetchExternalSource } from './android-bridge.js';
 import { extractWebCover } from './covers.js';
@@ -26,7 +22,6 @@ import {
   mergeWebTocChapters,
   extractReadableFromHtml,
   extractTocFromHtml,
-  extractParagraphBlocksFromHtml,
   resolveSafeHttpsUrl
 } from './sources.js';
 import { createMangaDexExploreController } from './mangadex-ui.js';
@@ -348,59 +343,6 @@ export async function checkWebBookUpdates(meta, { signal, onProgress, onLibraryC
   };
 }
 
-/**
- * Find an existing `format: 'web'` book matching the given URL or origin TOC URL, or create a new one.
- */
-async function ensureWebBookRecord({ title, author, lang, charset, sourceId, originUrl, currentUrl, toc = [], description = '', coverUrl = '' }) {
-  const existing = await listBooks().catch(() => []);
-  const normOrigin = resolveSafeHttpsUrl(originUrl || currentUrl);
-  const safeCover = resolveSafeHttpsUrl(coverUrl || '');
-  const cappedToc = Array.isArray(toc) ? toc.slice(0, MAX_WEB_TOC) : [];
-  const hit = existing.find((b) =>
-    String(b.format || '').toLowerCase() === 'web' &&
-    (b.webOriginUrl === normOrigin || (normOrigin && b.webCurrentUrl === normOrigin))
-  );
-  if (hit) {
-    const patch = {
-      ...(cappedToc.length ? { webToc: cappedToc } : {}),
-      ...(currentUrl ? { webCurrentUrl: currentUrl } : {}),
-      ...(sourceId ? { webSourceId: sourceId } : {}),
-      ...(charset && charset !== 'auto' ? { webCharset: charset } : {}),
-      ...(lang ? { webLang: lang } : {}),
-      ...(safeCover && !hit.webCoverUrl ? { webCoverUrl: safeCover } : {}),
-      lastOpenedAt: Date.now()
-    };
-    return (await updateBook(hit.id, patch)) || { ...hit, ...patch };
-  }
-
-  const meta = {
-    id: uid('web'),
-    title: String(title || 'Truyện web').trim().slice(0, 140),
-    author: String(author || '').trim().slice(0, 80),
-    description: String(description || '').trim().slice(0, 600),
-    format: 'web',
-    fileName: `${String(title || 'truyen-web').slice(0, 40)}.web`,
-    size: 0,
-    mime: 'text/html',
-    addedAt: Date.now(),
-    lastOpenedAt: Date.now(),
-    progress: 0,
-    location: currentUrl || normOrigin,
-    lastChapter: cappedToc[0]?.title || title || '',
-    bookmarkCount: 0,
-    status: 'unread',
-    webOriginUrl: normOrigin,
-    webCurrentUrl: currentUrl || normOrigin,
-    webSourceId: sourceId || '',
-    webCharset: charset || 'auto',
-    webLang: lang || '',
-    webCoverUrl: safeCover || '',
-    webToc: cappedToc
-  };
-  await saveBook(meta, null);
-  return meta;
-}
-
 function hydrateWebBookCoverAsync(meta, coverUrl, onLibraryChanged) {
   const safe = resolveSafeHttpsUrl(coverUrl || meta?.webCoverUrl || '');
   if (!meta?.id || meta.coverDataUrl || !safe) return;
@@ -417,7 +359,6 @@ export function createExploreController({ onOpenBook, onLibraryChanged, onToast 
   // Phase 17.5: Text web-source UI removed from Explore tab; keep web-book reader helpers above intact for existing DB books.
   const mangaDexExplore = createMangaDexExploreController({ onOpenBook, onLibraryChanged, onToast });
   return {
-    refreshSources: async () => {},
     handleBack: () => Boolean(mangaDexExplore?.handleBack?.())
   };
 }

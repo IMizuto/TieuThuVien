@@ -7,6 +7,7 @@
  */
 
 import { decodeTextBytes, splitTextIntoChapters } from './txt-utils.js';
+import { makeWebChapterId } from './web-reader.js';
 import {
   extractBlocksFromDocument,
   flattenTocItems,
@@ -71,16 +72,6 @@ function sanitizeErrorFallback(err) {
     .slice(0, 320);
 }
 
-function makeWebChapterIdLocal(url = '') {
-  const clean = String(url || '').trim();
-  let h = 2166136261;
-  for (let i = 0; i < clean.length; i++) {
-    h ^= clean.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return `u_${(h >>> 0).toString(36)}`;
-}
-
 /**
  * Open a memory-light sequential chapter reader matching reader.js `chapterId` conventions.
  * Caller MUST call `source.close()` in `finally`.
@@ -98,12 +89,13 @@ export async function openBookChapterSource(meta, blob) {
     const toc = Array.isArray(meta.webToc) ? meta.webToc : [];
     const webOrder = new Map();
     const chaptersMeta = toc.map((ch, idx) => {
-      const chapterId = `web:${makeWebChapterIdLocal(ch?.url || '')}`;
+      const rawChapterId = makeWebChapterId(ch?.url || '');
+      const chapterId = `web:${rawChapterId}`;
       webOrder.set(chapterId, idx);
       return {
         index: idx,
         chapterId,
-        rawChapterId: makeWebChapterIdLocal(ch?.url || ''),
+        rawChapterId,
         url: ch?.url || '',
         title: String(ch?.title || `Chương ${idx + 1}`).trim()
       };
@@ -280,7 +272,6 @@ async function defaultDeps() {
     getBookFile: db.getBookFile,
     getSeries: db.getSeries,
     getTranslationsByChapter: db.getTranslationsByChapter,
-    makeChapterKey: db.makeChapterKey,
     getBatchJob: db.getBatchJob,
     listBatchJobs: db.listBatchJobs,
     saveBatchJob: db.saveBatchJob,
@@ -485,9 +476,8 @@ export function createBatchTranslateEngine(customDeps = null) {
 
         // Check cached translations in DB for this chapter first
         let cachedHashes = new Set();
-        if (d.getTranslationsByChapter && d.makeChapterKey) {
-          const chKey = d.makeChapterKey(book.id, chapterId);
-          const existing = await d.getTranslationsByChapter(chKey).catch(() => []);
+        if (d.getTranslationsByChapter) {
+          const existing = await d.getTranslationsByChapter(book.id, chapterId).catch(() => []);
           for (const rec of Array.isArray(existing) ? existing : []) {
             if (rec && typeof rec.dst === 'string' && rec.dst.trim() && rec.srcHash) {
               if (!job.targetLang || !rec.targetLang || rec.targetLang === job.targetLang) {
@@ -611,8 +601,8 @@ export function createBatchTranslateEngine(customDeps = null) {
         ) {
           let titleCached = false;
           const titleHash = d.hashText ? d.hashText(rawTitle) : rawTitle;
-          if (d.getTranslationsByChapter && d.makeChapterKey) {
-            const tocRows = await d.getTranslationsByChapter(d.makeChapterKey(book.id, 'toc:titles')).catch(() => []);
+          if (d.getTranslationsByChapter) {
+            const tocRows = await d.getTranslationsByChapter(book.id, 'toc:titles').catch(() => []);
             titleCached = (Array.isArray(tocRows) ? tocRows : []).some((r) => r?.srcHash === titleHash && r?.dst?.trim());
           }
           if (!titleCached) {

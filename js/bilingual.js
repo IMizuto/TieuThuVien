@@ -36,40 +36,11 @@ import {
   isTransientTranslationText
 } from './db.js';
 import { MAX_DICT_LEN, lookupTerm } from './dict.js';
+import { READABLE_BLOCK_SELECTOR, extractCleanSourceText } from './epub-export.js';
+export { extractCleanSourceText };
 
 const MODE_KEY = 'ttv.bilingualMode';
-const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
 const MAX_SELECT_LEN = 1500;
-const SKIP_SOURCE_TAGS = new Set(['RT', 'RP', 'SCRIPT', 'STYLE']);
-
-/**
- * Pure source-text extractor: strips Japanese furigana (`<rt>`, `<rp>`), scripts/styles,
- * and injected bilingual UI nodes while leaving `<ruby>` intact in the rendered DOM.
- */
-export function extractCleanSourceText(el) {
-  if (!el) return '';
-  let buf = '';
-  const walk = (node) => {
-    if (!node) return;
-    if (node.nodeType === 3) {
-      buf += String(node.nodeValue ?? '');
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    const tag = String(node.tagName || '').toUpperCase();
-    if (SKIP_SOURCE_TAGS.has(tag)) return;
-    const cls = node.classList;
-    if (cls?.contains?.('ttv-bi-dst') || cls?.contains?.('ttv-bi-edit')) return;
-    const children = node.childNodes;
-    if (children && children.length) {
-      for (let i = 0; i < children.length; i++) walk(children[i]);
-    } else if (typeof node.textContent === 'string' && !node.childNodes) {
-      buf += node.textContent;
-    }
-  };
-  walk(el);
-  return buf.replace(/\s+/g, ' ').trim();
-}
 
 /** Reject volatile `blob:` URLs or empty IDs so IndexedDB chapter keys stay permanent. */
 export function normalizeStableChapterId(rawId = '') {
@@ -608,7 +579,7 @@ export function createBilingualController({
   function collectReadableBlocks(root) {
     if (!root) return [];
     const scope = root.body || root;
-    const candidates = Array.from(scope.querySelectorAll(BLOCK_SELECTOR));
+    const candidates = Array.from(scope.querySelectorAll(READABLE_BLOCK_SELECTOR));
     const blocks = [];
     let idx = 0;
     for (const el of candidates) {

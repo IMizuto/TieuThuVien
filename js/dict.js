@@ -8,6 +8,7 @@
  */
 
 import { getDictCache, putDictCache } from './db.js';
+import { fetchExternalSource } from './android-bridge.js';
 
 export const MAX_DICT_LEN = 80;
 const HAN_RE = /\p{Script=Han}/u;
@@ -151,8 +152,17 @@ async function fetchWiktionarySummary(word, langHost = 'vi', signal) {
 }
 
 async function fetchJisho(word, signal) {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const url = `https://jisho.org/api/v1/search/words?keyword=${encodeURIComponent(word)}`;
-  const data = await fetchJsonSafe(url, signal);
+  const resp = await fetchExternalSource({ url, accept: 'application/json', charset: 'utf-8' });
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (!resp || resp.blocked || Number(resp.status) >= 400 || !resp.body) return null;
+  let data = null;
+  try {
+    data = JSON.parse(resp.body);
+  } catch (_) {
+    return null;
+  }
   const item = Array.isArray(data?.data) ? data.data[0] : null;
   if (!item) return null;
   const jp = item.japanese?.[0] || {};

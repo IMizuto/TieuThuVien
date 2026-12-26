@@ -596,13 +596,13 @@ export async function deleteBook(id) {
   batchJobs.forEach((j) => bjStore.delete(j.id));
   await txDone(delTx);
 
-  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters, storyMemory };
+  return { meta, fileRec, bookmarks, translations, ocrItems, glossaryItems, webChapters, storyMemory, batchJobs };
 }
 
 export async function restoreBook(snapshot) {
   if (!snapshot || !snapshot.meta) return null;
   const db = await openDB();
-  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory'], 'readwrite');
+  const tx = db.transaction(['books', 'files', 'bookmarks', 'translations', 'ocrCache', 'glossary', 'webChapters', 'storyMemory', 'batchJobs'], 'readwrite');
   tx.objectStore('books').put(snapshot.meta);
   if (snapshot.fileRec) tx.objectStore('files').put(snapshot.fileRec);
   const bmStore = tx.objectStore('bookmarks');
@@ -616,6 +616,8 @@ export async function restoreBook(snapshot) {
   const wcStore = tx.objectStore('webChapters');
   (snapshot.webChapters || []).forEach((c) => wcStore.put(c));
   (snapshot.storyMemory || []).forEach(r => tx.objectStore('storyMemory').put(r));
+  const bjStore = tx.objectStore('batchJobs');
+  (snapshot.batchJobs || []).forEach((j) => bjStore.put(j));
   await txDone(tx);
   return snapshot.meta;
 }
@@ -847,19 +849,6 @@ export async function countTranslations() {
   return reqToPromise(tx.objectStore('translations').count());
 }
 
-export async function deleteTranslationsByBook(bookId) {
-  const db = await openDB();
-  const readTx = db.transaction('translations', 'readonly');
-  const items = await reqToPromise(readTx.objectStore('translations').index('bookId').getAll(bookId));
-  await txDone(readTx);
-  if (!items.length) return 0;
-  const delTx = db.transaction('translations', 'readwrite');
-  const store = delTx.objectStore('translations');
-  items.forEach((it) => store.delete(it.key));
-  await txDone(delTx);
-  return items.length;
-}
-
 export async function clearAllTranslations() {
   const db = await openDB();
   const tx = db.transaction('translations', 'readwrite');
@@ -893,19 +882,6 @@ export async function countOcrPages() {
   const db = await openDB();
   const tx = db.transaction('ocrCache', 'readonly');
   return reqToPromise(tx.objectStore('ocrCache').count());
-}
-
-export async function deleteOcrByBook(bookId) {
-  const db = await openDB();
-  const readTx = db.transaction('ocrCache', 'readonly');
-  const items = await reqToPromise(readTx.objectStore('ocrCache').index('bookId').getAll(bookId));
-  await txDone(readTx);
-  if (!items.length) return 0;
-  const delTx = db.transaction('ocrCache', 'readwrite');
-  const store = delTx.objectStore('ocrCache');
-  items.forEach((it) => store.delete(it.key));
-  await txDone(delTx);
-  return items.length;
 }
 
 export async function clearAllOcr() {
@@ -1470,13 +1446,6 @@ export async function listSources() {
   return items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
-export async function getSource(id) {
-  if (!id) return null;
-  const db = await openDB();
-  const tx = db.transaction('sources', 'readonly');
-  return reqToPromise(tx.objectStore('sources').get(String(id)));
-}
-
 export async function saveSource(def) {
   if (!def || !def.id) throw new Error('Thiếu mã nguồn (id)');
   const db = await openDB();
@@ -1553,27 +1522,6 @@ export async function listWebChapters(bookId) {
   const tx = db.transaction('webChapters', 'readonly');
   const items = await reqToPromise(tx.objectStore('webChapters').index('bookId').getAll(String(bookId)));
   return items.sort((a, b) => (a.index - b.index) || ((a.fetchedAt || 0) - (b.fetchedAt || 0)));
-}
-
-export async function countWebChapters(bookId = null) {
-  if (bookId) {
-    const items = await listWebChapters(bookId);
-    return items.length;
-  }
-  const db = await openDB();
-  const tx = db.transaction('webChapters', 'readonly');
-  return reqToPromise(tx.objectStore('webChapters').count());
-}
-
-export async function deleteWebChaptersByBook(bookId) {
-  const items = await listWebChapters(bookId);
-  if (!items.length) return 0;
-  const db = await openDB();
-  const tx = db.transaction('webChapters', 'readwrite');
-  const store = tx.objectStore('webChapters');
-  items.forEach((it) => store.delete(it.key));
-  await txDone(tx);
-  return items.length;
 }
 
 /* ---- Backup / Restore helpers (metadata, bookmarks, translations, ocrCache, glossary, shelves, series — no binary Blobs) ---- */
@@ -2192,10 +2140,6 @@ export async function smartMergeSyncData(incomingData = {}) {
   await txDone(tx);
 
   return plan.stats;
-}
-
-export async function mergeBackupData(data = {}) {
-  return smartMergeSyncData(data);
 }
 
 /* ---- Batch Translation Queue Jobs (v7, zero-secret metadata only) ---- */

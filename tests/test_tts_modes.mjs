@@ -8,6 +8,9 @@ import {
   pitchToEdgeHz,
   pitchHzToAndroidMultiplier,
   getEffectiveProsody,
+  normalizeTtsSpeed,
+  loadTtsPrefs,
+  saveTtsPrefs,
   resolveVoiceForItem,
   pickWebSpeechVoice,
   parseTranslationSegmentIndex,
@@ -151,5 +154,32 @@ assert.equal(pickWebSpeechVoice(webVoices, 'vi')?.lang, 'vi-VN');
 assert.equal(pickWebSpeechVoice(webVoices, 'ja-JP')?.name, 'Google 日本語');
 assert.equal(pickWebSpeechVoice(webVoices, 'fr-FR'), null);
 assert.equal(pickWebSpeechVoice([], 'vi-VN'), null);
+
+// 9. All 8 style presets retain their speed across save/load & unrelated pref changes
+{
+  const prevLS = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(String(k), String(v)); },
+    removeItem: (k) => { store.delete(String(k)); }
+  };
+  try {
+    assert.equal(normalizeTtsSpeed(0.85, 1), 0.85);
+    assert.equal(normalizeTtsSpeed(9, 0.92), 0.92);
+    for (const preset of TTS_STYLE_PRESETS) {
+      saveTtsPrefs({ stylePreset: preset.id, speed: preset.speed, pitch: preset.pitch });
+      // Changing another option (readMode) must NOT reset preset speed back to 1
+      saveTtsPrefs({ readMode: 'dst' });
+      const loaded = loadTtsPrefs();
+      assert.equal(loaded.speed, preset.speed, `Preset ${preset.id} lost speed`);
+      assert.equal(loaded.pitch, preset.pitch, `Preset ${preset.id} lost pitch`);
+      assert.equal(loaded.readMode, 'dst');
+    }
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+}
 
 console.log('TTS_MODES_TEST_OK');

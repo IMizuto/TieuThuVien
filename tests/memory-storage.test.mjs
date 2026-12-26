@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { saveMemory, listMemory, clearAutoMemory, putTranslation, putTranslationsBatch, getTranslation,
   makeSegmentKey, makeChapterKey, dumpBackupData, deleteBook, restoreBook, planSmartMerge,
-  listGlossary, putGlossaryBatch, deleteGlossaryByBook, replaceGlossaryByBook } from '../js/db.js';
+  listGlossary, putGlossaryBatch, deleteGlossaryByBook, replaceGlossaryByBook,
+  saveBatchJob, getBatchJob } from '../js/db.js';
 import { readTimeline, translationMemory } from '../js/memory-store.js';
 import { eventsAt } from '../js/story-memory.js';
 import { translateBatch, hashText } from '../js/translate.js';
@@ -228,4 +229,29 @@ test('agent memory auto-learning: deduplicates slot, respects abort/stale/manual
   const after2 = await loadCh2();
   const ch2Auto = after2.current.filter(r => r.kind === 'event' && !r.deleted && !r.manual);
   assert.equal(ch2Auto.length, 1);
+});
+
+test('deleteBook and restoreBook preserve batchJobs progress for undo', async () => {
+  const job = await saveBatchJob({
+    id: 'batch-undo-1',
+    bookId: 'B',
+    bookTitle: 'Fixture',
+    format: 'epub',
+    startIndex: 0,
+    endIndex: 9,
+    currentIndex: 4,
+    totalChapters: 10,
+    status: 'paused'
+  });
+  assert.equal((await getBatchJob(job.id))?.currentIndex, 4);
+
+  const snap = await deleteBook('B');
+  assert.ok(snap);
+  assert.equal(snap.batchJobs.length, 1);
+  assert.equal(await getBatchJob(job.id), null);
+
+  await restoreBook(snap);
+  const restored = await getBatchJob(job.id);
+  assert.equal(restored?.currentIndex, 4);
+  assert.equal(restored?.status, 'paused');
 });

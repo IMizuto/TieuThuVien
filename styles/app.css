@@ -459,7 +459,7 @@ button {
   height: 68px;
   border-radius: var(--radius-thumb);
   background: var(--backdrop-moss);
-  color: #FBF6EC;
+  color: var(--cover-ink);
   display: flex;
   align-items: flex-end;
   justify-content: flex-start;
@@ -1872,8 +1872,8 @@ button {
   width: 100%;
   height: 100%;
   padding: 12px 10px 10px 14px;
-  color: #FBF6EC;
-  background: linear-gradient(155deg, var(--backdrop-moss), #2C463B);
+  color: var(--cover-ink);
+  background: linear-gradient(155deg, var(--backdrop-moss), var(--backdrop-moss-deep));
 }
 
 .hero-cover-fallback::before {
@@ -1887,11 +1887,11 @@ button {
 }
 
 .hero-cover-fallback.is-ochre {
-  background: linear-gradient(155deg, var(--backdrop-ochre), #8E4712);
+  background: linear-gradient(155deg, var(--backdrop-ochre), var(--backdrop-ochre-deep));
 }
 
 .hero-cover-fallback.is-navy {
-  background: linear-gradient(155deg, var(--backdrop-navy), #15254D);
+  background: linear-gradient(155deg, var(--backdrop-navy), var(--backdrop-navy-deep));
 }
 
 .hero-cover-fmt {

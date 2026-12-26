@@ -2208,10 +2208,16 @@ export function createReader({
 
     active.extractChaptersForExport = async (onProgress) => {
       const cached = await listWebChapters(meta.id).catch(() => []);
+      const parser = typeof DOMParser === 'function' ? new DOMParser() : null;
       const chapters = [];
       for (let i = 0; i < cached.length; i++) {
         const ch = cached[i];
-        const blocks = extractParagraphBlocksFromHtml(ch.html || '');
+        let blocks = [];
+        if (parser && ch.html) {
+          const doc = parser.parseFromString(`<!DOCTYPE html><html><body>${ch.html}</body></html>`, 'text/html');
+          blocks = extractBlocksFromDocument(doc);
+        }
+        if (!blocks.length) blocks = extractParagraphBlocksFromHtml(ch.html || '');
         if (blocks.length) {
           chapters.push({
             chapterId: ch.url ? `web:${makeWebChapterId(ch.url)}` : '',

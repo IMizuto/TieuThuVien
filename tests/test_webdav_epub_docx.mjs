@@ -17,12 +17,15 @@ globalThis.localStorage = {
 import {
   isEncryptedEnvelope,
   encryptSyncPayload,
-  decryptSyncPayload
+  decryptSyncPayload,
+  packSyncPayload,
+  unpackSyncPayload
 } from '../js/webdav.js';
 import {
   buildZipArchive,
   buildBilingualEpub,
   escapeXml,
+  extractBlocksFromDocument,
   buildTranslationIndex,
   buildChapterTitleIndex,
   normalizeTocHref,
@@ -30,6 +33,7 @@ import {
   resolveTranslatedTocLabel,
   resolveExportChapterTitle
 } from '../js/epub-export.js';
+import { extractCleanSourceText } from '../js/bilingual.js';
 import { hashText } from '../js/translate.js';
 import { buildDocxChapters, escapeHtml } from '../js/docx.js';
 import { makeTtsChunkKey } from '../js/tts.js';
@@ -306,4 +310,96 @@ test('backup prefs validator rejects invalid/stale prefs without touching newer 
     () => restoreFromBackupObject({ format: 'bad-format', data: {} }),
     /Không đúng định dạng/
   );
+});
+
+test('extractBlocksFromDocument strips <rt>/<rp> and .ttv-bi-edit matching extractCleanSourceText', () => {
+  const mkText = (v) => ({ nodeType: 3, nodeValue: v });
+  const mkEl = (tag, children = [], classes = []) => {
+    const clsSet = new Set(classes);
+    return {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      classList: { contains: (c) => clsSet.has(c) },
+      closest: () => null,
+      querySelector: () => null,
+      childNodes: children
+    };
+  };
+  const h5 = mkEl('h5', [mkText('Chương phụ')], []);
+  const rubyP = mkEl('p', [
+    mkEl('ruby', [
+      mkText('漢字'),
+      mkEl('rp', [mkText('(')]),
+      mkEl('rt', [mkText('かんじ')]),
+      mkEl('rp', [mkText(')')])
+    ]),
+    mkText('テスト'),
+    mkEl('span', [mkText('Sửa')], ['ttv-bi-edit']),
+    mkEl('span', [mkText('Bản dịch cũ')], ['ttv-bi-dst'])
+  ]);
+  const doc = {
+    body: {
+      querySelectorAll: () => [h5, rubyP]
+    }
+  };
+  const blocks = extractBlocksFromDocument(doc);
+  assert.deepEqual(blocks, [
+    { tag: 'h5', text: 'Chương phụ' },
+    { tag: 'p', text: '漢字テスト' }
+  ]);
+  assert.equal(blocks[1].text, extractCleanSourceText(rubyP));
+});
+
+test('WebDAV gzip pack/unpack and E2EE gzip round-trip with legacy compatibility', async () => {
+  const bigPayload = {
+    format: 'tieu-thu-vien-backup',
+    version: 2,
+    data: {
+      translations: Array.from({ length: 120 }, (_, i) => ({
+        key: `book1::sec:${i}::0`,
+        dst: 'Đây là một đoạn văn bản dịch song ngữ tiếng Việt lặp lại để kiểm thử nén gzip trên WebDAV.'
+      }))
+    }
+  };
+  const rawJson = JSON.stringify(bigPayload);
+  const packed = await packSyncPayload(bigPayload);
+  assert.ok(packed.length < rawJson.length * 0.5, `Expected >50% compression, got ${packed.length}/${rawJson.length}`);
+  assert.deepEqual(await unpackSyncPayload(packed), bigPayload);
+  // Legacy uncompressed JSON remains readable
+  assert.deepEqual(await unpackSyncPayload(rawJson), bigPayload);
+
+  // E2EE gzip compression & round-trip
+  const enc = await encryptSyncPayload(bigPayload, 'pass-9876');
+  const envObj = JSON.parse(enc);
+  assert.equal(envObj.comp, 'gzip');
+  assert.ok(enc.length < rawJson.length * 0.5, `Expected E2EE+gzip <50% raw, got ${enc.length}/${rawJson.length}`);
+  assert.deepEqual(await decryptSyncPayload(enc, 'pass-9876'), bigPayload);
+
+  // Legacy uncompressed E2EE envelope (no `comp` field) still decrypts cleanly
+  const subtle = globalThis.crypto.subtle;
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const encUtf8 = new TextEncoder();
+  const baseKey = await subtle.importKey('raw', encUtf8.encode('legacy-pass'), { name: 'PBKDF2' }, false, ['deriveKey']);
+  const aesKey = await subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 10000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+  const legacyObj = { ok: true, msg: 'legacy' };
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, encUtf8.encode(JSON.stringify(legacyObj)));
+  const b64 = (arr) => Buffer.from(arr).toString('base64');
+  const legacyEnv = JSON.stringify({
+    format: 'tieu-thu-vien-e2ee',
+    version: 1,
+    kdf: 'PBKDF2-SHA256',
+    iter: 10000,
+    alg: 'AES-256-GCM',
+    salt: b64(salt),
+    iv: b64(iv),
+    ct: b64(new Uint8Array(ct))
+  });
+  assert.deepEqual(await decryptSyncPayload(legacyEnv, 'legacy-pass'), legacyObj);
 });

@@ -24,7 +24,7 @@ import {
 const ANDROID_EDGE_ENGINE_ID = '__edge_neural__';
 
 const TTS_PREFS_KEY = 'ttv.ttsPrefs';
-const BLOCK_SELECTOR = 'h1, h2, h3, h4, p, blockquote, li';
+const BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, blockquote, li';
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 export const READ_MODES = ['src', 'dst', 'both'];
 
@@ -151,7 +151,16 @@ export function getEffectiveProsody(prefs = {}, text = '') {
   };
 }
 
-function loadTtsPrefs() {
+export function normalizeTtsSpeed(rawSpeed, fallbackSpeed = 1) {
+  const n = Number(rawSpeed);
+  if (Number.isFinite(n) && n >= 0.65 && n <= 2.2) {
+    return Number(n.toFixed(2));
+  }
+  const fb = Number(fallbackSpeed);
+  return Number.isFinite(fb) && fb >= 0.65 && fb <= 2.2 ? Number(fb.toFixed(2)) : 1;
+}
+
+export function loadTtsPrefs() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(TTS_PREFS_KEY) || '{}'); } catch (_) {}
   const preset = getStylePreset(saved.stylePreset);
@@ -161,14 +170,14 @@ function loadTtsPrefs() {
     dstVoice: saved.dstVoice || 'auto',
     stylePreset: preset.id,
     pitch: Number.isFinite(rawPitch) ? Math.max(-30, Math.min(30, Math.round(rawPitch))) : 0,
-    speed: SPEEDS.includes(Number(saved.speed)) ? Number(saved.speed) : 1,
+    speed: saved.speed !== undefined ? normalizeTtsSpeed(saved.speed, preset.speed) : preset.speed,
     readMode: READ_MODES.includes(saved.readMode) ? saved.readMode : 'src',
     contextTone: saved.contextTone !== false,
     androidSource: saved.androidSource === 'native' ? 'native' : 'edge'
   };
 }
 
-function saveTtsPrefs(patch) {
+export function saveTtsPrefs(patch) {
   const cur = loadTtsPrefs();
   const next = { ...cur, ...patch };
   try { localStorage.setItem(TTS_PREFS_KEY, JSON.stringify(next)); } catch (_) {}
@@ -1440,8 +1449,7 @@ export function createTtsController({
   });
 
   speedBtn?.addEventListener('click', () => {
-    const i = SPEEDS.indexOf(prefs.speed);
-    const nextSpeed = SPEEDS[(i + 1) % SPEEDS.length];
+    const nextSpeed = SPEEDS.find((s) => s > prefs.speed + 1e-6) ?? SPEEDS[0];
     prefs = saveTtsPrefs({ speed: nextSpeed });
     syncUI();
     if (playing) {

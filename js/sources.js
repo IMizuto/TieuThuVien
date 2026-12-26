@@ -7,7 +7,7 @@
  *  - Does NOT attempt to bypass CAPTCHA/Cloudflare/paywalls.
  */
 
-import { listSources, saveSource, saveSourcesBulk, deleteSource } from './db.js';
+import { listSources } from './db.js';
 
 export const ALLOWED_CHARSETS = ['auto', 'utf-8', 'shift_jis', 'euc-jp', 'gbk', 'gb18030'];
 const ALLOWED_LANGS = ['auto', 'ja', 'zh', 'en', 'vi', 'ko'];
@@ -476,18 +476,6 @@ export async function getAllSources() {
   return Array.from(byId.values());
 }
 
-export async function saveCustomSource(raw) {
-  const valid = validateSourceDef({ ...raw, builtin: false });
-  return saveSource(valid);
-}
-
-export async function removeCustomSource(id) {
-  if (!id || String(id).startsWith('builtin-')) {
-    throw new Error('Không thể xóa nguồn mẫu tích hợp sẵn');
-  }
-  await deleteSource(id);
-}
-
 export function parseSourcesJson(jsonText) {
   const parsed = JSON.parse(String(jsonText || ''));
   const items = Array.isArray(parsed)
@@ -497,12 +485,6 @@ export function parseSourcesJson(jsonText) {
       : [parsed];
   if (!items.length) throw new Error('Tệp JSON không chứa nguồn nào');
   return items.map((item) => validateSourceDef({ ...item, builtin: false }));
-}
-
-export async function importSourcesFromJson(jsonText) {
-  const validList = parseSourcesJson(jsonText);
-  await saveSourcesBulk(validList);
-  return validList;
 }
 
 export function exportSourcesJson(sources = []) {

@@ -181,18 +181,26 @@ export async function saveComicPageTranslation(params, payload, deps = {}) {
   });
 }
 
-async function loadContext({ bookId, seriesId, bookMeta, seriesMeta }) {
+export async function loadComicTranslateContext(
+  { bookId, seriesId, bookMeta = null, seriesMeta = null } = {},
+  deps = {},
+) {
+  const globalPrefs = (deps.getTranslatePrefsFn || getTranslatePrefs)();
+  const prefs = resolveEffectiveTranslatePrefs({
+    globalPrefs, bookMeta, seriesMeta,
+  });
+  const targetLang = prefs.targetLang || 'vi';
+  const resolvedSeriesId = seriesId ?? bookMeta?.seriesId;
   const [glossaryItems, memory] = await Promise.all([
-    getEffectiveGlossaryForBook(bookId, seriesId),
-    listMemory(bookId),
+    (deps.getGlossaryFn || getEffectiveGlossaryForBook)(bookId, resolvedSeriesId),
+    (deps.listMemoryFn || listMemory)(bookId, targetLang),
   ]);
   const latest = (memory || [])
-    .filter(m => m.kind === 'summary' && !m.deletedAt && !m.pending)
+    .filter(m => m.kind === 'summary' && !m.deleted && !m.pending)
     .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))[0];
-  const prefs = resolveEffectiveTranslatePrefs(getTranslatePrefs(), bookMeta, seriesMeta);
   return {
-    glossaryItems, prefs,
-    storySummary: latest?.summary || latest?.text || latest?.value || '',
+    glossaryItems, prefs, globalPrefs,
+    storySummary: latest?.text || latest?.summary || latest?.value || '',
   };
 }
 
@@ -251,10 +259,11 @@ export async function translateComicPage({
     const cached = await getCachedComicPageTranslation(params, deps);
     if (cached) return { ...cached, cached: true };
   }
-  const context = await (deps.loadContextFn || loadContext)({
+  const loadCtx = deps.loadContextFn || ((ctx) => loadComicTranslateContext(ctx, deps));
+  const context = await loadCtx({
     bookId, seriesId, bookMeta, seriesMeta,
   });
-  const { glossaryItems = [], prefs = {}, storySummary = '' } = context;
+  const { glossaryItems = [], prefs = {}, globalPrefs = null, storySummary = '' } = context;
   const encode = deps.encodeBlobFn || downscaleImageBlobToJpegBase64;
   let model = 'rapidocr';
   let items = [];
@@ -302,7 +311,10 @@ export async function translateComicPage({
         'Hãy dịch trang truyện trong ảnh đính kèm.',
       ].join('\n');
       const paceKey = getLlmPaceKey('gemini');
-      const models = resolveFallbackChain(prefs, 'gemini');
+      const geminiBasePrefs = globalPrefs || (prefs?.models ? prefs : getTranslatePrefs());
+      const overrideGeminiModel = prefs?.provider === 'gemini' ? (prefs.model || '') : '';
+      const overrideFallbacks = Array.isArray(prefs?.fallbackModels) ? prefs.fallbackModels : null;
+      const models = resolveFallbackChain(geminiBasePrefs, 'gemini', overrideGeminiModel, overrideFallbacks);
       const delayMs = Math.max(0, Number(prefs.batchDelayMs ?? prefs.delayMs) || 0);
       const invoke = async candidate => {
         model = typeof candidate === 'string' ? candidate : candidate.model;

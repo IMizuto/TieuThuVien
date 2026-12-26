@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { getTranslationsByChapter, makeChapterKey } from '../js/db.js';
 import {
   isQuotaOrAuthStopError,
   estimateRemainingMs,
   normalizeRange,
   createBatchTranslateEngine
 } from '../js/batch-translate.js';
+
+// Contract check: db.getTranslationsByChapter expects (bookId, chapterId)
+assert.equal(getTranslationsByChapter.length, 2);
 
 function fakeHash(s) {
   return `h:${String(s || '').length}:${String(s || '').slice(0, 12)}`;
@@ -23,8 +27,13 @@ function makeFakeDeps({ chapters, initialTranslations = [], translateImpl, initi
     getBook: async (id) => (id === book.id ? book : null),
     getBookFile: async () => ({ size: 10 }),
     getSeries: async () => null,
-    getTranslationsByChapter: async (chKey) => trRows.filter((r) => r.chapterKey === chKey),
-    makeChapterKey: (bid, cid) => `${bid}::${cid}`,
+    getTranslationsByChapter: async (bookId, chapterId) => {
+      assert.equal(typeof bookId, 'string');
+      assert.ok(!bookId.includes('::'), `bookId must not be pre-joined chapterKey: ${bookId}`);
+      assert.equal(typeof chapterId, 'string');
+      const chKey = makeChapterKey(bookId, chapterId);
+      return trRows.filter((r) => r.chapterKey === chKey);
+    },
     getBatchJob: async (id) => (jobs.has(id) ? structuredClone(jobs.get(id)) : null),
     listBatchJobs: async () => [...jobs.values()].map((j) => structuredClone(j)),
     saveBatchJob: async (job) => {

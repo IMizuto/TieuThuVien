@@ -23,10 +23,11 @@ const {
   downscaleImageBlobToJpegBase64,
   getCachedComicPageTranslation,
   saveComicPageTranslation,
+  loadComicTranslateContext,
   translateComicPage,
 } = await import('../js/comic-translate.js');
 
-const { makeChapterKey, makeSegmentKey } = await import('../js/db.js');
+const { makeChapterKey, makeSegmentKey, listMemory } = await import('../js/db.js');
 const {
   resolveFallbackChain, formatTranslateErrorMessage,
 } = await import('../js/translate.js');
@@ -354,4 +355,119 @@ test('Vision che khóa bí mật trong lỗi HTTP, không ghi cache lỗi', asyn
     },
   );
   assert.equal(writes.length, 0);
+});
+
+test('loadComicTranslateContext kế thừa profile Sách/Bộ và lọc memory theo targetLang/deleted', async () => {
+  assert.equal(listMemory.length, 2);
+  let capturedMemArgs = null;
+  let capturedGlossaryArgs = null;
+
+  const ctx = await loadComicTranslateContext(
+    {
+      bookId: 'book-comic-9',
+      bookMeta: {
+        id: 'book-comic-9',
+        seriesId: 'ser-1',
+        translatePrefs: {
+          provider: 'gemini',
+          model: 'gemini-3.6-flash',
+          styleNote: 'Thoại ngắn gọn, tự nhiên.',
+          pronounPairs: [{ from: 'Minh', to: 'Lan', self: 'tôi', call: 'cậu' }],
+        },
+      },
+      seriesMeta: {
+        id: 'ser-1',
+        translatePrefs: {
+          genre: 'xianxia',
+          targetLang: 'vi',
+          styleNote: 'Giữ sắc thái cổ trang.',
+          pronounPairs: [{ from: 'Sư phụ', to: 'Minh', self: 'vi sư', call: 'đồ nhi' }],
+        },
+      },
+    },
+    {
+      getTranslatePrefsFn: () => ({
+        provider: 'openrouter',
+        targetLang: 'vi',
+        models: { gemini: FIRST, openrouter: 'google/gemini-3.5-flash-lite' },
+        fallbackModels: { gemini: [FIRST, SECOND] },
+        batchDelayMs: 0,
+      }),
+      getGlossaryFn: async (bid, sid) => {
+        capturedGlossaryArgs = [bid, sid];
+        return [{ src: '青雲宗', dst: 'Thanh Vân Tông' }];
+      },
+      listMemoryFn: async (bid, targetLang) => {
+        capturedMemArgs = [bid, targetLang];
+        return [
+          { kind: 'summary', text: 'Bản đã xóa', deleted: true, updatedAt: 999 },
+          { kind: 'summary', text: 'Bản đang chờ', pending: true, updatedAt: 888 },
+          { kind: 'summary', text: 'Minh vừa gia nhập Thanh Vân Tông.', deleted: false, updatedAt: 500 },
+        ];
+      },
+    },
+  );
+
+  assert.deepEqual(capturedGlossaryArgs, ['book-comic-9', 'ser-1']);
+  assert.deepEqual(capturedMemArgs, ['book-comic-9', 'vi']);
+  assert.equal(ctx.prefs.provider, 'gemini');
+  assert.equal(ctx.prefs.model, 'gemini-3.6-flash');
+  assert.equal(ctx.prefs.genre, 'xianxia');
+  assert.equal(ctx.prefs.styleNote, 'Thoại ngắn gọn, tự nhiên.');
+  assert.equal(ctx.prefs.pronounPairs.length, 2);
+  assert.equal(ctx.storySummary, 'Minh vừa gia nhập Thanh Vân Tông.');
+});
+
+test('Vision dùng context thật (không mock loadContextFn) gửi đúng model & ngữ cảnh Sách/Bộ', async () => {
+  let usedModel = '';
+  let sentBody = '';
+  const { deps, writes } = makeDeps({
+    loadContextFn: undefined,
+    getTranslatePrefsFn: () => ({
+      provider: 'gemini',
+      targetLang: 'vi',
+      models: { gemini: FIRST },
+      fallbackModels: { gemini: [FIRST, SECOND] },
+      batchDelayMs: 0,
+    }),
+    getGlossaryFn: async () => [{ src: 'Alice', dst: 'Alice' }],
+    listMemoryFn: async (bid, lang) => {
+      assert.equal(bid, PARAMS.bookId);
+      assert.equal(lang, 'vi');
+      return [{ kind: 'summary', text: 'Tóm tắt thực từ DB.', deleted: false, updatedAt: 100 }];
+    },
+    fetchImpl: async (url, init) => {
+      usedModel = String(url).match(/models\/([^:?/]+)/)?.[1] || '';
+      sentBody = init.body;
+      return geminiResponse();
+    },
+  });
+
+  const result = await translateComicPage({
+    ...PARAMS,
+    mode: 'vision',
+    force: true,
+    bookMeta: {
+      id: PARAMS.bookId,
+      translatePrefs: {
+        provider: 'gemini',
+        model: 'gemini-3.6-flash',
+        styleNote: 'Giọng hài hước nhẹ.',
+        pronounPairs: [{ from: 'Alice', to: 'Bob', self: 'tớ', call: 'cậu' }],
+      },
+    },
+    seriesMeta: {
+      translatePrefs: { genre: 'light-novel' },
+    },
+    deps,
+  });
+
+  assert.equal(usedModel, 'gemini-3.6-flash');
+  assert.equal(result.model, 'gemini-3.6-flash');
+  assert.ok(sentBody.includes('Tóm tắt thực từ DB.'));
+  assert.ok(sentBody.includes('Giọng hài hước nhẹ.'));
+  assert.ok(sentBody.includes('Light Novel'));
+  assert.ok(sentBody.includes('Alice'));
+  assert.ok(sentBody.includes('tớ'));
+  assert.equal(writes.length, 1);
 });

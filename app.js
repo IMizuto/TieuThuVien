@@ -54,6 +54,7 @@ import {
 import {
   isAndroidApp,
   getAndroidVersion,
+  hasAndroidEdgeTts,
   getAndroidUpdateState,
   checkAndroidUpdate,
   downloadAndInstallAndroidUpdate,
@@ -330,7 +331,6 @@ function switchTab(tabId) {
   notchedTabs?.sync(tabId);
   if (tabId === 'library' && library) library.refresh().catch(() => {});
   if (tabId === 'explore') {
-    explore?.refreshSources().catch(() => {});
     bookStudio?.refreshBooks().catch(() => {});
   }
   if (tabId === 'settings') refreshTranslateCacheUI();
@@ -1391,8 +1391,13 @@ async function checkHealth() {
     if (sysSummary) sysSummary.textContent = `${label} · Offline-First`;
     if (hServer) hServer.textContent = 'Ứng dụng Android (Offline-First · Lưu file SAF & WebDAV gốc)';
     setChip('chip-server', 'Android', true);
-    if (hTts) hTts.textContent = 'Android TextToSpeech (giọng đọc offline trên máy)';
-    setChip('chip-tts', 'Android TTS', true);
+    if (hasAndroidEdgeTts()) {
+      if (hTts) hTts.textContent = 'Edge Neural (22 giọng) + Android TTS offline';
+      setChip('chip-tts', 'Edge + TTS', true);
+    } else {
+      if (hTts) hTts.textContent = 'Android TextToSpeech (giọng đọc offline trên máy)';
+      setChip('chip-tts', 'Android TTS', true);
+    }
     if (hOcr) hOcr.textContent = 'Tesseract.js chạy cục bộ trên máy';
     setChip('chip-ocr', 'Tesseract', true);
     return;

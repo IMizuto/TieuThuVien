@@ -1895,15 +1895,6 @@ export async function callGemini({
   }
   const data = await res.json();
   const usageMetadata = data?.usageMetadata || null;
-  if (usageMetadata) {
-    console.info('[TTV Translate] Gemini usage', {
-      model,
-      promptTokens: usageMetadata.promptTokenCount ?? 0,
-      outputTokens: usageMetadata.candidatesTokenCount ?? 0,
-      thoughtsTokens: usageMetadata.thoughtsTokenCount ?? 0,
-      totalTokens: usageMetadata.totalTokenCount ?? 0
-    });
-  }
   const parts = data?.candidates?.[0]?.content?.parts;
   const text = Array.isArray(parts) ? parts.map((p) => p.text || '').join('').trim() : '';
   if (!text) throw new Error('Gemini trả về nội dung rỗng');

@@ -185,20 +185,50 @@ export function splitPdfExportParagraphs(rawText = '') {
   return grouped;
 }
 
-const EXPORT_BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6';
+export const READABLE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, blockquote, li';
+const SKIP_SOURCE_TAGS = new Set(['RT', 'RP', 'SCRIPT', 'STYLE']);
+
+/**
+ * Pure source-text extractor: strips Japanese furigana (`<rt>`, `<rp>`), scripts/styles,
+ * and injected bilingual UI nodes while leaving `<ruby>` intact in the rendered DOM.
+ */
+export function extractCleanSourceText(el) {
+  if (!el) return '';
+  let buf = '';
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      buf += String(node.nodeValue ?? '');
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (SKIP_SOURCE_TAGS.has(tag)) return;
+    const cls = node.classList;
+    if (cls?.contains?.('ttv-bi-dst') || cls?.contains?.('ttv-bi-edit')) return;
+    const children = node.childNodes;
+    if (children && children.length) {
+      for (let i = 0; i < children.length; i++) walk(children[i]);
+    } else if (typeof node.textContent === 'string' && (!children || !children.length)) {
+      buf += node.textContent;
+    }
+  };
+  walk(el);
+  return buf.replace(/\s+/g, ' ').trim();
+}
 
 export function extractBlocksFromDocument(doc) {
   if (!doc) return [];
   const scope = doc.body || doc;
   if (typeof scope.querySelectorAll !== 'function') return [];
-  const els = Array.from(scope.querySelectorAll(EXPORT_BLOCK_SELECTOR));
+  const els = Array.from(scope.querySelectorAll(READABLE_BLOCK_SELECTOR));
   const out = [];
   for (const el of els) {
     if (el.classList?.contains('ttv-bi-dst') || el.closest?.('.ttv-bi-dst')) continue;
     const tag = String(el.tagName || 'p').toLowerCase();
     if (tag === 'li' && el.querySelector?.('p')) continue;
     if (tag === 'blockquote' && el.querySelector?.('p')) continue;
-    const text = normalizeBlockText(el.textContent || '');
+    const text = extractCleanSourceText(el);
     if (text.length < 2) continue;
     out.push({ tag, text });
   }

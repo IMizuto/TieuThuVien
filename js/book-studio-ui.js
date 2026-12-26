@@ -18,7 +18,7 @@ import {
 } from './batch-translate.js';
 import {
   buildBilingualEpub,
-  buildTranslationIndex,
+  buildChapterTitleIndex,
   triggerEpubDownload
 } from './epub-export.js';
 import { blobToCoverDataUrl } from './covers.js';
@@ -824,13 +824,14 @@ export function createBookStudioController({
       const seriesMeta = book.seriesId ? await getSeries(book.seriesId).catch(() => null) : null;
       const eff = resolveEffectiveTranslatePrefs({ globalPrefs: prefs, seriesMeta, bookMeta: book });
       const records = await getTranslationsByBook(book.id).catch(() => []);
-      const translationIndex = buildTranslationIndex(records, { preferredTargetLang: eff.targetLang });
+      const { translationIndex, chapterFirstDstMap } = buildChapterTitleIndex(records, { preferredTargetLang: eff.targetLang });
 
       const chapters = [];
       for (let i = 0; i < src.totalChapters; i++) {
         const res = await src.getChapterBlocks(i);
         if (res?.blocks?.length) {
           chapters.push({
+            chapterId: src.chaptersMeta?.[i]?.chapterId || '',
             title: res.title || src.chaptersMeta?.[i]?.title || `Phần ${chapters.length + 1}`,
             blocks: res.blocks
           });
@@ -849,7 +850,8 @@ export function createBookStudioController({
         layout,
         coverDataUrl: book.coverDataUrl || '',
         chapters,
-        translationIndex
+        translationIndex,
+        chapterFirstDstMap
       });
       const info = await triggerEpubDownload(bytes, book.title, layout);
       if (info?.cancelled) {

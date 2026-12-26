@@ -15,6 +15,9 @@ export const WEBDAV_CFG_KEY = 'ttv.webdavCfg';
 const E2EE_FORMAT = 'tieu-thu-vien-e2ee';
 const E2EE_VERSION = 1;
 const E2EE_ITER = 150000;
+const GZIP_FORMAT = 'tieu-thu-vien-gzip';
+const GZIP_MIN_CHARS = 2048;
+const MAX_GUNZIP_BYTES = 64 * 1024 * 1024;
 const AUTO_SYNC_COOLDOWN_MS = 60000;
 
 const ENC = new TextEncoder();
@@ -190,6 +193,86 @@ export function isEncryptedEnvelope(rawText) {
   }
 }
 
+async function gzipBytes(bytes) {
+  if (typeof CompressionStream !== 'function') return null;
+  try {
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    const writePromise = writer.write(bytes).then(() => writer.close());
+    const [outBuf] = await Promise.all([new Response(cs.readable).arrayBuffer(), writePromise]);
+    return new Uint8Array(outBuf);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function gunzipBytes(bytes, maxBytes = MAX_GUNZIP_BYTES) {
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('Trình duyệt này chưa hỗ trợ giải nén gzip cho tệp đồng bộ WebDAV.');
+  }
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  const writePromise = writer.write(bytes).then(() => writer.close());
+  writePromise.catch(() => {});
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          await writer.abort().catch(() => {});
+          throw new Error('Dữ liệu đồng bộ sau giải nén vượt quá giới hạn an toàn 64 MB');
+        }
+        chunks.push(value);
+      }
+    }
+    await writePromise;
+  } finally {
+    reader.releaseLock?.();
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const ch of chunks) {
+    out.set(ch, off);
+    off += ch.byteLength;
+  }
+  return out;
+}
+
+export async function packSyncPayload(payloadObj) {
+  const rawStr = JSON.stringify(payloadObj);
+  if (rawStr.length < GZIP_MIN_CHARS) return rawStr;
+  const gz = await gzipBytes(ENC.encode(rawStr));
+  if (!gz) return rawStr;
+  const envStr = JSON.stringify({
+    format: GZIP_FORMAT,
+    version: 1,
+    encoding: 'gzip+base64',
+    data: bytesToBase64(gz)
+  });
+  return envStr.length < rawStr.length ? envStr : rawStr;
+}
+
+export async function unpackSyncPayload(rawText) {
+  let obj;
+  try {
+    obj = typeof rawText === 'string' ? JSON.parse(rawText) : rawText;
+  } catch (_) {
+    throw new Error('Tệp đồng bộ trên WebDAV không phải JSON hợp lệ');
+  }
+  if (obj && obj.format === GZIP_FORMAT && obj.encoding === 'gzip+base64' && typeof obj.data === 'string') {
+    const gzBytes = base64ToBytes(obj.data);
+    const plainBytes = await gunzipBytes(gzBytes);
+    return JSON.parse(DEC.decode(plainBytes));
+  }
+  return obj;
+}
+
 export async function encryptSyncPayload(payloadObj, passphrase) {
   const pass = String(passphrase || '');
   if (pass.length < 4) {
@@ -199,7 +282,10 @@ export async function encryptSyncPayload(payloadObj, passphrase) {
   const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveAesKey(pass, salt, E2EE_ITER, ['encrypt']);
-  const plainBytes = ENC.encode(JSON.stringify(payloadObj));
+  const rawBytes = ENC.encode(JSON.stringify(payloadObj));
+  const gz = rawBytes.length >= GZIP_MIN_CHARS ? await gzipBytes(rawBytes) : null;
+  const useGzip = Boolean(gz && gz.length < rawBytes.length);
+  const plainBytes = useGzip ? gz : rawBytes;
   const ctBuf = await subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBytes);
   const envelope = {
     format: E2EE_FORMAT,
@@ -207,6 +293,7 @@ export async function encryptSyncPayload(payloadObj, passphrase) {
     kdf: 'PBKDF2-SHA256',
     iter: E2EE_ITER,
     alg: 'AES-256-GCM',
+    ...(useGzip ? { comp: 'gzip' } : {}),
     salt: bytesToBase64(salt),
     iv: bytesToBase64(iv),
     ct: bytesToBase64(new Uint8Array(ctBuf))
@@ -236,7 +323,9 @@ export async function decryptSyncPayload(rawText, passphrase) {
     const iter = Math.max(10000, Math.min(1000000, Number(env.iter) || E2EE_ITER));
     const key = await deriveAesKey(pass, salt, iter, ['decrypt']);
     const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-    return JSON.parse(DEC.decode(new Uint8Array(plainBuf)));
+    const decryptedBytes = new Uint8Array(plainBuf);
+    const finalBytes = env.comp === 'gzip' ? await gunzipBytes(decryptedBytes) : decryptedBytes;
+    return JSON.parse(DEC.decode(finalBytes));
   } catch (_) {
     throw new Error('Sai mật khẩu giải mã E2EE hoặc tệp đồng bộ bị hỏng');
   }
@@ -398,7 +487,7 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
         }
         const remoteObj = encrypted
           ? await decryptSyncPayload(rawText, cfg.e2eePassphrase)
-          : JSON.parse(rawText);
+          : await unpackSyncPayload(rawText);
         const merged = await restoreFromBackupObject(remoteObj, {
           allowApiKeys: false,
           localPrefsUpdatedAt: cfg.lastSyncAt || ''
@@ -417,7 +506,7 @@ export async function syncWebDav(cfgInput, { direction = 'merge', onProgress } =
       exportedAt = payload.exportedAt;
       const bodyStr = cfg.e2eeEnabled
         ? await encryptSyncPayload(payload, cfg.e2eePassphrase)
-        : JSON.stringify(payload);
+        : await packSyncPayload(payload);
       bytes = ENC.encode(bodyStr).length;
       onProgress?.(0.82);
       const putRes = await webdavRequest(cfg, {
