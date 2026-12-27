@@ -36,6 +36,11 @@ import {
   clearTranslationCache
 } from './js/translate.js';
 import { getOcrCacheCount, clearOcrCache } from './js/ocr.js';
+import {
+  loadCustomTtsConfig,
+  saveCustomTtsConfig,
+  resolveOpenAiTtsEndpoint
+} from './js/tts-providers.js';
 import { countDictCache, clearDictCache, countGlossary } from './js/db.js';
 import {
   buildBackupPayload,
@@ -707,6 +712,40 @@ function initPrefs() {
   fontSize?.addEventListener('change', () => { persist(); showToast('Đã lưu cỡ chữ'); });
   srcLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ nguồn'); });
   dstLang?.addEventListener('change', () => { persist(); showToast('Đã lưu ngôn ngữ đích'); });
+
+  // Advanced TTS provider config (non-secret; keys stay in ttv.apiKeys)
+  const ttsGeminiModelSel = document.getElementById('pref-tts-gemini-model');
+  const ttsOpenAiUrlInput = document.getElementById('pref-tts-openai-url');
+  const ttsOpenAiModelInput = document.getElementById('pref-tts-openai-model');
+  const ttsOpenAiVoiceInput = document.getElementById('pref-tts-openai-voice');
+  const ttsCfg = loadCustomTtsConfig();
+  if (ttsGeminiModelSel) ttsGeminiModelSel.value = ttsCfg.geminiModel;
+  if (ttsOpenAiUrlInput) ttsOpenAiUrlInput.value = ttsCfg.openaiBaseUrl;
+  if (ttsOpenAiModelInput) ttsOpenAiModelInput.value = ttsCfg.openaiModel;
+  if (ttsOpenAiVoiceInput) ttsOpenAiVoiceInput.value = ttsCfg.openaiCustomVoice;
+  ttsGeminiModelSel?.addEventListener('change', () => {
+    saveCustomTtsConfig({ geminiModel: ttsGeminiModelSel.value });
+    showToast(`Đã lưu model Gemini TTS: ${ttsGeminiModelSel.value}`);
+  });
+  ttsOpenAiUrlInput?.addEventListener('change', () => {
+    const val = ttsOpenAiUrlInput.value.trim();
+    const check = resolveOpenAiTtsEndpoint(val);
+    if (!check.ok) {
+      showToast(check.error || 'URL TTS không hợp lệ');
+      return;
+    }
+    saveCustomTtsConfig({ openaiBaseUrl: val });
+    showToast(val ? 'Đã lưu URL OpenAI / Custom TTS' : 'Đã đặt về OpenAI TTS mặc định');
+  });
+  ttsOpenAiModelInput?.addEventListener('change', () => {
+    const savedCfg = saveCustomTtsConfig({ openaiModel: ttsOpenAiModelInput.value });
+    ttsOpenAiModelInput.value = savedCfg.openaiModel;
+    showToast(`Đã lưu model TTS: ${savedCfg.openaiModel}`);
+  });
+  ttsOpenAiVoiceInput?.addEventListener('change', () => {
+    saveCustomTtsConfig({ openaiCustomVoice: ttsOpenAiVoiceInput.value });
+    showToast(ttsOpenAiVoiceInput.value.trim() ? 'Đã lưu giọng tùy chỉnh TTS' : 'Đã xóa giọng tùy chỉnh TTS');
+  });
 
   byokKeyCards.forEach((card) => {
     const pid = card.dataset.keyProvider;

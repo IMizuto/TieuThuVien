@@ -624,7 +624,68 @@ export async function isLlmProxyAvailable(fetchImpl = fetch) {
   }
 }
 
-export async function androidLlmProxyPost({ url, headers = {}, body, signal } = {}) {
+export function hasAndroidGoogleTts() {
+  return isAndroidApp() && typeof window.TtvAndroid?.googleTtsSynthesize === 'function';
+}
+
+export async function androidGoogleTtsSynthesize({ text, lang = 'vi', signal } = {}) {
+  if (!hasAndroidGoogleTts()) {
+    throw new Error('Không hỗ trợ Google TTS native trên thiết bị này');
+  }
+  if (signal?.aborted) throw makeAbortError();
+  const requestId = nextReqId('gtts');
+  const payload = JSON.stringify({ text: String(text || ''), lang: String(lang || 'vi') });
+  const detail = await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('ttv-native-gtts-result', onEvent);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onEvent = (ev) => {
+      if (settled) return;
+      const d = ev?.detail;
+      if (!d || d.requestId !== requestId) return;
+      settled = true;
+      cleanup();
+      resolve(d);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(makeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Hết thời gian chờ Google TTS trên Android'));
+    }, 25_000);
+    window.addEventListener('ttv-native-gtts-result', onEvent);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      window.TtvAndroid.googleTtsSynthesize(requestId, payload);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    }
+  });
+  if (!detail?.ok) {
+    throw new Error(detail?.error || 'Không kết nối được tới Google TTS');
+  }
+  return {
+    ok: true,
+    audioBase64: String(detail.audioBase64 || ''),
+    mime: String(detail.mime || 'audio/mpeg'),
+    words: []
+  };
+}
+
+export async function androidLlmProxyPost({ url, headers = {}, body, responseMode = 'text', signal } = {}) {
   if (!isAndroidApp() || typeof window.TtvAndroid?.llmProxyPost !== 'function') {
     throw new Error('Không hỗ trợ proxy AI trên bản Android này');
   }
@@ -636,6 +697,7 @@ export async function androidLlmProxyPost({ url, headers = {}, body, signal } = 
   const payload = JSON.stringify({
     url: cleanUrl,
     headers,
+    responseMode: String(responseMode || 'text'),
     body: typeof body === 'string' ? body : JSON.stringify(body)
   });
 
@@ -688,6 +750,8 @@ export async function androidLlmProxyPost({ url, headers = {}, body, signal } = 
     contentType: String(detail.contentType || ''),
     retryAfter: String(detail.retryAfter || ''),
     body: String(detail.body || ''),
+    bodyBase64: String(detail.bodyBase64 || ''),
+    isBinary: Boolean(detail.isBinary),
     via: 'android-native'
   };
 }
@@ -697,9 +761,13 @@ function buildProxyResponse(data) {
   const retryAfter = String(data?.retryAfter || '');
   const contentType = String(data?.contentType || '');
   const bodyText = String(data?.body || '');
+  const bodyBase64 = String(data?.bodyBase64 || '');
+  const isBinary = Boolean(data?.isBinary);
   return {
     ok: upstreamStatus >= 200 && upstreamStatus < 300,
     status: upstreamStatus,
+    isBinary,
+    audioBase64: bodyBase64,
     headers: {
       get(name) {
         const k = String(name || '').toLowerCase();
@@ -713,17 +781,26 @@ function buildProxyResponse(data) {
     },
     async text() {
       return bodyText;
+    },
+    async arrayBuffer() {
+      if (bodyBase64) {
+        const bin = atob(bodyBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes.buffer;
+      }
+      return new TextEncoder().encode(bodyText).buffer;
     }
   };
 }
 
-export async function postLlmViaLocalProxy({ url, headers = {}, body, signal, fetchImpl = fetch } = {}) {
+export async function postLlmViaLocalProxy({ url, headers = {}, body, responseMode = 'text', signal, fetchImpl = fetch } = {}) {
   const cleanUrl = String(url || '').trim();
   if (!/^https:\/\//i.test(cleanUrl)) return null;
 
   if (isAndroidApp()) {
     if (typeof window.TtvAndroid?.llmProxyPost !== 'function') return null;
-    const detail = await androidLlmProxyPost({ url: cleanUrl, headers, body, signal });
+    const detail = await androidLlmProxyPost({ url: cleanUrl, headers, body, responseMode, signal });
     return buildProxyResponse(detail);
   }
 
@@ -737,6 +814,7 @@ export async function postLlmViaLocalProxy({ url, headers = {}, body, signal, fe
     body: JSON.stringify({
       url: cleanUrl,
       headers,
+      responseMode: String(responseMode || 'text'),
       body: typeof body === 'string' ? body : JSON.stringify(body)
     })
   });
@@ -750,4 +828,32 @@ export async function postLlmViaLocalProxy({ url, headers = {}, body, signal, fe
     throw new Error(data?.error || `Proxy AI cục bộ báo lỗi HTTP ${res.status}`);
   }
   return buildProxyResponse(data);
+}
+
+export function hasAndroidTtsMediaSession() {
+  return isAndroidApp() && typeof window.TtvAndroid?.ttsMediaSessionUpdate === 'function';
+}
+
+export function updateAndroidTtsMediaSession({ active = false, playing = false, title = '', subtitle = '' } = {}) {
+  if (!hasAndroidTtsMediaSession()) return false;
+  try {
+    window.TtvAndroid.ttsMediaSessionUpdate(JSON.stringify({
+      active: Boolean(active),
+      playing: Boolean(playing),
+      title: String(title || ''),
+      subtitle: String(subtitle || '')
+    }));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function onAndroidTtsMediaAction(handler) {
+  if (typeof window === 'undefined' || typeof handler !== 'function') return () => {};
+  const listener = (ev) => {
+    handler(ev?.detail || {});
+  };
+  window.addEventListener('ttv-native-tts-media', listener);
+  return () => window.removeEventListener('ttv-native-tts-media', listener);
 }

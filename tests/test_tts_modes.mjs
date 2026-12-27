@@ -14,7 +14,10 @@ import {
   resolveVoiceForItem,
   pickWebSpeechVoice,
   parseTranslationSegmentIndex,
-  buildTtsQueueFromCached
+  buildTtsQueueFromCached,
+  mergeShortTtsItems,
+  createAudioPrefetchManager,
+  buildTtsMediaSignature
 } from '../js/tts.js';
 
 // 1. Read modes & clear Vietnamese labels
@@ -180,6 +183,136 @@ assert.equal(pickWebSpeechVoice([], 'vi-VN'), null);
     if (prevLS === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevLS;
   }
+}
+
+// 10. Short paragraph merging keeps heading/src/dst separated and tracks all elements
+{
+  const elA = { id: 'a' };
+  const elB = { id: 'b' };
+  const elC = { id: 'c' };
+  const elH = { id: 'h' };
+  const elD = { id: 'd' };
+  const merged = mergeShortTtsItems([
+    { text: 'Chương 1: Khởi đầu', el: elH, isDst: false },
+    { text: '“Này!”', el: elA, isDst: false },
+    { text: '“Đi thôi!”', el: elB, isDst: false },
+    { text: 'Câu dịch ngắn.', el: elC, isDst: true },
+    { text: 'Một đoạn gốc rất dài '.repeat(5).trim(), el: elD, isDst: false }
+  ], { minChars: 60, maxChars: 200 });
+  assert.equal(merged.length, 4, 'Heading, merged dialogue, dst, and long src must remain 4 items');
+  assert.equal(merged[0].text, 'Chương 1: Khởi đầu');
+  assert.equal(merged[1].text, '“Này!” “Đi thôi!”');
+  assert.deepEqual(merged[1].els, [elA, elB]);
+  assert.equal(merged[1].el, elA);
+  assert.equal(merged[2].isDst, true);
+  assert.equal(merged[3].isDst, false);
+
+  // Respects maxChars ceiling
+  const capped = mergeShortTtsItems([
+    { text: 'a'.repeat(40), isDst: false },
+    { text: 'b'.repeat(40), isDst: false }
+  ], { minChars: 60, maxChars: 70 });
+  assert.equal(capped.length, 2);
+}
+
+// 11. Prefetch manager: inFlight deduplication, concurrency cap, LRU eviction & pin protection
+{
+  let calls = 0;
+  let activeNow = 0;
+  let maxSeen = 0;
+  const revoked = [];
+  const resolvers = new Map();
+
+  const mgr = createAudioPrefetchManager({
+    maxCache: 3,
+    lookahead: 5,
+    maxConcurrent: 2,
+    onRevoke: (entry) => revoked.push(entry.url),
+    fetchFn: ({ id }) => new Promise((resolve) => {
+      calls++;
+      activeNow++;
+      if (activeNow > maxSeen) maxSeen = activeNow;
+      resolvers.set(id, () => {
+        activeNow--;
+        resolve({ url: `blob:${id}`, words: [] });
+      });
+    })
+  });
+
+  // Warm 5 tasks — maxConcurrent must stay <= 2
+  const scheduled = mgr.warm([
+    { key: 'k1', params: { id: '1' } },
+    { key: 'k2', params: { id: '2' } },
+    { key: 'k3', params: { id: '3' } },
+    { key: 'k4', params: { id: '4' } },
+    { key: 'k5', params: { id: '5' } }
+  ]);
+  assert.equal(scheduled, 5);
+  await Promise.resolve();
+  assert.equal(activeNow, 2, 'Should run at most 2 background fetches concurrently');
+  assert.equal(calls, 2);
+
+  // Calling get() on an in-flight key MUST reuse the exact same request (no duplicate call!)
+  const p1a = mgr.get('k1', { id: '1' });
+  const p1b = mgr.get('k1', { id: '1' });
+  assert.equal(p1a, p1b);
+  assert.equal(calls, 2, 'inFlight deduplication must prevent duplicate fetchFn calls');
+
+  // Drain all 5 tasks
+  while (resolvers.size > 0) {
+    const [id, done] = resolvers.entries().next().value;
+    resolvers.delete(id);
+    if (id === '1') mgr.setPinned('k1'); // Pin k1 before eviction pressure hits!
+    done();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  await p1a;
+  assert.equal(maxSeen, 2, 'Peak concurrency must never exceed maxConcurrent=2');
+  assert.equal(mgr.has('k1'), true, 'Pinned key k1 must survive LRU eviction');
+  assert.equal(mgr.cacheSize(), 3, 'Cache must stay capped at maxCache=3');
+  assert.ok(revoked.includes('blob:2'), 'Oldest unpinned key k2 should be revoked');
+  assert.ok(!revoked.includes('blob:1'), 'Pinned key k1 must never be revoked');
+  assert.equal(mgr.cachedCount(['k1', 'k4', 'k5', 'k2']), 3);
+
+  mgr.clear();
+  assert.equal(mgr.cacheSize(), 0);
+}
+
+// 12. autoNextChapter & provider persist cleanly; legacy androidSource:'native' maps to provider:'device'
+{
+  const prevLS = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(String(k), String(v)); },
+    removeItem: (k) => { store.delete(String(k)); }
+  };
+  try {
+    assert.equal(loadTtsPrefs().autoNextChapter, true);
+    assert.equal(loadTtsPrefs().provider, 'edge');
+    saveTtsPrefs({ autoNextChapter: false, provider: 'google' });
+    saveTtsPrefs({ speed: 1.25 });
+    assert.equal(loadTtsPrefs().autoNextChapter, false);
+    assert.equal(loadTtsPrefs().provider, 'google');
+    assert.equal(loadTtsPrefs().speed, 1.25);
+    // Legacy record without explicit provider
+    store.set('ttv.ttsPrefs', JSON.stringify({ androidSource: 'native' }));
+    assert.equal(loadTtsPrefs().provider, 'device');
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+}
+
+// 13. Media session signature deduplicates identical updates (prevents 60fps bridge spam)
+{
+  const s1 = buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện A', subtitle: 'Đoạn 1/10' });
+  const s2 = buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện A', subtitle: 'Đoạn 1/10' });
+  assert.equal(s1, s2);
+  assert.notEqual(s1, buildTtsMediaSignature({ active: true, playing: false, title: 'Truyện A', subtitle: 'Đoạn 1/10' }));
+  assert.notEqual(s1, buildTtsMediaSignature({ active: false, playing: true, title: 'Truyện A', subtitle: 'Đoạn 1/10' }));
+  assert.notEqual(s1, buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện B', subtitle: 'Đoạn 1/10' }));
+  assert.notEqual(s1, buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện A', subtitle: 'Đoạn 2/10' }));
 }
 
 console.log('TTS_MODES_TEST_OK');

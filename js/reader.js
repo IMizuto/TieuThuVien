@@ -680,6 +680,20 @@ export function createReader({
     return false;
   }
 
+  async function advanceChapterForTts() {
+    if (!active) return false;
+    if (active.mode === 'pdf') {
+      if ((active.pageNum || 1) < (active.numPages || 1)) {
+        await active.renderPdfPage?.((active.pageNum || 1) + 1);
+        return true;
+      }
+      return false;
+    }
+    if (!canMoveSection('next')) return false;
+    await triggerSectionMove('next');
+    return true;
+  }
+
   /** Detect clean single-tap (no selection, no link/button, no drag) to toggle HUD */
   function attachTapToggle(targetDoc) {
     let downX = 0;
@@ -3328,12 +3342,13 @@ export function createReader({
     }
   });
 
-  // Hybrid TTS controller (#218 mini player + #007 morph + #476 karaoke)
+  // Hybrid TTS controller (#218 mini player + #007 morph + #474 glass glow + #416 tabs + #018 stepper + #013 switch)
   tts = createTtsController({
     getActiveBook: () => active,
     getCurrentDocContext: () => active?.currentDocCtx || null,
     getChapterRef: () => bilingual?.getActiveChapterRef?.() || null,
     getPdfPageText: () => (active?.getPdfCurrentText ? active.getPdfCurrentText() : Promise.resolve('')),
+    goNextChapter: advanceChapterForTts,
     onActiveChange: (isActive) => {
       btnTts?.classList.toggle('is-active', Boolean(isActive));
     },

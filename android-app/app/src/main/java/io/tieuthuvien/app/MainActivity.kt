@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -71,6 +72,13 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
     private var latestUpdateInfo: UpdateInfo? = null
     private var isUpdateBusy: Boolean = false
     private var waitingInstallPermission: Boolean = false
+    @Volatile
+    private var ttsBackgroundActive: Boolean = false
+    private var notificationPermAsked: Boolean = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* best-effort notification permission for lock-screen controls */ }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingSave: PendingSave? = null
@@ -188,6 +196,9 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
 
         nativeTts = NativeTtsManager(this) { detail ->
             dispatchJsEvent(EVENT_TTS, detail)
+        }
+        TtsPlaybackService.actionListener = { action ->
+            dispatchJsEvent(EVENT_TTS_MEDIA_ACTION, JSONObject().put("action", action))
         }
         updater = Updater(this)
         androidBridge = TtvAndroidBridge(this)
@@ -565,6 +576,72 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    override fun onGoogleTtsSynthesize(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val res = NativeHttpBridge.fetchGoogleTts(
+                        text = obj.optString("text"),
+                        lang = obj.optString("lang", "vi")
+                    )
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("audioBase64", res.audioBase64)
+                        .put("mime", res.mime)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu Google TTS không hợp lệ")
+                } catch (e: Exception) {
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không kết nối được tới Google TTS"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_GOOGLE_TTS_RESULT, resultJson)
+        }
+    }
+
+    override fun onTtsMediaSessionUpdate(payloadJson: String) {
+        val obj = try {
+            JSONObject(payloadJson)
+        } catch (_: Exception) {
+            return
+        }
+        val active = obj.optBoolean("active", false)
+        val playing = obj.optBoolean("playing", false)
+        val title = obj.optString("title", "")
+        val subtitle = obj.optString("subtitle", "")
+        ttsBackgroundActive = active && playing
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (active) {
+                if (
+                    playing &&
+                    !notificationPermAsked &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermAsked = true
+                    try {
+                        notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    } catch (_: Exception) {
+                    }
+                }
+                TtsPlaybackService.update(this, playing, title, subtitle)
+            } else {
+                TtsPlaybackService.stop(this)
+            }
+        }
+    }
+
     override fun onWebDavRequest(requestId: String, payloadJson: String) {
         activityScope.launch {
             val resultJson = withContext(Dispatchers.IO) {
@@ -723,8 +800,14 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                             }
                         }
                     }
+                    val responseMode = obj.optString("responseMode", "text")
                     val resp = NativeHttpBridge.postLlm(
-                        NativeHttpBridge.LlmRequest(url = url, headers = headersMap, body = bodyStr)
+                        NativeHttpBridge.LlmRequest(
+                            url = url,
+                            headers = headersMap,
+                            body = bodyStr,
+                            responseMode = responseMode
+                        )
                     )
                     JSONObject()
                         .put("requestId", requestId)
@@ -733,6 +816,8 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                         .put("contentType", resp.contentType)
                         .put("retryAfter", resp.retryAfter)
                         .put("body", resp.body)
+                        .put("bodyBase64", resp.bodyBase64)
+                        .put("isBinary", resp.isBinary)
                 } catch (e: IllegalArgumentException) {
                     JSONObject()
                         .put("requestId", requestId)
@@ -939,12 +1024,20 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                 "(function(){try{if(typeof window.__ttvFlushReadState==='function')window.__ttvFlushReadState();}catch(e){}})()",
                 null
             )
-            webView.onPause()
+            if (ttsBackgroundActive) {
+                // Keep WebView timers alive so pooled <audio> & prefetch keep advancing while screen is off
+                webView.resumeTimers()
+            } else {
+                webView.onPause()
+            }
         }
         super.onPause()
     }
 
     override fun onDestroy() {
+        ttsBackgroundActive = false
+        TtsPlaybackService.actionListener = null
+        TtsPlaybackService.stop(this)
         activityScope.cancel()
         pendingSave?.tempFile?.delete()
         pendingSave = null
@@ -972,6 +1065,8 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_LLM_RESULT = "ttv-native-llm-result"
         private const val EVENT_TTS = "ttv-native-tts"
         private const val EVENT_EDGE_TTS_RESULT = "ttv-native-edge-tts-result"
+        private const val EVENT_GOOGLE_TTS_RESULT = "ttv-native-gtts-result"
+        private const val EVENT_TTS_MEDIA_ACTION = "ttv-native-tts-media"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"
         private const val MAX_EXPORT_BYTES = 64 * 1024 * 1024

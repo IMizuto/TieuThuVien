@@ -34,7 +34,7 @@ import zlib
 from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent
 HOST = os.environ.get("TTV_HOST", "127.0.0.1")
@@ -67,8 +67,12 @@ SOURCE_TIMEOUT_SEC = 20
 SOURCE_MAX_REDIRECTS = 5
 ALLOWED_SOURCE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 MAX_LLM_REQ_BYTES = 2 * 1024 * 1024
-MAX_LLM_RESP_BYTES = 4 * 1024 * 1024
+MAX_LLM_RESP_BYTES = 8 * 1024 * 1024
 LLM_PROXY_TIMEOUT_SEC = 90
+GOOGLE_TTS_LANGS = {"vi", "en", "zh-CN", "ja", "ko", "fr", "de", "es", "ru"}
+MAX_GOOGLE_TTS_CHARS = 200
+MAX_GOOGLE_TTS_BYTES = 1 * 1024 * 1024
+GOOGLE_TTS_TIMEOUT_SEC = 15
 LLM_ALLOWED_HEADERS = {
     "authorization": "Authorization",
     "x-title": "X-Title",
@@ -963,8 +967,68 @@ def _sanitize_llm_headers(headers_in: object) -> dict[str, str]:
     return out
 
 
-def _proxy_llm_post(url_str: str, headers_in: object, body_str: str) -> dict:
-    """Stateless zero-log HTTPS POST forwarder for OpenAI-compatible/LLM APIs (no redirects)."""
+def _normalize_google_tts_lang(raw: str | None) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return "vi"
+    low = s.lower()
+    if low == "vi" or low.startswith("vi-"):
+        return "vi"
+    if low in ("zh", "zh-cn", "zh-tw", "zh-hk", "cmn") or low.startswith("zh-"):
+        return "zh-CN"
+    if low == "en" or low.startswith("en-"):
+        return "en"
+    if low == "ja" or low.startswith("ja-"):
+        return "ja"
+    if low == "ko" or low.startswith("ko-"):
+        return "ko"
+    for code in GOOGLE_TTS_LANGS:
+        if low == code.lower():
+            return code
+    return "vi"
+
+
+def _fetch_google_tts(text: str, lang: str = "vi") -> tuple[str, str]:
+    """Stateless zero-log HTTPS GET to hardcoded translate.googleapis.com (no SSRF)."""
+    clean = str(text or "").strip()
+    if not clean or not HAS_WORD_RE.search(clean):
+        raise ValueError("Thiếu nội dung chữ đọc được")
+    if len(clean) > MAX_GOOGLE_TTS_CHARS:
+        raise ValueError(f"Đoạn văn Google TTS quá dài (tối đa {MAX_GOOGLE_TTS_CHARS} ký tự)")
+
+    tl = _normalize_google_tts_lang(lang)
+    host = "translate.googleapis.com"
+    port = 443
+    path = f"/translate_tts?ie=UTF-8&client=gtx&tl={tl}&q={quote(clean, safe='')}"
+    pinned_ip = _resolve_public_source_ip(host, port)
+    ctx = ssl.create_default_context()
+    conn = _PinnedHTTPSConnection(host, port, pinned_ip, GOOGLE_TTS_TIMEOUT_SEC, ctx)
+    try:
+        conn.request("GET", path, headers={
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "audio/mpeg, audio/*",
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        })
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"Google TTS trả HTTP {resp.status}")
+        ct = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+        raw = resp.read(MAX_GOOGLE_TTS_BYTES + 1)
+        if len(raw) > MAX_GOOGLE_TTS_BYTES:
+            raise OverflowError("Âm thanh Google TTS vượt quá giới hạn 1 MB")
+        if len(raw) < 128 or not ct.startswith("audio/"):
+            raise RuntimeError("Phản hồi Google TTS không phải âm thanh hợp lệ")
+        return base64.b64encode(raw).decode("ascii"), (ct or "audio/mpeg")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _proxy_llm_post(url_str: str, headers_in: object, body_str: str, response_mode: str = "text") -> dict:
+    """Stateless zero-log HTTPS POST forwarder for OpenAI-compatible/LLM & TTS APIs (no redirects)."""
     host, port, path, pinned_ip = _validate_llm_target(url_str)
     body_bytes = body_str.encode("utf-8")
     if len(body_bytes) <= 0:
@@ -972,9 +1036,10 @@ def _proxy_llm_post(url_str: str, headers_in: object, body_str: str) -> dict:
     if len(body_bytes) > MAX_LLM_REQ_BYTES:
         raise OverflowError("Nội dung yêu cầu AI vượt quá 2 MB")
 
+    want_b64 = str(response_mode or "text").strip().lower() == "base64"
     out_headers = {
         "User-Agent": "TieuThuVien/3.0",
-        "Accept": "application/json",
+        "Accept": "audio/mpeg, audio/wav, audio/*, application/json" if want_b64 else "application/json",
         "Accept-Encoding": "identity",
         "Content-Type": "application/json",
         "Connection": "close",
@@ -989,12 +1054,24 @@ def _proxy_llm_post(url_str: str, headers_in: object, body_str: str) -> dict:
         resp = conn.getresponse()
         raw_resp = resp.read(MAX_LLM_RESP_BYTES + 1)
         if len(raw_resp) > MAX_LLM_RESP_BYTES:
-            raise OverflowError("Phản hồi từ nguồn AI vượt quá 4 MB")
+            raise OverflowError("Phản hồi từ nguồn AI vượt quá 8 MB")
+        content_type = resp.getheader("Content-Type") or ""
+        retry_after = resp.getheader("Retry-After") or ""
+        if 200 <= resp.status < 300 and (want_b64 or content_type.strip().lower().startswith("audio/")):
+            return {
+                "ok": True,
+                "status": resp.status,
+                "contentType": content_type,
+                "retryAfter": retry_after,
+                "isBinary": True,
+                "bodyBase64": base64.b64encode(raw_resp).decode("ascii"),
+                "body": "",
+            }
         return {
             "ok": True,
             "status": resp.status,
-            "contentType": resp.getheader("Content-Type") or "",
-            "retryAfter": resp.getheader("Retry-After") or "",
+            "contentType": content_type,
+            "retryAfter": retry_after,
             "body": raw_resp.decode("utf-8", errors="replace"),
         }
     finally:
@@ -1177,6 +1254,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 "app": "Tieu Thu Vien",
                 "python": platform.python_version(),
                 "edge_tts": has_module("edge_tts"),
+                "google_tts": True,
                 "rapidocr": has_module("rapidocr_onnxruntime") or has_module("rapidocr"),
                 "cbr_tool": cbr_kind,
                 "webdav_proxy": True,
@@ -1584,6 +1662,7 @@ class TTVHandler(SimpleHTTPRequestHandler):
                 url_str=str(req.get("url") or ""),
                 headers_in=req.get("headers"),
                 body_str=body_str,
+                response_mode=str(req.get("responseMode") or "text"),
             )
             self._send_json(200, result)
         except PermissionError as exc:
@@ -1597,6 +1676,43 @@ class TTVHandler(SimpleHTTPRequestHandler):
         except (OSError, TimeoutError, http.client.HTTPException):
             # Intentionally never echo target URL, API key, or body
             self._send_json(502, {"ok": False, "error": "Không kết nối được tới máy chủ AI"})
+
+    def _handle_google_tts_post(self) -> None:
+        """Stateless zero-log Google Translate TTS endpoint on 127.0.0.1."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_TTS_BODY:
+            self._send_json(400, {"ok": False, "error": "Kích thước dữ liệu không hợp lệ"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON không hợp lệ"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+        try:
+            audio_b64, mime = _fetch_google_tts(
+                text=str(body.get("text") or ""),
+                lang=str(body.get("lang") or "vi"),
+            )
+            self._send_json(200, {
+                "ok": True,
+                "mime": mime,
+                "audioBase64": audio_b64,
+                "words": [],
+            })
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+        except OverflowError as exc:
+            self._send_json(413, {"ok": False, "error": str(exc)})
+        except ssl.SSLError:
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi kết nối Google TTS"})
+        except (PermissionError, RuntimeError, OSError, TimeoutError, http.client.HTTPException) as exc:
+            self._send_json(502, {"ok": False, "error": f"Google TTS lỗi: {exc}"})
 
     def do_POST(self) -> None:
         if not self._check_local_host() or not self._check_api_origin():
@@ -1613,6 +1729,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
         if clean_path == "/api/llm/proxy":
             self._handle_llm_proxy_post()
+            return
+        if clean_path == "/api/tts/google":
+            self._handle_google_tts_post()
             return
         if clean_path == "/api/ocr":
             self._handle_ocr_post()
@@ -1685,9 +1804,14 @@ class TTVHandler(SimpleHTTPRequestHandler):
         })
 
     def log_message(self, format: str, *args) -> None:
-        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV, external source, or LLM proxy calls/URLs
+        # Zero-log compliance (Luật 91/2025/QH15): never log WebDAV, external source, LLM proxy, or Google TTS calls
         path = str(self.path or "")
-        if path.startswith("/api/webdav/") or path.startswith("/api/source/") or path.startswith("/api/llm/"):
+        if (
+            path.startswith("/api/webdav/")
+            or path.startswith("/api/source/")
+            or path.startswith("/api/llm/")
+            or path.startswith("/api/tts/google")
+        ):
             return
         sys.stdout.write(f"[TTV] {self.address_string()} - {format % args}\n")
 

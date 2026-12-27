@@ -8,6 +8,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -41,8 +42,13 @@ object NativeHttpBridge {
     const val TIMEOUT_MS = 20_000
     const val MAX_REDIRECTS = 5
     const val MAX_LLM_REQ_BYTES = 2 * 1024 * 1024
-    const val MAX_LLM_RESP_BYTES = 4 * 1024 * 1024
+    const val MAX_LLM_RESP_BYTES = 8 * 1024 * 1024
     const val LLM_TIMEOUT_MS = 90_000
+    const val MAX_GOOGLE_TTS_CHARS = 200
+    const val MAX_GOOGLE_TTS_BYTES = 1 * 1024 * 1024
+    const val GOOGLE_TTS_TIMEOUT_MS = 15_000
+
+    private val GOOGLE_TTS_LANGS = setOf("vi", "en", "zh-CN", "ja", "ko", "fr", "de", "es", "ru")
 
     private val LLM_ALLOWED_HEADERS = mapOf(
         "authorization" to "Authorization",
@@ -132,14 +138,22 @@ object NativeHttpBridge {
     data class LlmRequest(
         val url: String,
         val headers: Map<String, String> = emptyMap(),
-        val body: String
+        val body: String,
+        val responseMode: String = "text"
     )
 
     data class LlmResponse(
         val status: Int,
         val contentType: String,
         val retryAfter: String,
-        val body: String
+        val body: String,
+        val bodyBase64: String = "",
+        val isBinary: Boolean = false
+    )
+
+    data class GoogleTtsResult(
+        val audioBase64: String,
+        val mime: String
     )
 
     data class RawHttpResponse(
@@ -484,6 +498,7 @@ object NativeHttpBridge {
         if (bodyBytes.size > MAX_LLM_REQ_BYTES) {
             throw IllegalArgumentException("Nội dung yêu cầu AI vượt quá 2 MB")
         }
+        val wantBase64 = req.responseMode.equals("base64", ignoreCase = true)
         val safeHeaders = sanitizeLlmHeaders(req.headers)
         val addresses = resolveAndValidatePublicAddresses(target.host)
         val candidates = addresses
@@ -530,7 +545,7 @@ object NativeHttpBridge {
             sb.append("POST ").append(target.rawPathAndQuery).append(" HTTP/1.1\r\n")
             sb.append("Host: ").append(hostHeader).append("\r\n")
             sb.append("User-Agent: TieuThuVien-Android/1.0 (Local-First Reader)\r\n")
-            sb.append("Accept: application/json\r\n")
+            sb.append(if (wantBase64) "Accept: audio/mpeg, audio/wav, audio/*, application/json\r\n" else "Accept: application/json\r\n")
             sb.append("Accept-Encoding: identity\r\n")
             sb.append("Content-Type: application/json\r\n")
             sb.append("Content-Length: ").append(bodyBytes.size).append("\r\n")
@@ -546,11 +561,115 @@ object NativeHttpBridge {
             out.flush()
 
             val raw = parseRawHttpResponse(tls.getInputStream(), MAX_LLM_RESP_BYTES)
-            return LlmResponse(
-                status = raw.status,
-                contentType = raw.contentType,
-                retryAfter = raw.retryAfter,
-                body = String(raw.rawBytes, StandardCharsets.UTF_8)
+            val isBin = raw.status in 200..299 && (
+                wantBase64 || raw.contentType.lowercase(Locale.ROOT).startsWith("audio/")
+            )
+            return if (isBin) {
+                LlmResponse(
+                    status = raw.status,
+                    contentType = raw.contentType,
+                    retryAfter = raw.retryAfter,
+                    body = "",
+                    bodyBase64 = NativeHttpIo.encodeBase64(raw.rawBytes),
+                    isBinary = true
+                )
+            } else {
+                LlmResponse(
+                    status = raw.status,
+                    contentType = raw.contentType,
+                    retryAfter = raw.retryAfter,
+                    body = String(raw.rawBytes, StandardCharsets.UTF_8)
+                )
+            }
+        }
+    }
+
+    fun normalizeGoogleTtsLang(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return "vi"
+        val low = s.lowercase(Locale.ROOT)
+        return when {
+            low == "vi" || low.startsWith("vi-") -> "vi"
+            low in setOf("zh", "zh-cn", "zh-tw", "zh-hk", "cmn") || low.startsWith("zh-") -> "zh-CN"
+            low == "en" || low.startsWith("en-") -> "en"
+            low == "ja" || low.startsWith("ja-") -> "ja"
+            low == "ko" || low.startsWith("ko-") -> "ko"
+            else -> GOOGLE_TTS_LANGS.firstOrNull { it.equals(s, ignoreCase = true) } ?: "vi"
+        }
+    }
+
+    /**
+     * Stateless, zero-log HTTPS GET to hardcoded translate.googleapis.com for Google Translate TTS.
+     */
+    fun fetchGoogleTts(text: String, lang: String = "vi"): GoogleTtsResult {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            throw IllegalArgumentException("Thiếu nội dung chữ đọc được")
+        }
+        if (clean.length > MAX_GOOGLE_TTS_CHARS) {
+            throw IllegalArgumentException("Đoạn văn Google TTS quá dài (tối đa $MAX_GOOGLE_TTS_CHARS ký tự)")
+        }
+        val tl = normalizeGoogleTtsLang(lang)
+        val encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val host = "translate.googleapis.com"
+        val port = 443
+        val path = "/translate_tts?ie=UTF-8&client=gtx&tl=$tl&q=$encoded"
+        val addresses = resolveAndValidatePublicAddresses(host)
+        val candidates = addresses
+            .sortedBy { if (it is Inet4Address) 0 else 1 }
+            .take(3)
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        var lastError: IOException? = null
+        var socket: SSLSocket? = null
+
+        for (addr in candidates) {
+            val candidateSocket = factory.createSocket() as SSLSocket
+            try {
+                candidateSocket.soTimeout = GOOGLE_TTS_TIMEOUT_MS
+                val params = candidateSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                params.serverNames = listOf(SNIHostName(host))
+                candidateSocket.sslParameters = params
+                candidateSocket.connect(InetSocketAddress(addr, port), GOOGLE_TTS_TIMEOUT_MS)
+                candidateSocket.startHandshake()
+                socket = candidateSocket
+                break
+            } catch (_: SSLException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                throw IOException("Lỗi chứng chỉ TLS/SSL khi kết nối Google TTS")
+            } catch (ex: IOException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                lastError = ex
+            }
+        }
+
+        val connectedSocket = socket
+            ?: throw IOException("Không thể kết nối tới Google TTS", lastError)
+
+        connectedSocket.use { tls ->
+            val sb = StringBuilder(256)
+            sb.append("GET ").append(path).append(" HTTP/1.1\r\n")
+            sb.append("Host: ").append(host).append("\r\n")
+            sb.append("User-Agent: Mozilla/5.0\r\n")
+            sb.append("Accept: audio/mpeg, audio/*\r\n")
+            sb.append("Accept-Encoding: identity\r\n")
+            sb.append("Connection: close\r\n\r\n")
+
+            val out = tls.getOutputStream()
+            out.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
+            out.flush()
+
+            val raw = parseRawHttpResponse(tls.getInputStream(), MAX_GOOGLE_TTS_BYTES)
+            if (raw.status != 200) {
+                throw IOException("Google TTS trả HTTP ${raw.status}")
+            }
+            val mime = raw.contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
+            if (raw.rawBytes.size < 128 || !mime.startsWith("audio/")) {
+                throw IOException("Phản hồi Google TTS không phải âm thanh hợp lệ")
+            }
+            return GoogleTtsResult(
+                audioBase64 = NativeHttpIo.encodeBase64(raw.rawBytes),
+                mime = if (mime.isNotEmpty()) mime else "audio/mpeg"
             )
         }
     }

@@ -47,6 +47,7 @@ $requiredChecks = @(
     'js\book-studio.js',
     'js\batch-translate.js',
     'js\book-studio-ui.js',
+    'js\tts-providers.js',
     'js\mangadex.js',
     'js\comic-translate.js',
     'data\hanviet-core.json',

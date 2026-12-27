@@ -19,6 +19,8 @@ class TtvAndroidBridge(private val host: Host) {
         fun onTtsStop()
         fun onOpenTtsSettings(): Boolean
         fun onEdgeTtsSynthesize(requestId: String, payloadJson: String)
+        fun onGoogleTtsSynthesize(requestId: String, payloadJson: String)
+        fun onTtsMediaSessionUpdate(payloadJson: String)
         fun onWebDavRequest(requestId: String, payloadJson: String)
         fun onSourceFetch(requestId: String, payloadJson: String)
         fun onSourceFetchImage(requestId: String, payloadJson: String)
@@ -79,6 +81,16 @@ class TtvAndroidBridge(private val host: Host) {
     @JavascriptInterface
     fun edgeTtsSynthesize(requestId: String, payloadJson: String) {
         host.onEdgeTtsSynthesize(requestId, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun googleTtsSynthesize(requestId: String, payloadJson: String) {
+        host.onGoogleTtsSynthesize(requestId, payloadJson)
+    }
+
+    @JavascriptInterface
+    fun ttsMediaSessionUpdate(payloadJson: String) {
+        host.onTtsMediaSessionUpdate(payloadJson)
     }
 
     @JavascriptInterface

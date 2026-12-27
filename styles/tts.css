@@ -4,6 +4,10 @@
  *   - #476 Read aloud (word-by-word karaoke fill + progress underline)
  *   - #218 Dockable mini player bar
  *   - #007 Play–pause morph button + outer progress ring
+ *   - #474 Glass music player (ambient glow + equalizer bars)
+ *   - #416 Tabs (jelly sliding segmented thumb)
+ *   - #018 Rolling quantity stepper (speed & pitch steppers with boundary shake)
+ *   - #013 Stretchy switch (auto-next chapter toggle)
  */
 
 /* ---- Active paragraph highlight inside main document (TXT / MD / HTML) ---- */
@@ -35,13 +39,78 @@
   border-radius: var(--radius-card);
   background: var(--bg-glass);
   border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-tab);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-page) 68%, transparent), var(--shadow-tab);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
   color: var(--ink);
   overflow: hidden;
+  isolation: isolate;
   transform: translateX(-50%) translateY(0);
   transition: transform 0.34s var(--ease-spring), opacity 0.2s var(--ease-standard), width 0.28s var(--ease-standard);
+}
+
+/* ---- #474 Ambient Glass Glow & Equalizer ---- */
+.u474-gl {
+  position: absolute;
+  inset: -30px -10px;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(closest-side at 20% 25%, color-mix(in srgb, var(--accent) 26%, transparent), transparent),
+    radial-gradient(closest-side at 82% 38%, color-mix(in srgb, var(--backdrop-ochre) 20%, transparent), transparent),
+    radial-gradient(closest-side at 52% 90%, color-mix(in srgb, var(--backdrop-moss) 22%, transparent), transparent);
+  opacity: 0.45;
+  transform: scale(0.94);
+  transition: opacity 0.6s var(--ease-standard), transform 0.8s var(--ease-spring);
+}
+
+.tts-player.is-playing .u474-gl {
+  opacity: 0.9;
+  transform: scale(1.04);
+  animation: u474-breathe 3.6s ease-in-out infinite;
+}
+
+@keyframes u474-breathe {
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.u474-eq {
+  flex: none;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.22s var(--ease-standard), transform 0.32s var(--ease-spring);
+}
+
+.u474-eq i {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: 50% 100%;
+  transform: scaleY(0.32);
+  animation: u474-eq 0.9s ease-in-out infinite;
+  animation-play-state: paused;
+}
+
+.u474-eq i:nth-child(2) { animation-delay: -0.3s; animation-duration: 0.72s; }
+.u474-eq i:nth-child(3) { animation-delay: -0.55s; animation-duration: 1.02s; }
+
+@keyframes u474-eq {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+.tts-player.is-playing .u474-eq {
+  opacity: 1;
+  transform: none;
+}
+
+.tts-player.is-playing .u474-eq i {
+  animation-play-state: running;
 }
 
 .tts-player[hidden] {
@@ -355,24 +424,40 @@ body.tts-open .reader-page {
   stroke-linejoin: round;
 }
 
-/* ---- Read-Mode Segmented Row, Voices & Prosody ---- */
+/* ---- #416 Jelly Read-Mode Segmented Row, Voices & Prosody ---- */
 .tts-mode-seg {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
+  gap: 2px;
   padding: 3px;
-  margin-bottom: 7px;
-  border-radius: 10px;
+  margin-bottom: 4px;
+  border-radius: 12px;
   background: var(--bg-well);
-  border: 1px solid var(--line-strong);
+  box-shadow: inset 0 0 0 1px var(--line-hairline);
+}
+
+.u416-th {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: var(--l, 3px);
+  right: var(--r, 3px);
+  border-radius: 9px;
+  background: var(--accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 32%, transparent);
+  pointer-events: none;
+  transition: left var(--tl, 0.44s) cubic-bezier(0.3, 1.25, 0.45, 1), right var(--tr, 0.44s) cubic-bezier(0.3, 1.25, 0.45, 1);
 }
 
 .tts-seg-btn {
+  position: relative;
+  z-index: 1;
   min-width: 0;
   height: 30px;
   padding: 0 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ink-secondary);
   font-family: var(--font-sans);
@@ -382,12 +467,16 @@ body.tts-open .reader-page {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: color 180ms ease;
 }
 
 .tts-seg-btn.is-on {
-  background: var(--accent);
   color: var(--accent-ink);
+}
+
+.tts-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .tts-opts,
@@ -398,8 +487,199 @@ body.tts-open .reader-page {
   gap: 6px;
 }
 
-.tts-express-row {
-  margin-top: 6px;
+.tts-tune-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* ---- #018 Compact Rolling Steppers (Speed & Pitch) ---- */
+.u018-step {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-page);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+.u018-step.is-muted {
+  opacity: 0.7;
+}
+
+.u018-step.is-shake {
+  animation: u018-no 0.38s var(--ease-standard);
+}
+
+@keyframes u018-no {
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(1px); }
+}
+
+.u018-b {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--bg-well);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.25s var(--ease-spring), background-color var(--dur-fast), opacity var(--dur-fast);
+}
+
+.u018-b.pl {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.u018-b:active {
+  transform: scale(0.86);
+}
+
+.u018-b[aria-disabled="true"] {
+  opacity: 0.35;
+}
+
+.u018-val {
+  min-width: 44px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.u018-val.is-roll-up {
+  animation: u018-roll-up 0.22s var(--ease-spring);
+}
+
+.u018-val.is-roll-down {
+  animation: u018-roll-down 0.22s var(--ease-spring);
+}
+
+@keyframes u018-roll-up {
+  0% { transform: translateY(8px); opacity: 0.2; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes u018-roll-down {
+  0% { transform: translateY(-8px); opacity: 0.2; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+/* ---- #013 Compact Stretchy Switch (Auto-next chapter) ---- */
+.u013-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+}
+
+.u013-lab {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.u013-sw {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--bg-well);
+  box-shadow: inset 0 1px 3px var(--line-strong), inset 0 0 0 1px var(--line-hairline);
+  cursor: pointer;
+  transition: background-color 0.28s var(--ease-standard), box-shadow 0.3s var(--ease-standard);
+}
+
+.u013-sw.is-on {
+  background: var(--accent);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ink) 18%, transparent), 0 4px 10px -4px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.u013-sw:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.u013-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--bg-page);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--ink) 22%, transparent);
+  transition: left 0.34s var(--ease-spring), width 0.2s var(--ease-standard);
+}
+
+.u013-sw.is-on .u013-knob {
+  left: 22px;
+}
+
+.u013-sw.is-stretch .u013-knob {
+  width: 26px;
+}
+
+.u013-sw.is-on.is-stretch .u013-knob {
+  left: 16px;
+}
+
+.u013-knob svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u013-x {
+  stroke: var(--ink-tertiary);
+  stroke-dasharray: 14;
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.22s var(--ease-standard) 0.08s;
+}
+
+.u013-v {
+  stroke: var(--accent);
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 0.26s var(--ease-standard);
+}
+
+.u013-sw.is-on .u013-x {
+  stroke-dashoffset: 14;
+  transition-delay: 0s;
+}
+
+.u013-sw.is-on .u013-v {
+  stroke-dashoffset: 0;
+  transition-delay: 0.1s;
 }
 
 .tts-select {
@@ -417,6 +697,10 @@ body.tts-open .reader-page {
 
 .tts-select--dst {
   flex: 1 1 130px;
+}
+
+.tts-select--provider {
+  flex: 1 1 100%;
 }
 
 .tts-select--engine {
@@ -501,8 +785,16 @@ body.tts-open .reader-page {
   cursor: pointer;
 }
 
-.tts-mini-meta strong {
-  display: block;
+.tts-mini-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tts-mini-title-row > span:first-child {
+  flex: 1;
+  min-width: 0;
   font-family: var(--font-serif);
   font-size: 13px;
   font-weight: 600;
@@ -521,6 +813,14 @@ body.tts-open .reader-page {
 @media (max-width: 420px) {
   .tts-full {
     padding: 10px 12px 13px;
+    gap: 8px;
+  }
+  .u018-val {
+    min-width: 38px;
+    padding: 0 3px;
+  }
+  .u013-inline {
+    margin-left: 0;
   }
   .u476-box {
     max-height: 88px;
@@ -535,7 +835,19 @@ body.tts-open .reader-page {
   .u007-ic,
   .u007-ic i,
   .u007-ring .pr,
+  .u474-gl,
+  .u474-eq,
+  .u474-eq i,
+  .u416-th,
+  .u018-step,
+  .u018-b,
+  .u018-val,
+  .u013-sw,
+  .u013-knob,
+  .u013-x,
+  .u013-v,
   .ttv-tts-active {
     transition: none !important;
+    animation: none !important;
   }
 }

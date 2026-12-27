@@ -375,5 +375,35 @@ class NativeHttpBridgeTest {
             val err = runCatching { NativeHttpBridge.postLlm(bad) }.exceptionOrNull()
             assertTrue("Expected IllegalArgumentException for ${bad.url}", err is IllegalArgumentException)
         }
+
+        // Default and explicit binary responseMode
+        val reqDefault = NativeHttpBridge.LlmRequest(url = "https://api.openai.com/v1/chat/completions", body = "{}")
+        assertEquals("text", reqDefault.responseMode)
+        val reqBinary = NativeHttpBridge.LlmRequest(
+            url = "https://api.openai.com/v1/audio/speech",
+            body = """{"input":"hi"}""",
+            responseMode = "base64"
+        )
+        assertEquals("base64", reqBinary.responseMode)
+    }
+
+    @Test
+    fun normalizesGoogleTtsLangAndValidatesInput() {
+        assertEquals("vi", NativeHttpBridge.normalizeGoogleTtsLang(null))
+        assertEquals("vi", NativeHttpBridge.normalizeGoogleTtsLang("vi-VN"))
+        assertEquals("zh-CN", NativeHttpBridge.normalizeGoogleTtsLang("zh"))
+        assertEquals("zh-CN", NativeHttpBridge.normalizeGoogleTtsLang("zh-TW"))
+        assertEquals("en", NativeHttpBridge.normalizeGoogleTtsLang("en-US"))
+        assertEquals("ja", NativeHttpBridge.normalizeGoogleTtsLang("ja-JP"))
+        assertEquals("ko", NativeHttpBridge.normalizeGoogleTtsLang("ko-KR"))
+        assertEquals("vi", NativeHttpBridge.normalizeGoogleTtsLang("unknown"))
+
+        assertTrue(runCatching { NativeHttpBridge.fetchGoogleTts("", "vi") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { NativeHttpBridge.fetchGoogleTts("   ", "vi") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(
+            runCatching {
+                NativeHttpBridge.fetchGoogleTts("a".repeat(NativeHttpBridge.MAX_GOOGLE_TTS_CHARS + 1), "vi")
+            }.exceptionOrNull() is IllegalArgumentException
+        )
     }
 }

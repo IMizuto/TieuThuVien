@@ -3,11 +3,25 @@
  * Gracefully falls back to browser Web Speech API when server.py is offline or fails.
  * Supports: TXT/MD/HTML, foliate-js chapter iframes, and PDF extracted page text.
  * Read modes: 'src' (bản gốc) | 'dst' (bản dịch .ttv-bi-dst) | 'both' (song ngữ xen kẽ).
- * Memory-safe for 8 GB RAM: prefetches at most 1 next paragraph, max 4 blob URLs in RAM.
+ * Memory-safe for 8 GB RAM: lookahead 3 paragraphs with inFlight deduplication, max 8 blob URLs in RAM, 2 pooled <audio> elements.
  */
 
-import { detectSourceLang, hashText } from './translate.js';
+import { detectSourceLang, hashText, getApiKey } from './translate.js';
 import { getTranslationsByChapter, isTransientTranslationText } from './db.js';
+import {
+  TTS_PROVIDERS,
+  TTS_PROVIDER_LABELS,
+  TTS_PROVIDER_BADGES,
+  GOOGLE_TTS_VOICES,
+  GEMINI_TTS_VOICES,
+  OPENAI_TTS_VOICES,
+  loadCustomTtsConfig,
+  buildGeminiTtsStylePrompt,
+  maskTtsErrorMessage,
+  synthesizeGoogleTts,
+  synthesizeGeminiTts,
+  synthesizeOpenAiTts
+} from './tts-providers.js';
 import {
   isAndroidApp,
   getAndroidTtsVoices,
@@ -18,18 +32,34 @@ import {
   androidTtsSpeak,
   androidTtsStop,
   openAndroidTtsSettings,
-  onAndroidTtsEvent
+  onAndroidTtsEvent,
+  updateAndroidTtsMediaSession,
+  onAndroidTtsMediaAction
 } from './android-bridge.js';
-
-const ANDROID_EDGE_ENGINE_ID = '__edge_neural__';
 
 const TTS_PREFS_KEY = 'ttv.ttsPrefs';
 const BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, blockquote, li';
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+const DEFAULT_PREFS = {
+  provider: 'edge',
+  voice: 'auto',
+  dstVoice: 'auto',
+  stylePreset: 'natural',
+  pitch: 0,
+  speed: 1,
+  readMode: 'src',
+  contextTone: true,
+  androidSource: 'edge',
+  autoNextChapter: true
+};
 export const READ_MODES = ['src', 'dst', 'both'];
 
 export function makeTtsChunkKey(text, voice, rate, pitch = '+0Hz') {
   return `${voice}|${rate}|${pitch}|${text.length}|${hashText(text)}`;
+}
+
+export function buildTtsMediaSignature({ active = false, playing = false, title = '', subtitle = '' } = {}) {
+  return `${active ? 1 : 0}|${playing ? 1 : 0}|${String(title || '').trim()}|${String(subtitle || '').trim()}`;
 }
 export const READ_MODE_LABELS = {
   src: 'Chỉ gốc',
@@ -163,17 +193,23 @@ export function normalizeTtsSpeed(rawSpeed, fallbackSpeed = 1) {
 export function loadTtsPrefs() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(TTS_PREFS_KEY) || '{}'); } catch (_) {}
-  const preset = getStylePreset(saved.stylePreset);
+  const preset = getStylePreset(saved.stylePreset || DEFAULT_PREFS.stylePreset);
   const rawPitch = saved.pitch !== undefined ? Number(saved.pitch) : preset.pitch;
+  const androidSource = saved.androidSource === 'native' ? 'native' : 'edge';
+  const provider = TTS_PROVIDERS.includes(saved.provider)
+    ? saved.provider
+    : (androidSource === 'native' ? 'device' : DEFAULT_PREFS.provider);
   return {
-    voice: saved.voice || 'auto',
-    dstVoice: saved.dstVoice || 'auto',
+    provider,
+    voice: saved.voice || DEFAULT_PREFS.voice,
+    dstVoice: saved.dstVoice || DEFAULT_PREFS.dstVoice,
     stylePreset: preset.id,
     pitch: Number.isFinite(rawPitch) ? Math.max(-30, Math.min(30, Math.round(rawPitch))) : 0,
     speed: saved.speed !== undefined ? normalizeTtsSpeed(saved.speed, preset.speed) : preset.speed,
-    readMode: READ_MODES.includes(saved.readMode) ? saved.readMode : 'src',
+    readMode: READ_MODES.includes(saved.readMode) ? saved.readMode : DEFAULT_PREFS.readMode,
     contextTone: saved.contextTone !== false,
-    androidSource: saved.androidSource === 'native' ? 'native' : 'edge'
+    androidSource,
+    autoNextChapter: saved.autoNextChapter !== false
   };
 }
 
@@ -255,9 +291,22 @@ function resolveVoiceForText(text, prefVoice) {
  * - Honors explicit `dstVoice`, or explicit `voice` when its language matches the translated item.
  */
 export function resolveVoiceForItem(item, prefs = {}) {
-  const text = String(item?.text || '');
+  const provider = prefs?.provider || 'edge';
   const prefVoice = prefs?.voice || 'auto';
   const prefDstVoice = prefs?.dstVoice || 'auto';
+  if (provider === 'google') {
+    if (item?.isDst) return prefDstVoice !== 'auto' ? prefDstVoice : (GOOGLE_TTS_VOICES.some((v) => v.id === prefVoice) ? prefVoice : 'auto');
+    return GOOGLE_TTS_VOICES.some((v) => v.id === prefVoice) ? prefVoice : 'auto';
+  }
+  if (provider === 'gemini') {
+    const pick = item?.isDst ? (prefDstVoice !== 'auto' ? prefDstVoice : prefVoice) : prefVoice;
+    return GEMINI_TTS_VOICES.some((v) => v.id === pick) ? pick : 'Kore';
+  }
+  if (provider === 'openai') {
+    const pick = item?.isDst ? (prefDstVoice !== 'auto' ? prefDstVoice : prefVoice) : prefVoice;
+    return (pick && pick !== 'auto') ? pick : 'alloy';
+  }
+  const text = String(item?.text || '');
   if (item?.isDst) {
     if (prefDstVoice && prefDstVoice !== 'auto') return prefDstVoice;
     const dstLang = detectSourceLang(text) || 'vi';
@@ -389,6 +438,195 @@ export function buildTtsQueueFromCached({
   return out;
 }
 
+export function mergeShortTtsItems(items = [], { minChars = 60, maxChars = 420 } = {}) {
+  const out = [];
+  for (const raw of Array.isArray(items) ? items : []) {
+    const text = String(raw?.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const isDst = Boolean(raw?.isDst);
+    const rawEls = Array.isArray(raw?.els) ? raw.els : (raw?.el ? [raw.el] : []);
+    const els = [];
+    for (const e of rawEls) {
+      if (e && !els.includes(e)) els.push(e);
+    }
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      Boolean(prev.isDst) === isDst &&
+      analyzeContextTone(prev.text).kind !== 'heading' &&
+      analyzeContextTone(text).kind !== 'heading' &&
+      (prev.text.length < minChars || text.length < minChars) &&
+      (prev.text.length + 1 + text.length <= maxChars)
+    ) {
+      prev.text = `${prev.text} ${text}`;
+      for (const e of els) {
+        if (!prev.els.includes(e)) prev.els.push(e);
+      }
+      prev.el = prev.els[0] || null;
+      continue;
+    }
+    out.push({
+      ...raw,
+      text,
+      isDst,
+      els,
+      el: els[0] || null
+    });
+  }
+  return out;
+}
+
+export function createAudioPrefetchManager({
+  fetchFn,
+  maxCache = 8,
+  lookahead = 3,
+  maxConcurrent = 2,
+  onRevoke = null,
+  onCached = null
+} = {}) {
+  const cache = new Map(); // key -> entry
+  const inFlight = new Map(); // key -> Promise
+  let bgQueue = []; // [{ key, params }]
+  let bgActive = 0;
+  let pinnedKey = '';
+  let epoch = 0;
+
+  function evictIfNeeded() {
+    while (cache.size > maxCache) {
+      let victimKey = null;
+      for (const k of cache.keys()) {
+        if (k !== pinnedKey) {
+          victimKey = k;
+          break;
+        }
+      }
+      if (victimKey === null) break;
+      const old = cache.get(victimKey);
+      cache.delete(victimKey);
+      try { onRevoke?.(old, victimKey); } catch (_) {}
+    }
+  }
+
+  function touchCache(key, entry) {
+    if (cache.has(key)) cache.delete(key);
+    cache.set(key, entry);
+    evictIfNeeded();
+  }
+
+  function setPinned(key) {
+    pinnedKey = key ? String(key) : '';
+  }
+
+  function has(key) {
+    return cache.has(key);
+  }
+
+  function peek(key) {
+    return cache.has(key) ? cache.get(key) : null;
+  }
+
+  function cachedCount(keys = []) {
+    let n = 0;
+    for (const k of keys) {
+      if (cache.has(k)) n++;
+    }
+    return n;
+  }
+
+  function get(key, params) {
+    if (cache.has(key)) {
+      const entry = cache.get(key);
+      touchCache(key, entry);
+      return Promise.resolve(entry);
+    }
+    if (inFlight.has(key)) {
+      return inFlight.get(key);
+    }
+    const myEpoch = epoch;
+    const p = Promise.resolve()
+      .then(() => fetchFn(params))
+      .then((entry) => {
+        if (myEpoch === epoch && entry) {
+          touchCache(key, entry);
+          try { onCached?.(key, entry); } catch (_) {}
+        } else if (myEpoch !== epoch && entry) {
+          try { onRevoke?.(entry, key); } catch (_) {}
+        }
+        return entry;
+      })
+      .finally(() => {
+        if (myEpoch === epoch && inFlight.get(key) === p) {
+          inFlight.delete(key);
+        }
+      });
+    inFlight.set(key, p);
+    return p;
+  }
+
+  function drainBg() {
+    const myEpoch = epoch;
+    while (bgActive < maxConcurrent && bgQueue.length > 0) {
+      const task = bgQueue.shift();
+      if (!task || cache.has(task.key) || inFlight.has(task.key)) continue;
+      bgActive++;
+      get(task.key, task.params)
+        .catch(() => {})
+        .finally(() => {
+          if (myEpoch === epoch) {
+            bgActive = Math.max(0, bgActive - 1);
+            drainBg();
+          }
+        });
+    }
+  }
+
+  function warm(tasks = []) {
+    const slice = Array.isArray(tasks) ? tasks.slice(0, Math.max(0, lookahead)) : [];
+    const nextQueue = [];
+    const seen = new Set();
+    let scheduled = 0;
+    for (const t of slice) {
+      if (!t?.key || seen.has(t.key)) continue;
+      seen.add(t.key);
+      if (cache.has(t.key) || inFlight.has(t.key)) continue;
+      nextQueue.push(t);
+      scheduled++;
+    }
+    bgQueue = nextQueue;
+    drainBg();
+    return scheduled;
+  }
+
+  function cancelBackground() {
+    bgQueue = [];
+  }
+
+  function clear() {
+    epoch++;
+    bgQueue = [];
+    bgActive = 0;
+    inFlight.clear();
+    pinnedKey = '';
+    cache.forEach((v, k) => {
+      try { onRevoke?.(v, k); } catch (_) {}
+    });
+    cache.clear();
+  }
+
+  return {
+    get,
+    warm,
+    has,
+    peek,
+    setPinned,
+    cachedCount,
+    inFlightCount: () => inFlight.size,
+    cacheSize: () => cache.size,
+    cancelBackground,
+    clear
+  };
+}
+
 function langCodeFromVoice(voice) {
   const m = String(voice || '').match(/^([a-z]{2}-[A-Z]{2})/);
   return m ? m[1] : 'vi-VN';
@@ -399,6 +637,7 @@ export function createTtsController({
   getCurrentDocContext,
   getChapterRef,
   getPdfPageText,
+  goNextChapter,
   onActiveChange,
   onToast
 }) {
@@ -413,15 +652,25 @@ export function createTtsController({
   const nextBtns = Array.from(document.querySelectorAll('[data-tts-next]'));
   const ringWraps = Array.from(document.querySelectorAll('[data-tts-ring]'));
 
+  const providerSelect = document.getElementById('tts-provider');
   const androidEngineSelect = document.getElementById('tts-android-engine');
   const voiceSelect = document.getElementById('tts-voice');
   const dstVoiceSelect = document.getElementById('tts-dst-voice');
   const androidSettingsBtn = document.getElementById('tts-android-settings');
   const presetSelect = document.getElementById('tts-preset');
+  const speedStepEl = document.getElementById('tts-speed-step');
+  const speedDecBtn = document.getElementById('tts-speed-dec');
   const speedBtn = document.getElementById('tts-speed');
+  const speedIncBtn = document.getElementById('tts-speed-inc');
+  const pitchStepEl = document.getElementById('tts-pitch-step');
+  const pitchDecBtn = document.getElementById('tts-pitch-dec');
   const pitchBtn = document.getElementById('tts-pitch');
+  const pitchIncBtn = document.getElementById('tts-pitch-inc');
+  const autoNextSwitch = document.getElementById('tts-auto-next');
   const contextToneBtn = document.getElementById('tts-context-tone');
   const modeBtn = document.getElementById('tts-mode');
+  const modeSegEl = document.getElementById('tts-mode-seg');
+  const modeThumbEl = document.getElementById('tts-mode-thumb');
   const modeSegBtns = Array.from(document.querySelectorAll('[data-tts-mode]'));
   const btnCollapse = document.getElementById('tts-collapse');
   const btnExpand = document.getElementById('tts-expand');
@@ -436,72 +685,189 @@ export function createTtsController({
   const HEALTH_RETRY_TTL_MS = 30_000;
   let availableVoices = FALLBACK_VOICES;
 
-  let queue = []; // [{ text, el, isDst }]
+  let queue = []; // [{ text, el, els, isDst }]
   let idx = 0;
   let playing = false;
   let paused = false;
   let loading = false;
   let engineUsed = 'edge'; // 'edge' | 'android' | 'webspeech'
-  let activeEl = null;
+  let activeParagraphEls = [];
   let activeAndroidUtteranceId = '';
   let androidUttSeq = 0;
   let currentPauseMs = 0;
   let nextItemTimer = null;
+  let autoResumeOnChapter = false;
+  let autoResumeFallbackTimer = null;
+  let autoNextStretchTimer = null;
+  let lastModeIdx = Math.max(0, READ_MODES.indexOf(prefs.readMode));
+  let thumbRafId = 0;
+  let lastMediaSig = '';
+  let webMediaSessionBound = false;
 
-  const audio = new Audio();
-  audio.preload = 'auto';
+  // Pool of 2 <audio> elements for gapless paragraph handoff
+  const audioPool = [new Audio(), new Audio()];
+  audioPool.forEach((a) => { a.preload = 'auto'; });
+  let activeSlot = 0;
+  let standbyKey = '';
+  const getActiveAudio = () => audioPool[activeSlot];
+  const getStandbyAudio = () => audioPool[1 - activeSlot];
+  function resetAudioEl(el) {
+    if (!el) return;
+    el.onloadedmetadata = null;
+    el.onended = null;
+    try { el.pause(); } catch (_) {}
+    el.removeAttribute('src');
+    try { el.load(); } catch (_) {}
+  }
 
   let currentWords = []; // [{ text, offsetMs, durationMs, span }]
   let currentDurationMs = 0;
   let rafId = 0;
-  let activeAbort = null;
-  let prefetchAbort = null;
-  let prefetchTimer = null;
 
-  // Tiny blob URL cache (max 4 entries to stay light on 8 GB RAM)
-  const blobCache = new Map(); // key -> { url, words }
-  function cachePut(key, entry) {
-    if (blobCache.has(key)) {
-      const old = blobCache.get(key);
-      if (old.url !== entry.url) URL.revokeObjectURL(old.url);
-      blobCache.delete(key);
+  async function synthesizeAudioRaw({ text, voice, rate, pitch, speed, toneKind, provider, signal }) {
+    const activeProvider = provider || prefs.provider || 'edge';
+    if (activeProvider === 'google') {
+      return synthesizeGoogleTts({ text, lang: voice, signal });
     }
-    blobCache.set(key, entry);
-    while (blobCache.size > 4) {
-      const oldestKey = blobCache.keys().next().value;
-      const oldest = blobCache.get(oldestKey);
-      URL.revokeObjectURL(oldest.url);
-      blobCache.delete(oldestKey);
+    if (activeProvider === 'gemini') {
+      const cfg = loadCustomTtsConfig();
+      const style = buildGeminiTtsStylePrompt(prefs.stylePreset, toneKind);
+      return synthesizeGeminiTts({
+        text,
+        voice,
+        model: cfg.geminiModel,
+        style,
+        apiKey: getApiKey('gemini'),
+        signal
+      });
     }
-  }
-  function cacheClear() {
-    blobCache.forEach((v) => URL.revokeObjectURL(v.url));
-    blobCache.clear();
+    if (activeProvider === 'openai') {
+      const cfg = loadCustomTtsConfig();
+      const apiKey = cfg.openaiBaseUrl
+        ? (getApiKey('custom') || getApiKey('openai'))
+        : getApiKey('openai');
+      return synthesizeOpenAiTts({
+        text,
+        voice: cfg.openaiCustomVoice || voice,
+        model: cfg.openaiModel,
+        speed: Number(speed) || prefs.speed || 1,
+        baseUrl: cfg.openaiBaseUrl,
+        apiKey,
+        signal
+      });
+    }
+    let data;
+    if (isAndroidApp() && hasAndroidEdgeTts()) {
+      data = await androidEdgeTtsSynthesize({ text, voice, rate, pitch, signal });
+    } else {
+      const res = await fetch('./api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ text, voice, rate, pitch })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    }
+    if (!data?.ok || !data?.audioBase64) throw new Error(data?.error || 'Lỗi audio rỗng');
+    const url = base64ToBlobUrl(data.audioBase64, data.mime || 'audio/mpeg');
+    return { url, words: Array.isArray(data.words) ? data.words : [] };
   }
 
-  function makeChunkKey(text, voice, rate, pitch = '+0Hz') {
-    return makeTtsChunkKey(text, voice, rate, pitch);
+  // Lookahead 3 paragraphs, inFlight deduplication, max 8 blob URLs in RAM (8 GB friendly)
+  const prefetch = createAudioPrefetchManager({
+    fetchFn: synthesizeAudioRaw,
+    maxCache: 8,
+    lookahead: 3,
+    maxConcurrent: 2,
+    onRevoke: (entry) => {
+      if (entry?.url) {
+        try { URL.revokeObjectURL(entry.url); } catch (_) {}
+      }
+    },
+    onCached: () => updateCounterText()
+  });
+
+  function isPooledAudioEngine(eng = engineUsed) {
+    return eng === 'edge' || eng === 'google' || eng === 'gemini' || eng === 'openai';
+  }
+
+  function providerVariantTag(provider = prefs.provider) {
+    if (provider === 'gemini') return loadCustomTtsConfig().geminiModel;
+    if (provider === 'openai') {
+      const cfg = loadCustomTtsConfig();
+      return `${cfg.openaiBaseUrl || 'openai'}|${cfg.openaiModel}|${cfg.openaiCustomVoice || ''}`;
+    }
+    return '';
+  }
+
+  function makeChunkKey(text, voice, rate, pitch = '+0Hz', provider = prefs.provider) {
+    const tag = providerVariantTag(provider);
+    return `${provider}|${tag}|${makeTtsChunkKey(text, voice, rate, pitch)}`;
+  }
+
+  function makeTaskForIndex(i) {
+    const item = queue[i];
+    if (!item) return null;
+    const provider = prefs.provider || 'edge';
+    const voice = resolveVoiceForItem(item, prefs);
+    const eff = getEffectiveProsody(prefs, item.text);
+    const { rateStr, pitchStr, speed, tone } = eff;
+    const key = makeChunkKey(item.text, voice, rateStr, pitchStr, provider);
+    return {
+      key,
+      params: { text: item.text, voice, rate: rateStr, pitch: pitchStr, speed, toneKind: tone?.kind || 'narration', provider }
+    };
+  }
+
+  function getReadyLookaheadCount(fromIdx = idx) {
+    const maxLook = (prefs.provider === 'gemini' || prefs.provider === 'openai') ? 2 : 3;
+    const keys = [];
+    for (let i = fromIdx + 1; i <= fromIdx + maxLook && i < queue.length; i++) {
+      const t = makeTaskForIndex(i);
+      if (t) keys.push(t.key);
+    }
+    return prefetch.cachedCount(keys);
+  }
+
+  function updateCounterText() {
+    const total = queue.length;
+    const humanIdx = total ? idx + 1 : 0;
+    if (!counterEl) return;
+    if (!total) {
+      counterEl.textContent = 'Sẵn sàng';
+      return;
+    }
+    const ready = isPooledAudioEngine() ? getReadyLookaheadCount(idx) : 0;
+    counterEl.textContent = ready > 0
+      ? `Đoạn ${humanIdx} / ${total} · sẵn ${ready}`
+      : `Đoạn ${humanIdx} / ${total}`;
+  }
+
+  function populateProviderSelect() {
+    if (!providerSelect) return;
+    providerSelect.replaceChildren();
+    TTS_PROVIDERS.forEach((pid) => {
+      const o = document.createElement('option');
+      o.value = pid;
+      o.textContent = TTS_PROVIDER_LABELS[pid] || pid;
+      providerSelect.append(o);
+    });
+    providerSelect.value = TTS_PROVIDERS.includes(prefs.provider) ? prefs.provider : 'edge';
   }
 
   function populateAndroidEngineSelect() {
     if (!androidEngineSelect) return;
-    if (!isAndroidApp()) {
+    if (!isAndroidApp() || prefs.provider !== 'device') {
       androidEngineSelect.hidden = true;
       return;
     }
-    const hasEdge = hasAndroidEdgeTts();
     const engines = getAndroidTtsEngines();
-    if (!hasEdge && !engines.length) {
+    if (!engines.length) {
       androidEngineSelect.hidden = true;
       return;
     }
     androidEngineSelect.replaceChildren();
-    if (hasEdge) {
-      const edgeOpt = document.createElement('option');
-      edgeOpt.value = ANDROID_EDGE_ENGINE_ID;
-      edgeOpt.textContent = 'Microsoft Edge Neural (Online · 22 giọng)';
-      androidEngineSelect.append(edgeOpt);
-    }
     const autoOpt = document.createElement('option');
     autoOpt.value = 'auto';
     autoOpt.textContent = 'Bộ đọc máy: Tự động (ưu tiên Google)';
@@ -514,16 +880,21 @@ export function createTtsController({
       if (e.active) activePkg = o.value;
       androidEngineSelect.append(o);
     });
-    androidEngineSelect.value = (hasEdge && prefs.androidSource === 'edge')
-      ? ANDROID_EDGE_ENGINE_ID
-      : activePkg;
+    androidEngineSelect.value = activePkg;
     androidEngineSelect.hidden = false;
   }
 
   async function probeVoices() {
+    populateProviderSelect();
+    if (prefs.provider === 'google' || prefs.provider === 'gemini' || prefs.provider === 'openai') {
+      if (androidEngineSelect) androidEngineSelect.hidden = true;
+      if (androidSettingsBtn) androidSettingsBtn.hidden = true;
+      populateVoiceSelect();
+      return true;
+    }
     if (isAndroidApp()) {
       populateAndroidEngineSelect();
-      if (hasAndroidEdgeTts() && prefs.androidSource === 'edge') {
+      if (prefs.provider === 'edge' && hasAndroidEdgeTts()) {
         serverHasEdge = true;
         edgeCheckedAt = Date.now();
         if (androidSettingsBtn) androidSettingsBtn.hidden = true;
@@ -535,8 +906,13 @@ export function createTtsController({
       edgeCheckedAt = Date.now();
       const nativeVoices = getAndroidTtsVoices();
       const hasVi = nativeVoices.some((v) => String(v?.lang || '').toLowerCase() === 'vi');
-      if (androidSettingsBtn) androidSettingsBtn.hidden = hasVi;
+      if (androidSettingsBtn) androidSettingsBtn.hidden = hasVi || prefs.provider !== 'device';
       availableVoices = nativeVoices;
+      populateVoiceSelect();
+      return false;
+    }
+    if (prefs.provider === 'device') {
+      if (androidSettingsBtn) androidSettingsBtn.hidden = true;
       populateVoiceSelect();
       return false;
     }
@@ -615,10 +991,27 @@ export function createTtsController({
     presetSelect.value = prefs.stylePreset || 'natural';
   }
 
+  function getVoicesForActiveProvider() {
+    if (prefs.provider === 'google') return GOOGLE_TTS_VOICES;
+    if (prefs.provider === 'gemini') return GEMINI_TTS_VOICES;
+    if (prefs.provider === 'openai') {
+      const custom = loadCustomTtsConfig().openaiCustomVoice;
+      return custom
+        ? [{ id: custom, lang: 'multi', label: `${custom} (Tùy chỉnh)`, multilingual: true, supportsPitch: false }, ...OPENAI_TTS_VOICES]
+        : OPENAI_TTS_VOICES;
+    }
+    return availableVoices;
+  }
+
   function populateVoiceSelect() {
+    populateProviderSelect();
     populatePresetSelect();
+    const list = getVoicesForActiveProvider();
     if (voiceSelect) {
-      fillGroupedVoiceOptions(voiceSelect, availableVoices, 'Tự động (theo ngôn ngữ)');
+      const autoLabel = prefs.provider === 'google'
+        ? 'Tự động (theo ngôn ngữ)'
+        : (prefs.provider === 'gemini' ? 'Mặc định (Kore)' : (prefs.provider === 'openai' ? 'Mặc định (Alloy)' : 'Tự động (theo ngôn ngữ)'));
+      fillGroupedVoiceOptions(voiceSelect, list, autoLabel);
       voiceSelect.value = prefs.voice;
       if (voiceSelect.value !== prefs.voice) {
         voiceSelect.value = 'auto';
@@ -626,8 +1019,8 @@ export function createTtsController({
       }
     }
     if (dstVoiceSelect) {
-      const viVoices = availableVoices.filter((v) => v && (v.lang === 'vi' || v.lang === 'multi' || v.multilingual));
-      fillGroupedVoiceOptions(dstVoiceSelect, viVoices.length ? viVoices : availableVoices, 'Giọng dịch: Tự động (Việt)');
+      const viVoices = list.filter((v) => v && (v.lang === 'vi' || v.lang === 'multi' || v.multilingual));
+      fillGroupedVoiceOptions(dstVoiceSelect, viVoices.length ? viVoices : list, 'Giọng dịch: Tự động');
       dstVoiceSelect.value = prefs.dstVoice;
       if (dstVoiceSelect.value !== prefs.dstVoice) {
         dstVoiceSelect.value = 'auto';
@@ -637,6 +1030,9 @@ export function createTtsController({
   }
 
   function selectedVoiceSupportsPitch() {
+    if (prefs.provider === 'google' || prefs.provider === 'gemini' || prefs.provider === 'openai') {
+      return false;
+    }
     const activeVoiceId = prefs.readMode === 'dst'
       ? (prefs.dstVoice !== 'auto' ? prefs.dstVoice : (prefs.voice !== 'auto' ? prefs.voice : 'vi-VN-HoaiMyNeural'))
       : (prefs.voice !== 'auto' ? prefs.voice : '');
@@ -647,6 +1043,108 @@ export function createTtsController({
     return true;
   }
 
+  function triggerStepRoll(el, dir) {
+    if (!el || isReducedMotion()) return;
+    el.classList.remove('is-roll-up', 'is-roll-down');
+    void el.offsetWidth;
+    el.classList.add(dir > 0 ? 'is-roll-up' : 'is-roll-down');
+  }
+
+  function triggerStepShake(stepEl) {
+    if (!stepEl || isReducedMotion()) return;
+    stepEl.classList.remove('is-shake');
+    void stepEl.offsetWidth;
+    stepEl.classList.add('is-shake');
+  }
+
+  function syncModeThumb(animate = true) {
+    if (!modeSegEl || !modeThumbEl || !modeSegBtns.length) return;
+    const activeIdx = Math.max(0, modeSegBtns.findIndex((b) => b.dataset.ttsMode === prefs.readMode));
+    const btn = modeSegBtns[activeIdx];
+    const width = modeSegEl.clientWidth;
+    if (!btn || !width) return;
+    const dir = activeIdx >= lastModeIdx ? 1 : -1;
+    lastModeIdx = activeIdx;
+    if (!animate || isReducedMotion()) {
+      modeThumbEl.style.transition = 'none';
+      modeThumbEl.style.setProperty('--l', `${btn.offsetLeft}px`);
+      modeThumbEl.style.setProperty('--r', `${Math.max(0, width - btn.offsetLeft - btn.offsetWidth)}px`);
+      void modeThumbEl.offsetWidth;
+      modeThumbEl.style.transition = '';
+      return;
+    }
+    modeThumbEl.style.setProperty('--tl', dir > 0 ? '.52s' : '.32s');
+    modeThumbEl.style.setProperty('--tr', dir > 0 ? '.32s' : '.52s');
+    modeThumbEl.style.setProperty('--l', `${btn.offsetLeft}px`);
+    modeThumbEl.style.setProperty('--r', `${Math.max(0, width - btn.offsetLeft - btn.offsetWidth)}px`);
+  }
+
+  function handleMediaAction(action) {
+    switch (String(action || '')) {
+      case 'play':
+        if (paused) resume();
+        else if (!playing) togglePlayPause();
+        break;
+      case 'pause':
+        pause();
+        break;
+      case 'toggle':
+        togglePlayPause();
+        break;
+      case 'prev':
+        stepParagraph(-1);
+        break;
+      case 'next':
+        stepParagraph(1);
+        break;
+      case 'stop':
+        close();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function bindWebMediaSessionOnce() {
+    if (webMediaSessionBound || typeof navigator === 'undefined' || !navigator.mediaSession) return;
+    webMediaSessionBound = true;
+    const ms = navigator.mediaSession;
+    const bind = (act, fn) => {
+      try { ms.setActionHandler(act, fn); } catch (_) {}
+    };
+    bind('play', () => handleMediaAction('play'));
+    bind('pause', () => handleMediaAction('pause'));
+    bind('previoustrack', () => handleMediaAction('prev'));
+    bind('nexttrack', () => handleMediaAction('next'));
+    bind('stop', () => handleMediaAction('stop'));
+  }
+
+  function syncMediaSession() {
+    const active = Boolean(playerEl && !playerEl.hidden && (playing || paused));
+    const isPlayingNow = Boolean(playing && !paused);
+    const title = String(getActiveBook?.()?.meta?.title || 'Tiểu Thư Viện').trim() || 'Tiểu Thư Viện';
+    const modeLabel = READ_MODE_LABELS[prefs.readMode] || 'Chỉ gốc';
+    const subtitle = queue.length
+      ? `Đoạn ${idx + 1}/${queue.length} · ${modeLabel}`
+      : 'Sẵn sàng';
+    const sig = buildTtsMediaSignature({ active, playing: isPlayingNow, title, subtitle });
+    if (sig === lastMediaSig) return;
+    lastMediaSig = sig;
+
+    if (isAndroidApp()) {
+      updateAndroidTtsMediaSession({ active, playing: isPlayingNow, title, subtitle });
+    }
+    if (typeof navigator !== 'undefined' && navigator.mediaSession) {
+      bindWebMediaSessionOnce();
+      try {
+        navigator.mediaSession.playbackState = active ? (isPlayingNow ? 'playing' : 'paused') : 'none';
+        if (active && typeof MediaMetadata === 'function') {
+          navigator.mediaSession.metadata = new MediaMetadata({ title, artist: subtitle, album: 'Tiểu Thư Viện' });
+        }
+      } catch (_) {}
+    }
+  }
+
   function syncUI() {
     if (playerEl) {
       playerEl.classList.toggle('is-playing', playing && !paused && !loading);
@@ -654,22 +1152,36 @@ export function createTtsController({
     if (badgeEl) {
       const isFb = engineUsed === 'webspeech';
       badgeEl.classList.toggle('is-fallback', isFb);
-      badgeEl.textContent = engineUsed === 'android'
-        ? 'Android TTS'
-        : (isFb ? 'Web Speech' : (isAndroidApp() ? 'Edge Neural' : 'edge-tts Neural'));
+      if (engineUsed === 'android') badgeEl.textContent = 'Android TTS';
+      else if (isFb) badgeEl.textContent = 'Web Speech';
+      else if (engineUsed === 'google') badgeEl.textContent = TTS_PROVIDER_BADGES.google;
+      else if (engineUsed === 'gemini') badgeEl.textContent = TTS_PROVIDER_BADGES.gemini;
+      else if (engineUsed === 'openai') badgeEl.textContent = TTS_PROVIDER_BADGES.openai;
+      else badgeEl.textContent = isAndroidApp() ? 'Edge Neural' : 'edge-tts Neural';
     }
     const total = queue.length;
     const humanIdx = total ? idx + 1 : 0;
     const modeLabel = READ_MODE_LABELS[prefs.readMode] || 'Chỉ gốc';
-    if (counterEl) counterEl.textContent = total ? `Đoạn ${humanIdx} / ${total}` : 'Sẵn sàng';
+    updateCounterText();
+    const speedIdx = SPEEDS.findIndex((s) => Math.abs(s - prefs.speed) < 1e-6);
     if (speedBtn) speedBtn.textContent = `${prefs.speed}×`;
+    if (speedDecBtn) speedDecBtn.setAttribute('aria-disabled', String(prefs.speed <= SPEEDS[0] + 1e-6));
+    if (speedIncBtn) speedIncBtn.setAttribute('aria-disabled', String(speedIdx >= SPEEDS.length - 1 || prefs.speed >= SPEEDS[SPEEDS.length - 1] - 1e-6));
+    const canPitch = selectedVoiceSupportsPitch();
     if (pitchBtn) {
-      const canPitch = selectedVoiceSupportsPitch();
       pitchBtn.textContent = canPitch ? pitchToEdgeHz(prefs.pitch) : '0Hz';
       pitchBtn.classList.toggle('is-muted', !canPitch);
       pitchBtn.title = canPitch
-        ? 'Độ trầm/bổng (Hz) — bấm để đổi mức'
+        ? 'Độ trầm/bổng (Hz) — bấm để về 0Hz'
         : 'Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz; hãy chọn giọng Đa ngữ để chỉnh Pitch';
+    }
+    if (pitchDecBtn) pitchDecBtn.setAttribute('aria-disabled', String(!canPitch || prefs.pitch <= PITCH_VALUES[0]));
+    if (pitchIncBtn) pitchIncBtn.setAttribute('aria-disabled', String(!canPitch || prefs.pitch >= PITCH_VALUES[PITCH_VALUES.length - 1]));
+    if (pitchStepEl) pitchStepEl.classList.toggle('is-muted', !canPitch);
+    if (autoNextSwitch) {
+      const autoOn = prefs.autoNextChapter !== false;
+      autoNextSwitch.setAttribute('aria-checked', String(autoOn));
+      autoNextSwitch.classList.toggle('is-on', autoOn);
     }
     if (contextToneBtn) {
       const on = prefs.contextTone !== false;
@@ -707,22 +1219,33 @@ export function createTtsController({
       }
       else miniSub.textContent = `${modeLabel} · Sẵn sàng`;
     }
-    const overallFrac = total ? (idx + (currentDurationMs > 0 ? Math.min(1, (audio.currentTime * 1000) / currentDurationMs) : 0)) / total : 0;
-    if (lineFill) lineFill.style.width = `${Math.round(Math.max(0, Math.min(1, overallFrac)) * 100)}%`;
+    updateLineFill();
     const isOpenNow = Boolean(playerEl && !playerEl.hidden);
+    if (isOpenNow && !playerEl.classList.contains('is-mini')) {
+      cancelAnimationFrame(thumbRafId);
+      thumbRafId = requestAnimationFrame(() => syncModeThumb(true));
+    }
     document.body.classList.toggle('tts-open', isOpenNow);
     onActiveChange?.(isOpenNow);
+    syncMediaSession();
   }
 
-  function setActiveParagraphEl(el) {
-    if (activeEl && activeEl !== el) {
-      try { activeEl.classList.remove('ttv-tts-active'); } catch (_) {}
-    }
-    activeEl = el || null;
-    if (activeEl) {
+  function setActiveParagraphEl(itemOrEl) {
+    activeParagraphEls.forEach((e) => {
+      try { e.classList.remove('ttv-tts-active'); } catch (_) {}
+    });
+    activeParagraphEls = [];
+    if (!itemOrEl) return;
+    const els = Array.isArray(itemOrEl.els)
+      ? itemOrEl.els.filter(Boolean)
+      : (itemOrEl.el ? [itemOrEl.el] : (itemOrEl.classList ? [itemOrEl] : []));
+    activeParagraphEls = els;
+    els.forEach((e) => {
+      try { e.classList.add('ttv-tts-active'); } catch (_) {}
+    });
+    if (els[0]) {
       try {
-        activeEl.classList.add('ttv-tts-active');
-        activeEl.scrollIntoView({
+        els[0].scrollIntoView({
           behavior: isReducedMotion() ? 'auto' : 'smooth',
           block: 'start'
         });
@@ -742,8 +1265,9 @@ export function createTtsController({
         span.className = 'u476-w';
         span.textContent = w.text + (i < words.length - 1 ? ' ' : '');
         span.addEventListener('click', () => {
-          if (engineUsed === 'edge' && Number.isFinite(audio.duration) && audio.duration > 0) {
-            audio.currentTime = Math.max(0, w.offsetMs / 1000);
+          const curAudio = getActiveAudio();
+          if (isPooledAudioEngine() && Number.isFinite(curAudio.duration) && curAudio.duration > 0) {
+            curAudio.currentTime = Math.max(0, w.offsetMs / 1000);
             if (paused) resume();
             paintKaraoke(w.offsetMs + 1);
           }
@@ -763,8 +1287,9 @@ export function createTtsController({
         cursor = startChar >= 0 ? startChar + tok.length : cursor + tok.length + 1;
         const wordObj = { text: tok, charStart: Math.max(0, startChar), span };
         span.addEventListener('click', () => {
-          if (engineUsed === 'edge' && wordObj.offsetMs !== undefined && Number.isFinite(audio.duration) && audio.duration > 0) {
-            audio.currentTime = Math.max(0, wordObj.offsetMs / 1000);
+          const curAudio = getActiveAudio();
+          if (isPooledAudioEngine() && wordObj.offsetMs !== undefined && Number.isFinite(curAudio.duration) && curAudio.duration > 0) {
+            curAudio.currentTime = Math.max(0, wordObj.offsetMs / 1000);
             if (paused) resume();
             paintKaraoke(wordObj.offsetMs + 1);
           }
@@ -786,7 +1311,8 @@ export function createTtsController({
   }
 
   function paintKaraoke(timeMs) {
-    const dur = currentDurationMs || (audio.duration ? audio.duration * 1000 : 1);
+    const curAudio = getActiveAudio();
+    const dur = currentDurationMs || (curAudio.duration ? curAudio.duration * 1000 : 1);
     const prog = Math.max(0, Math.min(1, timeMs / Math.max(1, dur)));
     ringWraps.forEach((r) => r.style.setProperty('--tts-p', prog.toFixed(3)));
 
@@ -811,12 +1337,19 @@ export function createTtsController({
     }
   }
 
+  function updateLineFill() {
+    const total = queue.length;
+    const activeAudio = getActiveAudio();
+    const overallFrac = total ? (idx + (currentDurationMs > 0 ? Math.min(1, (activeAudio.currentTime * 1000) / currentDurationMs) : 0)) / total : 0;
+    if (lineFill) lineFill.style.width = `${Math.round(Math.max(0, Math.min(1, overallFrac)) * 100)}%`;
+  }
+
   function startRafLoop() {
     cancelAnimationFrame(rafId);
     const tick = () => {
-      if (!playing || paused || engineUsed !== 'edge') return;
-      paintKaraoke(audio.currentTime * 1000);
-      syncUI();
+      if (!playing || paused || !isPooledAudioEngine()) return;
+      paintKaraoke(getActiveAudio().currentTime * 1000);
+      updateLineFill();
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
@@ -847,7 +1380,9 @@ export function createTtsController({
       const txt = await getPdfPageText?.();
       if (prefs.readMode === 'src') {
         if (!txt || txt.trim().length < 5) return [];
-        return splitPdfChunks(txt).map((chunk) => ({ text: chunk, el: null, isDst: false }));
+        return mergeShortTtsItems(
+          splitPdfChunks(txt).map((chunk) => ({ text: chunk, el: null, isDst: false }))
+        );
       }
       const cached = await loadCachedChapterTranslations();
       const sourceItems = splitPdfParagraphsForTts(txt).map((text) => ({ text, el: null }));
@@ -860,7 +1395,7 @@ export function createTtsController({
       if (prefs.readMode === 'dst' && !items.length) {
         onToast?.('Trang PDF này chưa có bản dịch — hãy bấm Dịch trước hoặc chuyển sang Chỉ gốc');
       }
-      return items;
+      return mergeShortTtsItems(items);
     }
 
     const ctx = getCurrentDocContext?.();
@@ -883,7 +1418,7 @@ export function createTtsController({
         dstEls.forEach((el) => {
           splitLongChunk(el.textContent, 520).forEach((chunk) => items.push({ text: chunk, el, isDst: true }));
         });
-        return items;
+        return mergeShortTtsItems(items);
       }
       const cached = await loadCachedChapterTranslations();
       const sourceItems = srcEls.map((el) => ({ text: el.textContent || '', el }));
@@ -896,7 +1431,7 @@ export function createTtsController({
       if (!items.length) {
         onToast?.('Chưa có bản dịch cho chương này — hãy bấm Dịch trước hoặc chuyển sang Chỉ gốc');
       }
-      return items;
+      return mergeShortTtsItems(items);
     }
 
     const hasInlineDst = prefs.readMode === 'both' && srcEls.some((el) => {
@@ -908,12 +1443,12 @@ export function createTtsController({
       const cached = await loadCachedChapterTranslations();
       if (cached.length) {
         const sourceItems = srcEls.map((el) => ({ text: el.textContent || '', el }));
-        return buildTtsQueueFromCached({
+        return mergeShortTtsItems(buildTtsQueueFromCached({
           readMode: 'both',
           sourceItems,
           cachedRecords: cached,
           chunkMaxLen: 520
-        });
+        }));
       }
     }
 
@@ -927,32 +1462,92 @@ export function createTtsController({
         }
       }
     });
-    return items;
+    return mergeShortTtsItems(items);
   }
 
-  /* ---- Synthesis (edge-tts + prefetch) ---- */
+  /* ---- Synthesis (edge-tts + lookahead prefetch + dual <audio> handoff) ---- */
 
-  async function fetchEdgeAudio(text, voice, rate, pitch, signal) {
-    const key = makeChunkKey(text, voice, rate, pitch);
-    if (blobCache.has(key)) return blobCache.get(key);
-    let data;
-    if (isAndroidApp() && hasAndroidEdgeTts() && prefs.androidSource === 'edge') {
-      data = await androidEdgeTtsSynthesize({ text, voice, rate, pitch, signal });
+  function preloadStandby(nextIdx) {
+    if (!playing || paused || !isPooledAudioEngine()) return;
+    const task = makeTaskForIndex(nextIdx);
+    if (!task) return;
+    const apply = (entry) => {
+      if (!entry?.url || !playing || paused || !isPooledAudioEngine() || idx + 1 !== nextIdx) return;
+      if (standbyKey === task.key) return;
+      const idle = getStandbyAudio();
+      idle.onloadedmetadata = null;
+      idle.onended = null;
+      idle.src = entry.url;
+      idle.preload = 'auto';
+      try { idle.load(); } catch (_) {}
+      standbyKey = task.key;
+      updateCounterText();
+    };
+    const cached = prefetch.peek(task.key);
+    if (cached) {
+      apply(cached);
     } else {
-      const res = await fetch('./api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({ text, voice, rate, pitch })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      data = await res.json();
+      prefetch.get(task.key, task.params).then(apply).catch(() => {});
     }
-    if (!data?.ok || !data?.audioBase64) throw new Error(data?.error || 'Lỗi audio rỗng');
-    const url = base64ToBlobUrl(data.audioBase64, data.mime || 'audio/mpeg');
-    const entry = { url, words: Array.isArray(data.words) ? data.words : [] };
-    cachePut(key, entry);
-    return entry;
+  }
+
+  function scheduleLookahead(curIdx) {
+    if (!playing || paused || !isPooledAudioEngine()) return;
+    const maxLook = (prefs.provider === 'gemini' || prefs.provider === 'openai') ? 2 : 3;
+    const tasks = [];
+    for (let i = curIdx + 1; i <= curIdx + maxLook && i < queue.length; i++) {
+      const t = makeTaskForIndex(i);
+      if (t) tasks.push(t);
+    }
+    if (!tasks.length) {
+      updateCounterText();
+      return;
+    }
+    prefetch.warm(tasks);
+    preloadStandby(curIdx + 1);
+    updateCounterText();
+  }
+
+  async function handleChapterFinished() {
+    if (prefs.autoNextChapter !== false && typeof goNextChapter === 'function') {
+      const prevRef = getChapterRef?.();
+      autoResumeOnChapter = true;
+      clearTimeout(autoResumeFallbackTimer);
+      setKaraokeStatus('Đang chuyển chương tiếp theo…');
+      syncUI();
+      let moved = false;
+      try {
+        moved = Boolean(await goNextChapter());
+      } catch (_) {
+        moved = false;
+      }
+      if (!moved) {
+        autoResumeOnChapter = false;
+        playing = false;
+        paused = false;
+        loading = false;
+        ringWraps.forEach((r) => r.style.setProperty('--tts-p', '1'));
+        setActiveParagraphEl(null);
+        syncUI();
+        onToast?.('Đã đọc hết sách');
+        return;
+      }
+      autoResumeFallbackTimer = setTimeout(() => {
+        if (!autoResumeOnChapter) return;
+        const curRef = getChapterRef?.();
+        const changed = (curRef?.chapterId && curRef.chapterId !== prevRef?.chapterId) || !prevRef?.chapterId;
+        autoResumeOnChapter = false;
+        if (changed) openAndStart({ autoPlay: true });
+      }, 900);
+      return;
+    }
+    playing = false;
+    paused = false;
+    loading = false;
+    ringWraps.forEach((r) => r.style.setProperty('--tts-p', '1'));
+    setActiveParagraphEl(null);
+    syncUI();
+    onToast?.('Đã đọc xong chương hiện tại');
   }
 
   function scheduleNextParagraph(delayMs = 0) {
@@ -972,22 +1567,6 @@ export function createTtsController({
     } else {
       advance();
     }
-  }
-
-  function prefetchNext(nextIdx) {
-    clearTimeout(prefetchTimer);
-    if (!serverHasEdge || nextIdx >= queue.length) return;
-    prefetchTimer = setTimeout(() => {
-      if (!playing || paused || !serverHasEdge || nextIdx >= queue.length) return;
-      prefetchAbort?.abort();
-      prefetchAbort = new AbortController();
-      const item = queue[nextIdx];
-      const voice = resolveVoiceForItem(item, prefs);
-      const { rateStr, pitchStr } = getEffectiveProsody(prefs, item.text);
-      const key = makeChunkKey(item.text, voice, rateStr, pitchStr);
-      if (blobCache.has(key)) return;
-      fetchEdgeAudio(item.text, voice, rateStr, pitchStr, prefetchAbort.signal).catch(() => {});
-    }, 600);
   }
 
   /* ---- Android Native TTS ---- */
@@ -1025,12 +1604,7 @@ export function createTtsController({
       if (idx + 1 < queue.length) {
         scheduleNextParagraph(currentPauseMs);
       } else {
-        playing = false;
-        paused = false;
-        ringWraps.forEach((r) => r.style.setProperty('--tts-p', '1'));
-        setActiveParagraphEl(null);
-        syncUI();
-        onToast?.('Đã đọc hết đoạn văn bản');
+        handleChapterFinished();
       }
       return;
     }
@@ -1143,11 +1717,7 @@ export function createTtsController({
       if (idx + 1 < queue.length) {
         scheduleNextParagraph(eff.tone.pauseMs);
       } else {
-        playing = false;
-        paused = false;
-        setActiveParagraphEl(null);
-        syncUI();
-        onToast?.('Đã đọc hết đoạn văn bản');
+        handleChapterFinished();
       }
     };
     utter.onerror = () => {
@@ -1169,18 +1739,21 @@ export function createTtsController({
     if (!queue.length || idx < 0 || idx >= queue.length) return;
     clearTimeout(nextItemTimer);
     nextItemTimer = null;
+    clearTimeout(autoResumeFallbackTimer);
+    autoResumeFallbackTimer = null;
     stopRafLoop();
-    activeAbort?.abort();
-    activeAbort = null;
     try { window.speechSynthesis?.cancel(); } catch (_) {}
     if (isAndroidApp()) {
       activeAndroidUtteranceId = '';
       androidTtsStop();
     }
-    audio.pause();
+    const prevAudio = getActiveAudio();
+    prevAudio.onloadedmetadata = null;
+    prevAudio.onended = null;
+    try { prevAudio.pause(); } catch (_) {}
 
     const item = queue[idx];
-    setActiveParagraphEl(item.el);
+    setActiveParagraphEl(item);
     loading = true;
     playing = true;
     paused = false;
@@ -1188,42 +1761,55 @@ export function createTtsController({
     setKaraokeStatus('Đang tạo giọng đọc…');
     syncUI();
 
-    const canEdge = await probeVoices();
-    if (canEdge) {
-      const voice = resolveVoiceForItem(item, prefs);
+    const activeProvider = prefs.provider || 'edge';
+    if (activeProvider === 'device') {
+      if (isAndroidApp()) playAndroidTts(item);
+      else playWebSpeech(item);
+      return;
+    }
+
+    const canNetwork = (activeProvider === 'google' || activeProvider === 'gemini' || activeProvider === 'openai')
+      ? true
+      : await probeVoices();
+
+    if (canNetwork) {
+      const task = makeTaskForIndex(idx);
       const eff = getEffectiveProsody(prefs, item.text);
-      const { rateStr, pitchStr } = eff;
       currentPauseMs = eff.tone.pauseMs;
-      activeAbort = new AbortController();
       try {
-        const entry = await fetchEdgeAudio(item.text, voice, rateStr, pitchStr, activeAbort.signal);
+        const entry = await prefetch.get(task.key, task.params);
         if (!playing || queue[idx] !== item) return;
-        engineUsed = 'edge';
+        prefetch.setPinned(task.key);
+        engineUsed = activeProvider;
         currentDurationMs = 0;
         renderKaraokeWords(item.text, entry.words);
-        audio.src = entry.url;
-        audio.onloadedmetadata = () => {
-          currentDurationMs = Number.isFinite(audio.duration) ? audio.duration * 1000 : 0;
+
+        let curAudio;
+        if (standbyKey === task.key && getStandbyAudio().src) {
+          activeSlot = 1 - activeSlot;
+          standbyKey = '';
+          curAudio = getActiveAudio();
+        } else {
+          curAudio = getActiveAudio();
+          curAudio.src = entry.url;
+        }
+        curAudio.onloadedmetadata = () => {
+          currentDurationMs = Number.isFinite(curAudio.duration) ? curAudio.duration * 1000 : 0;
           if (currentDurationMs > 0 && currentWords.length && currentWords[0].offsetMs === undefined) {
             interpolateWordTimings(currentWords, currentDurationMs);
           }
         };
-        audio.onended = () => {
+        curAudio.onended = () => {
           stopRafLoop();
           if (!playing || paused) return;
           if (idx + 1 < queue.length) {
             scheduleNextParagraph(eff.tone.pauseMs);
           } else {
-            playing = false;
-            paused = false;
-            ringWraps.forEach((r) => r.style.setProperty('--tts-p', '1'));
-            setActiveParagraphEl(null);
-            syncUI();
-            onToast?.('Đã đọc xong chương hiện tại');
+            handleChapterFinished();
           }
         };
         try {
-          await audio.play();
+          await curAudio.play();
         } catch (playErr) {
           if (playErr?.name === 'NotAllowedError') {
             loading = false;
@@ -1239,14 +1825,24 @@ export function createTtsController({
         paused = false;
         syncUI();
         startRafLoop();
-        prefetchNext(idx + 1);
+        scheduleLookahead(idx);
         return;
       } catch (err) {
         if (err?.name === 'AbortError') return;
-        // Fallback ONLY for this single chunk; keep edge-tts enabled for the next paragraph!
+        if (err?.code === 'missing_key') {
+          loading = false;
+          playing = false;
+          paused = false;
+          syncUI();
+          onToast?.(maskTtsErrorMessage(err), 5000);
+          return;
+        }
+        const badge = TTS_PROVIDER_BADGES[activeProvider] || activeProvider;
+        const detail = maskTtsErrorMessage(err, [getApiKey('gemini'), getApiKey('openai'), getApiKey('custom')]);
+        // Fallback ONLY for this single chunk; keep chosen provider enabled for the next paragraph!
         onToast?.(isAndroidApp()
-          ? 'Mạng yếu / Edge Neural bận — tạm đọc bằng Android TTS'
-          : 'Đoạn này edge-tts bận — tạm đọc bằng Web Speech');
+          ? `${badge} lỗi (${detail}) — tạm đọc bằng Android TTS`
+          : `${badge} lỗi (${detail}) — tạm đọc bằng Web Speech`, 4500);
       }
     }
     if (isAndroidApp()) {
@@ -1260,7 +1856,7 @@ export function createTtsController({
     if (!playing || paused) return;
     paused = true;
     stopRafLoop();
-    if (engineUsed === 'edge') audio.pause();
+    if (isPooledAudioEngine()) getActiveAudio().pause();
     else if (engineUsed === 'android') {
       activeAndroidUtteranceId = '';
       androidTtsStop();
@@ -1271,9 +1867,10 @@ export function createTtsController({
   function resume() {
     if (!playing || !paused) return;
     paused = false;
-    if (engineUsed === 'edge') {
-      audio.play().catch(() => {});
+    if (isPooledAudioEngine()) {
+      getActiveAudio().play().catch(() => {});
       startRafLoop();
+      scheduleLookahead(idx);
     } else if (engineUsed === 'android') {
       playCurrent();
       return;
@@ -1286,15 +1883,12 @@ export function createTtsController({
   function stopPlayback() {
     clearTimeout(nextItemTimer);
     nextItemTimer = null;
-    clearTimeout(prefetchTimer);
-    prefetchTimer = null;
-    activeAbort?.abort();
-    activeAbort = null;
-    prefetchAbort?.abort();
-    prefetchAbort = null;
+    clearTimeout(autoResumeFallbackTimer);
+    autoResumeFallbackTimer = null;
+    prefetch.cancelBackground();
     stopRafLoop();
-    audio.pause();
-    audio.removeAttribute('src');
+    audioPool.forEach(resetAudioEl);
+    standbyKey = '';
     if (isAndroidApp()) {
       activeAndroidUtteranceId = '';
       androidTtsStop();
@@ -1378,17 +1972,23 @@ export function createTtsController({
 
   function collapse(isMini) {
     playerEl?.classList.toggle('is-mini', Boolean(isMini));
+    if (!isMini && playerEl && !playerEl.hidden) {
+      cancelAnimationFrame(thumbRafId);
+      thumbRafId = requestAnimationFrame(() => syncModeThumb(false));
+    }
   }
 
   function close() {
+    autoResumeOnChapter = false;
     stopPlayback();
     if (playerEl) playerEl.hidden = true;
     syncUI();
   }
 
   function clear() {
+    autoResumeOnChapter = false;
     stopPlayback();
-    cacheClear();
+    prefetch.clear();
     queue = [];
     idx = 0;
     if (playerEl) playerEl.hidden = true;
@@ -1397,18 +1997,22 @@ export function createTtsController({
   }
 
   function onChapterChanged() {
+    clearTimeout(autoResumeFallbackTimer);
+    autoResumeFallbackTimer = null;
     if (playerEl && !playerEl.hidden) {
-      const hadPlay = playing && !paused;
+      const shouldAutoPlay = (playing && !paused) || autoResumeOnChapter;
+      autoResumeOnChapter = false;
       stopPlayback();
-      cacheClear();
+      prefetch.clear();
       queue = [];
       idx = 0;
-      if (hadPlay) openAndStart({ autoPlay: true });
+      if (shouldAutoPlay) openAndStart({ autoPlay: true });
       else {
         setKaraokeStatus('Đã sang chương mới — bấm ▶ để đọc tiếp.');
         syncUI();
       }
     } else {
+      autoResumeOnChapter = false;
       queue = [];
       idx = 0;
     }
@@ -1448,27 +2052,114 @@ export function createTtsController({
     onToast?.(`Phong cách: ${preset.label} (${preset.speed}× · ${pitchToEdgeHz(preset.pitch)})`);
   });
 
-  speedBtn?.addEventListener('click', () => {
-    const nextSpeed = SPEEDS.find((s) => s > prefs.speed + 1e-6) ?? SPEEDS[0];
+  function stepSpeed(delta) {
+    let curIdx = SPEEDS.findIndex((s) => Math.abs(s - prefs.speed) < 1e-6);
+    if (curIdx < 0) curIdx = SPEEDS.findIndex((s) => s > prefs.speed);
+    if (curIdx < 0) curIdx = SPEEDS.length - 1;
+    const nextIdx = curIdx + delta;
+    if (nextIdx < 0 || nextIdx >= SPEEDS.length) {
+      triggerStepShake(speedStepEl);
+      return;
+    }
+    const nextSpeed = SPEEDS[nextIdx];
     prefs = saveTtsPrefs({ speed: nextSpeed });
     syncUI();
-    if (playing) {
-      playCurrent();
-    }
+    triggerStepRoll(speedBtn, delta);
+    if (playing) playCurrent();
     onToast?.(`Tốc độ đọc: ${nextSpeed}×`);
+  }
+
+  speedDecBtn?.addEventListener('click', () => stepSpeed(-1));
+  speedIncBtn?.addEventListener('click', () => stepSpeed(1));
+  speedBtn?.addEventListener('click', () => {
+    const nextSpeed = Math.abs(prefs.speed - 1) > 1e-6 ? 1 : (SPEEDS.find((s) => s > prefs.speed + 1e-6) ?? SPEEDS[0]);
+    const dir = nextSpeed >= prefs.speed ? 1 : -1;
+    prefs = saveTtsPrefs({ speed: nextSpeed });
+    syncUI();
+    triggerStepRoll(speedBtn, dir);
+    if (playing) playCurrent();
+    onToast?.(`Tốc độ đọc: ${nextSpeed}×`);
+  });
+
+  function stepPitch(delta) {
+    if (!selectedVoiceSupportsPitch()) {
+      triggerStepShake(pitchStepEl);
+      onToast?.('Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz — chọn giọng Đa ngữ để chỉnh trầm/bổng');
+      return;
+    }
+    const curIdx = PITCH_VALUES.indexOf(prefs.pitch);
+    const baseIdx = curIdx >= 0 ? curIdx : PITCH_VALUES.indexOf(0);
+    const nextIdx = baseIdx + delta;
+    if (nextIdx < 0 || nextIdx >= PITCH_VALUES.length) {
+      triggerStepShake(pitchStepEl);
+      return;
+    }
+    const nextPitch = PITCH_VALUES[nextIdx];
+    prefs = saveTtsPrefs({ pitch: nextPitch });
+    syncUI();
+    triggerStepRoll(pitchBtn, delta);
+    if (playing) playCurrent();
+    onToast?.(`Độ trầm/bổng: ${pitchToEdgeHz(nextPitch)}`);
+  }
+
+  pitchDecBtn?.addEventListener('click', () => stepPitch(-1));
+  pitchIncBtn?.addEventListener('click', () => stepPitch(1));
+  pitchBtn?.addEventListener('click', () => {
+    if (!selectedVoiceSupportsPitch()) {
+      triggerStepShake(pitchStepEl);
+      onToast?.('Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz — chọn giọng Đa ngữ để chỉnh trầm/bổng');
+      return;
+    }
+    const nextPitch = prefs.pitch !== 0 ? 0 : PITCH_VALUES[(PITCH_VALUES.indexOf(0) + 1) % PITCH_VALUES.length];
+    const dir = nextPitch >= prefs.pitch ? 1 : -1;
+    prefs = saveTtsPrefs({ pitch: nextPitch });
+    syncUI();
+    triggerStepRoll(pitchBtn, dir);
+    if (playing) playCurrent();
+    onToast?.(`Độ trầm/bổng: ${pitchToEdgeHz(nextPitch)}`);
+  });
+
+  autoNextSwitch?.addEventListener('click', () => {
+    const next = !(prefs.autoNextChapter !== false);
+    prefs = saveTtsPrefs({ autoNextChapter: next });
+    if (!isReducedMotion()) {
+      autoNextSwitch.classList.add('is-stretch');
+      clearTimeout(autoNextStretchTimer);
+      autoNextStretchTimer = setTimeout(() => autoNextSwitch.classList.remove('is-stretch'), 170);
+    }
+    syncUI();
+    onToast?.(next ? 'Đã bật tự động qua chương tiếp theo' : 'Đã tắt tự động qua chương');
+  });
+
+  const onResize = () => {
+    if (playerEl && !playerEl.hidden && !playerEl.classList.contains('is-mini')) {
+      syncModeThumb(false);
+    }
+  };
+  window.addEventListener('resize', onResize, { passive: true });
+
+  providerSelect?.addEventListener('change', () => {
+    const nextProvider = TTS_PROVIDERS.includes(providerSelect.value) ? providerSelect.value : 'edge';
+    if (playing) stopPlayback();
+    prefetch.clear();
+    standbyKey = '';
+    prefs = saveTtsPrefs({
+      provider: nextProvider,
+      androidSource: nextProvider === 'device' ? 'native' : 'edge',
+      voice: 'auto',
+      dstVoice: 'auto'
+    });
+    populateAndroidEngineSelect();
+    populateVoiceSelect();
+    probeVoices();
+    syncUI();
+    onToast?.(`Nguồn TTS: ${TTS_PROVIDER_LABELS[nextProvider] || nextProvider}`);
   });
 
   androidEngineSelect?.addEventListener('change', () => {
     const pkg = androidEngineSelect.value || 'auto';
     if (playing) stopPlayback();
-    if (pkg === ANDROID_EDGE_ENGINE_ID) {
-      prefs = saveTtsPrefs({ androidSource: 'edge', voice: 'auto', dstVoice: 'auto' });
-      probeVoices();
-      syncUI();
-      onToast?.('Đã chọn Microsoft Edge Neural (22 giọng)');
-      return;
-    }
-    prefs = saveTtsPrefs({ androidSource: 'native', voice: 'auto', dstVoice: 'auto' });
+    prefs = saveTtsPrefs({ provider: 'device', androidSource: 'native', voice: 'auto', dstVoice: 'auto' });
     setAndroidTtsEngine(pkg);
     probeVoices();
     syncUI();
@@ -1487,19 +2178,6 @@ export function createTtsController({
     prefs = saveTtsPrefs({ contextTone: next });
     syncUI();
     onToast?.(next ? 'Đã bật đổi tone theo ngữ cảnh' : 'Đã tắt đổi tone theo ngữ cảnh (cố định)');
-  });
-
-  pitchBtn?.addEventListener('click', () => {
-    if (!selectedVoiceSupportsPitch()) {
-      onToast?.('Giọng vi-VN bản xứ chỉ hỗ trợ 0Hz — chọn giọng Đa ngữ để chỉnh trầm/bổng');
-      return;
-    }
-    const i = PITCH_VALUES.indexOf(prefs.pitch);
-    const nextPitch = PITCH_VALUES[(i + 1) % PITCH_VALUES.length];
-    prefs = saveTtsPrefs({ pitch: nextPitch });
-    syncUI();
-    if (playing) playCurrent();
-    onToast?.(`Độ trầm/bổng: ${pitchToEdgeHz(nextPitch)}`);
   });
 
   async function applyReadMode(nextMode) {
@@ -1524,6 +2202,11 @@ export function createTtsController({
   btnClose?.addEventListener('click', close);
   miniClose?.addEventListener('click', close);
 
+  const unsubscribeMediaAction = onAndroidTtsMediaAction((ev) => {
+    handleMediaAction(ev?.action);
+  });
+
+  populateProviderSelect();
   populateVoiceSelect();
   syncUI();
   if (isAndroidApp()) probeVoices();
@@ -1540,10 +2223,17 @@ export function createTtsController({
     isOpen: () => Boolean(playerEl && !playerEl.hidden),
     isPlaying: () => playing && !paused,
     destroy: () => {
+      autoResumeOnChapter = false;
       stopPlayback();
+      prefetch.clear();
+      syncMediaSession();
+      clearTimeout(autoNextStretchTimer);
+      cancelAnimationFrame(thumbRafId);
       document.body.classList.remove('tts-open');
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('resize', onResize);
       unsubscribeAndroidTts();
+      unsubscribeMediaAction();
     }
   };
 }

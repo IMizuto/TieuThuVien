@@ -896,12 +896,14 @@
             </div>
           </div>
 
-          <!-- #218 / #007 / #476 Hybrid TTS Dockable Player -->
+          <!-- #218 / #007 / #474 / #416 / #018 / #013 Hybrid TTS Dockable Player -->
           <section class="ux tts-player" id="tts-player" role="region" aria-label="Trình đọc to TTS" hidden>
+            <span class="u474-gl" aria-hidden="true"></span>
             <div class="tts-full">
               <div class="tts-head">
                 <div class="tts-head-left">
                   <span class="tts-badge" id="tts-badge">edge-tts Neural</span>
+                  <span class="u474-eq" aria-hidden="true"><i></i><i></i><i></i></span>
                   <span class="tts-counter" id="tts-counter">Sẵn sàng</span>
                 </div>
                 <div class="tts-head-btns">
@@ -938,13 +940,16 @@
                 </button>
               </div>
 
-              <div class="tts-mode-seg" id="tts-mode-seg" role="group" aria-label="Chế độ nội dung đọc">
+              <!-- #416 Jelly segmented tabs -->
+              <div class="tts-mode-seg u416-tl" id="tts-mode-seg" role="group" aria-label="Chế độ nội dung đọc">
+                <span class="u416-th" id="tts-mode-thumb" aria-hidden="true"></span>
                 <button type="button" class="tts-seg-btn" data-tts-mode="src" aria-pressed="true">Chỉ gốc</button>
                 <button type="button" class="tts-seg-btn" data-tts-mode="dst" aria-pressed="false">Chỉ dịch</button>
                 <button type="button" class="tts-seg-btn" data-tts-mode="both" aria-pressed="false">Song ngữ</button>
               </div>
 
               <div class="tts-opts">
+                <select class="tts-select tts-select--provider" id="tts-provider" aria-label="Chọn nguồn âm thanh TTS"></select>
                 <select class="tts-select tts-select--engine" id="tts-android-engine" aria-label="Bộ đọc TTS (Android)" hidden></select>
                 <select class="tts-select" id="tts-voice" aria-label="Chọn giọng đọc"></select>
                 <select class="tts-select tts-select--dst" id="tts-dst-voice" aria-label="Giọng đọc bản dịch" hidden></select>
@@ -953,9 +958,30 @@
 
               <div class="tts-express-row">
                 <select class="tts-select tts-select--preset" id="tts-preset" aria-label="Phong cách đọc"></select>
-                <button type="button" class="tts-pill-btn" id="tts-speed" title="Đổi tốc độ đọc">1×</button>
-                <button type="button" class="tts-pill-btn" id="tts-pitch" title="Độ trầm/bổng (Hz) — hiệu lực với giọng Đa ngữ/Ngoại ngữ">0Hz</button>
                 <button type="button" class="tts-pill-btn" id="tts-context-tone" aria-pressed="true" title="Tự điều chỉnh tốc độ &amp; cao độ theo lời thoại, cảm thán, suy tư">Tone: Ngữ cảnh</button>
+              </div>
+
+              <div class="tts-tune-row">
+                <!-- #018 Rolling steppers for speed & pitch -->
+                <div class="u018-step" id="tts-speed-step" role="group" aria-label="Tốc độ đọc">
+                  <button type="button" class="u018-b" id="tts-speed-dec" aria-label="Giảm tốc độ đọc">−</button>
+                  <button type="button" class="u018-val" id="tts-speed" title="Đổi tốc độ đọc (chạm để về 1×)">1×</button>
+                  <button type="button" class="u018-b pl" id="tts-speed-inc" aria-label="Tăng tốc độ đọc">+</button>
+                </div>
+                <div class="u018-step" id="tts-pitch-step" role="group" aria-label="Độ trầm bổng">
+                  <button type="button" class="u018-b" id="tts-pitch-dec" aria-label="Giảm cao độ">−</button>
+                  <button type="button" class="u018-val" id="tts-pitch" title="Độ trầm/bổng (Hz) — hiệu lực với giọng Đa ngữ/Ngoại ngữ">0Hz</button>
+                  <button type="button" class="u018-b pl" id="tts-pitch-inc" aria-label="Tăng cao độ">+</button>
+                </div>
+                <!-- #013 Stretchy switch for auto-next chapter -->
+                <div class="u013-inline">
+                  <span class="u013-lab" id="tts-auto-next-label">Qua chương</span>
+                  <button type="button" class="u013-sw is-on" id="tts-auto-next" role="switch" aria-checked="true" aria-labelledby="tts-auto-next-label">
+                    <span class="u013-knob" aria-hidden="true">
+                      <svg viewBox="0 0 24 24"><path class="u013-x" d="M7.5 7.5l9 9M16.5 7.5l-9 9"/><path class="u013-v" d="M5.5 12.5l4.5 4.5 8.5-9"/></svg>
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -971,7 +997,10 @@
                 </button>
               </div>
               <button type="button" class="tts-mini-meta" id="tts-expand" aria-label="Mở rộng trình đọc to">
-                <strong id="tts-mini-title">Đọc to sách</strong>
+                <strong class="tts-mini-title-row">
+                  <span id="tts-mini-title">Đọc to sách</span>
+                  <span class="u474-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+                </strong>
                 <small id="tts-mini-sub">Sẵn sàng</small>
               </button>
               <button type="button" class="tts-icon-btn" data-tts-next aria-label="Đoạn tiếp theo">
@@ -1324,6 +1353,31 @@
                     <small>Đổi nhanh Sáng giấy ấm / Sepia / Tối OLED ở thanh trên cùng hoặc trong bảng Aa khi đọc.</small>
                   </div>
                   <span class="chip chip--ok">Warm Folio</span>
+                </li>
+                <li class="settings-row settings-row--stack">
+                  <div>
+                    <strong>Cấu hình nguồn TTS nâng cao</strong>
+                    <small>Dùng chung khóa API Gemini / OpenAI / Custom ở mục 01 (chỉ lưu cục bộ).</small>
+                  </div>
+                  <div class="byok-field">
+                    <label for="pref-tts-gemini-model"><strong>Model Gemini TTS</strong></label>
+                    <select class="field-input" id="pref-tts-gemini-model" aria-label="Chọn model Gemini TTS">
+                      <option value="gemini-3.8-flash-lite-tts">gemini-3.8-flash-lite-tts (Nhanh · Tiết kiệm)</option>
+                      <option value="gemini-3.8-flash-tts">gemini-3.8-flash-tts (Biểu cảm cao)</option>
+                    </select>
+                  </div>
+                  <div class="byok-field">
+                    <label for="pref-tts-openai-url"><strong>OpenAI / Custom TTS Base URL</strong></label>
+                    <input type="url" class="field-input" id="pref-tts-openai-url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://api.openai.com/v1 hoặc http://127.0.0.1:8880/v1" />
+                  </div>
+                  <div class="byok-field">
+                    <label for="pref-tts-openai-model"><strong>OpenAI / Custom TTS Model</strong></label>
+                    <input type="text" class="field-input" id="pref-tts-openai-model" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini-tts" />
+                  </div>
+                  <div class="byok-field">
+                    <label for="pref-tts-openai-voice"><strong>Giọng tùy chỉnh (Kokoro / Local)</strong></label>
+                    <input type="text" class="field-input" id="pref-tts-openai-voice" autocomplete="off" spellcheck="false" placeholder="Tùy chọn (VD: af_heart cho Kokoro)" />
+                  </div>
                 </li>
               </ul>
             </div></div></div>
