@@ -54,28 +54,66 @@ function base64ToUint8(b64) {
 export const WEB_SOURCE_FILE_MAX_BYTES = 20 * 1024 * 1024;
 export const ANDROID_SOURCE_FILE_MAX_BYTES = 15 * 1024 * 1024;
 
-function waitForNativeEvent(eventName, requestId, timeoutMs, timeoutError) {
+function waitForNativeEvent(eventName, requestId, timeoutMs, timeoutError, { signal, abortMessage = 'Đã hủy yêu cầu' } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(makeAbortError(abortMessage));
+      return;
+    }
     let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener(eventName, onEvent);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      window.removeEventListener(eventName, onEvent);
+      cleanup();
       reject(new Error(timeoutError));
     }, timeoutMs);
 
-    function onEvent(ev) {
-      const detail = ev?.detail;
-      if (!detail || detail.requestId !== requestId) return;
+    function onAbort() {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      window.removeEventListener(eventName, onEvent);
+      cleanup();
+      reject(makeAbortError(abortMessage));
+    }
+
+    function onEvent(ev) {
+      const detail = ev?.detail;
+      if (!detail || detail.requestId !== requestId || settled) return;
+      settled = true;
+      cleanup();
       resolve(detail);
     }
 
     window.addEventListener(eventName, onEvent);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
   });
+}
+
+function invokeNativeAsync({ eventName, requestId, timeoutMs, timeoutError, signal, abortMessage, invoke }) {
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError(abortMessage || 'Đã hủy yêu cầu'));
+  }
+  const abortCtrl = new AbortController();
+  const onParentAbort = () => abortCtrl.abort();
+  signal?.addEventListener?.('abort', onParentAbort, { once: true });
+  const wait = waitForNativeEvent(eventName, requestId, timeoutMs, timeoutError, {
+    signal: abortCtrl.signal,
+    abortMessage
+  }).finally(() => {
+    signal?.removeEventListener?.('abort', onParentAbort);
+  });
+  try {
+    invoke();
+  } catch (err) {
+    abortCtrl.abort();
+    wait.catch(() => {});
+    return Promise.reject(err);
+  }
+  return wait;
 }
 
 function browserDownloadBlob(blob, fileName) {
@@ -320,53 +358,34 @@ async function androidSourceFetchFile({ url, maxBytes = ANDROID_SOURCE_FILE_MAX_
   if (!isAndroidApp() || typeof window.TtvAndroid?.sourceFetchFile !== 'function') {
     throw new Error('Bản Android hiện tại chưa hỗ trợ tải tệp trực tiếp.');
   }
-  if (signal?.aborted) throw makeAbortError('Đã hủy tải tệp');
   const requestId = nextReqId('srcfile');
-  const detail = await new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      window.removeEventListener('ttv-native-source-file-result', onEvent);
-      signal?.removeEventListener?.('abort', onAbort);
-    };
-    const onEvent = (ev) => {
-      const d = ev?.detail;
-      if (!d || d.requestId !== requestId || settled) return;
-      settled = true;
-      cleanup();
-      resolve(d);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(makeAbortError('Đã hủy tải tệp'));
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Hết thời gian chờ tải tệp từ nguồn ngoài trên Android'));
-    }, 60_000);
-    window.addEventListener('ttv-native-source-file-result', onEvent);
-    signal?.addEventListener?.('abort', onAbort, { once: true });
-    try {
-      window.TtvAndroid.sourceFetchFile(requestId, JSON.stringify({
-        url: String(url || '').trim(),
-        maxBytes: Math.min(Number(maxBytes) || ANDROID_SOURCE_FILE_MAX_BYTES, ANDROID_SOURCE_FILE_MAX_BYTES)
-      }));
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    }
+  const detail = await invokeNativeAsync({
+    eventName: 'ttv-native-source-file-result',
+    requestId,
+    timeoutMs: 60_000,
+    timeoutError: 'Hết thời gian chờ tải tệp từ nguồn ngoài trên Android',
+    signal,
+    abortMessage: 'Đã hủy tải tệp',
+    invoke: () => window.TtvAndroid.sourceFetchFile(requestId, JSON.stringify({
+      url: String(url || '').trim(),
+      maxBytes: Math.min(Number(maxBytes) || ANDROID_SOURCE_FILE_MAX_BYTES, ANDROID_SOURCE_FILE_MAX_BYTES)
+    }))
   });
   if (!detail?.ok) {
     throw new Error(detail?.error || 'Không thể tải tệp từ nguồn ngoài');
   }
-  const bytes = detail.base64 ? base64ToUint8(detail.base64) : new Uint8Array(0);
+  let bytes = new Uint8Array(0);
+  if (!detail.blocked && !detail.isHtmlPage) {
+    if (detail.fileUrl) {
+      const resp = await fetch(String(detail.fileUrl), { cache: 'no-store', signal });
+      if (!resp.ok) {
+        throw new Error(`Không đọc được tệp tạm vừa tải trên Android (HTTP ${resp.status})`);
+      }
+      bytes = new Uint8Array(await resp.arrayBuffer());
+    } else if (detail.base64) {
+      bytes = base64ToUint8(detail.base64);
+    }
+  }
   return {
     ok: true,
     blocked: Boolean(detail.blocked),
@@ -498,17 +517,17 @@ async function androidSourceFetchImage({ url, maxBytes = 2 * 1024 * 1024 } = {})
     return null;
   }
   const requestId = nextReqId('srcimg');
-  const wait = waitForNativeEvent('ttv-native-source-image-result', requestId, 25000);
   try {
-    window.TtvAndroid.sourceFetchImage(requestId, JSON.stringify({
-      url: String(url || '').trim(),
-      maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
-    }));
-  } catch (_) {
-    return null;
-  }
-  try {
-    return await wait;
+    return await invokeNativeAsync({
+      eventName: 'ttv-native-source-image-result',
+      requestId,
+      timeoutMs: 25_000,
+      timeoutError: 'Hết thời gian chờ tải ảnh bìa trên Android',
+      invoke: () => window.TtvAndroid.sourceFetchImage(requestId, JSON.stringify({
+        url: String(url || '').trim(),
+        maxBytes: Number(maxBytes) > 0 ? Number(maxBytes) : undefined
+      }))
+    });
   } catch (_) {
     return null;
   }
@@ -666,9 +685,6 @@ export async function androidEdgeTtsSynthesize({ text, voice, rate = '+0%', pitc
   if (!hasAndroidEdgeTts()) {
     throw new Error('Không hỗ trợ Edge Neural TTS trên bản Android này');
   }
-  if (signal?.aborted) {
-    throw makeAbortError();
-  }
   const requestId = nextReqId('edgetts');
   const payload = JSON.stringify({
     text: String(text || ''),
@@ -677,44 +693,13 @@ export async function androidEdgeTtsSynthesize({ text, voice, rate = '+0%', pitc
     pitch: String(pitch || '+0Hz')
   });
 
-  const detail = await new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      window.removeEventListener('ttv-native-edge-tts-result', onEvent);
-      signal?.removeEventListener?.('abort', onAbort);
-    };
-    const onEvent = (ev) => {
-      if (settled) return;
-      const d = ev?.detail;
-      if (!d || d.requestId !== requestId) return;
-      settled = true;
-      cleanup();
-      resolve(d);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(makeAbortError());
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Hết thời gian chờ Microsoft Edge Neural'));
-    }, 25_000);
-    window.addEventListener('ttv-native-edge-tts-result', onEvent);
-    signal?.addEventListener?.('abort', onAbort, { once: true });
-    try {
-      window.TtvAndroid.edgeTtsSynthesize(requestId, payload);
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    }
+  const detail = await invokeNativeAsync({
+    eventName: 'ttv-native-edge-tts-result',
+    requestId,
+    timeoutMs: 25_000,
+    timeoutError: 'Hết thời gian chờ Microsoft Edge Neural',
+    signal,
+    invoke: () => window.TtvAndroid.edgeTtsSynthesize(requestId, payload)
   });
 
   if (!detail?.ok || !detail?.audioBase64) {
@@ -819,47 +804,15 @@ export async function androidGoogleTtsSynthesize({ text, lang = 'vi', signal } =
   if (!hasAndroidGoogleTts()) {
     throw new Error('Không hỗ trợ Google TTS native trên thiết bị này');
   }
-  if (signal?.aborted) throw makeAbortError();
   const requestId = nextReqId('gtts');
   const payload = JSON.stringify({ text: String(text || ''), lang: String(lang || 'vi') });
-  const detail = await new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      window.removeEventListener('ttv-native-gtts-result', onEvent);
-      signal?.removeEventListener?.('abort', onAbort);
-    };
-    const onEvent = (ev) => {
-      if (settled) return;
-      const d = ev?.detail;
-      if (!d || d.requestId !== requestId) return;
-      settled = true;
-      cleanup();
-      resolve(d);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(makeAbortError());
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Hết thời gian chờ Google TTS trên Android'));
-    }, 25_000);
-    window.addEventListener('ttv-native-gtts-result', onEvent);
-    signal?.addEventListener?.('abort', onAbort, { once: true });
-    try {
-      window.TtvAndroid.googleTtsSynthesize(requestId, payload);
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    }
+  const detail = await invokeNativeAsync({
+    eventName: 'ttv-native-gtts-result',
+    requestId,
+    timeoutMs: 25_000,
+    timeoutError: 'Hết thời gian chờ Google TTS trên Android',
+    signal,
+    invoke: () => window.TtvAndroid.googleTtsSynthesize(requestId, payload)
   });
   if (!detail?.ok) {
     throw new Error(detail?.error || 'Không kết nối được tới Google TTS');
@@ -876,9 +829,6 @@ export async function androidLlmProxyPost({ url, headers = {}, body, responseMod
   if (!isAndroidApp() || typeof window.TtvAndroid?.llmProxyPost !== 'function') {
     throw new Error('Không hỗ trợ proxy AI trên bản Android này');
   }
-  if (signal?.aborted) {
-    throw makeAbortError();
-  }
   const cleanUrl = String(url || '').trim();
   const requestId = nextReqId('llm');
   const payload = JSON.stringify({
@@ -888,44 +838,13 @@ export async function androidLlmProxyPost({ url, headers = {}, body, responseMod
     body: typeof body === 'string' ? body : JSON.stringify(body)
   });
 
-  const detail = await new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      window.removeEventListener('ttv-native-llm-result', onEvent);
-      signal?.removeEventListener?.('abort', onAbort);
-    };
-    const onEvent = (ev) => {
-      if (settled) return;
-      const d = ev?.detail;
-      if (!d || d.requestId !== requestId) return;
-      settled = true;
-      cleanup();
-      resolve(d);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(makeAbortError());
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Hết thời gian chờ phản hồi từ máy chủ AI trên Android'));
-    }, 95_000);
-    window.addEventListener('ttv-native-llm-result', onEvent);
-    signal?.addEventListener?.('abort', onAbort, { once: true });
-    try {
-      window.TtvAndroid.llmProxyPost(requestId, payload);
-    } catch (err) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    }
+  const detail = await invokeNativeAsync({
+    eventName: 'ttv-native-llm-result',
+    requestId,
+    timeoutMs: 95_000,
+    timeoutError: 'Hết thời gian chờ phản hồi từ máy chủ AI trên Android',
+    signal,
+    invoke: () => window.TtvAndroid.llmProxyPost(requestId, payload)
   });
 
   if (!detail?.ok) {

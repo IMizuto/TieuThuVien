@@ -270,6 +270,17 @@ function interpolateWordTimings(words, durationMs) {
   });
 }
 
+/** Sync duration metadata & approximate word timings even if `loadedmetadata` fired during preload. */
+export function syncAudioElementMetadata(audioEl, words = []) {
+  const durMs = (audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0)
+    ? audioEl.duration * 1000
+    : 0;
+  if (durMs > 0 && Array.isArray(words) && words.length && words[0].offsetMs === undefined) {
+    interpolateWordTimings(words, durMs);
+  }
+  return durMs;
+}
+
 function splitPdfChunks(text) {
   return splitLongChunk(text, 280);
 }
@@ -1793,12 +1804,14 @@ export function createTtsController({
           curAudio = getActiveAudio();
           curAudio.src = entry.url;
         }
-        curAudio.onloadedmetadata = () => {
-          currentDurationMs = Number.isFinite(curAudio.duration) ? curAudio.duration * 1000 : 0;
-          if (currentDurationMs > 0 && currentWords.length && currentWords[0].offsetMs === undefined) {
-            interpolateWordTimings(currentWords, currentDurationMs);
-          }
+        const syncMeta = () => {
+          const dur = syncAudioElementMetadata(curAudio, currentWords);
+          if (dur > 0) currentDurationMs = dur;
         };
+        curAudio.onloadedmetadata = syncMeta;
+        if (curAudio.readyState >= 1 && Number.isFinite(curAudio.duration) && curAudio.duration > 0) {
+          syncMeta();
+        }
         curAudio.onended = () => {
           stopRafLoop();
           if (!playing || paused) return;

@@ -396,6 +396,8 @@ export function createBatchTranslateEngine(customDeps = null) {
     let source = null;
     const durationsMs = [];
     let consecutiveErrors = 0;
+    let runFailedCount = 0;
+    let firstFailedIdx = null;
 
     try {
       source = await d.openChapterSource(book, blob);
@@ -436,6 +438,8 @@ export function createBatchTranslateEngine(customDeps = null) {
           extracted = await source.getChapterBlocks(idx);
         } catch (err) {
           job.stats.failedChapters += 1;
+          runFailedCount += 1;
+          if (firstFailedIdx === null) firstFailedIdx = idx;
           pushLog(job, `Lỗi đọc chương ${idx + 1}: ${sanitizeErrorFallback(err)}`, onLog);
           job.currentIndex = idx + 1;
           if (d.saveBatchJob) job = await d.saveBatchJob(job);
@@ -474,21 +478,33 @@ export function createBatchTranslateEngine(customDeps = null) {
           continue;
         }
 
-        // Check cached translations in DB for this chapter first
-        let cachedHashes = new Set();
+        // Check cached translations in DB by exact segment key (`bookId::chapterId::id`) + `srcHash`
+        // (matching translate.js so repeated lines never cause false cache-full skips).
+        const cachedByKey = new Map();
+        const legacyHashCounts = new Map();
         if (d.getTranslationsByChapter) {
           const existing = await d.getTranslationsByChapter(book.id, chapterId).catch(() => []);
           for (const rec of Array.isArray(existing) ? existing : []) {
             if (rec && typeof rec.dst === 'string' && rec.dst.trim() && rec.srcHash) {
               if (!job.targetLang || !rec.targetLang || rec.targetLang === job.targetLang) {
-                cachedHashes.add(rec.srcHash);
+                if (typeof rec.key === 'string' && rec.key) {
+                  cachedByKey.set(rec.key, rec.srcHash);
+                } else {
+                  legacyHashCounts.set(rec.srcHash, (legacyHashCounts.get(rec.srcHash) || 0) + 1);
+                }
               }
             }
           }
         }
         let hitCount = 0;
         for (const it of items) {
-          if (cachedHashes.has(it.srcHash)) hitCount++;
+          const segKey = `${book.id}::${chapterId}::${it.id}`;
+          if (cachedByKey.has(segKey) && cachedByKey.get(segKey) === it.srcHash) {
+            hitCount++;
+          } else if (legacyHashCounts.get(it.srcHash) > 0) {
+            legacyHashCounts.set(it.srcHash, legacyHashCounts.get(it.srcHash) - 1);
+            hitCount++;
+          }
         }
 
         let chapterFailed = false;
@@ -566,6 +582,8 @@ export function createBatchTranslateEngine(customDeps = null) {
             : sanitizeErrorFallback(chapterErr);
           job.lastError = safeMsg;
           job.stats.failedChapters += 1;
+          runFailedCount += 1;
+          if (firstFailedIdx === null) firstFailedIdx = idx;
           pushLog(job, `Dừng ở chương ${idx + 1}: ${safeMsg}`, onLog);
 
           if (isQuotaOrAuthStopError(chapterErr)) {
@@ -657,6 +675,10 @@ export function createBatchTranslateEngine(customDeps = null) {
       } else if (pauseRequested || signal.aborted) {
         job.status = 'paused';
         pushLog(job, `Đã tạm dừng ở chương ${Math.min(job.currentIndex + 1, job.endIndex + 1)}. Có thể tiếp tục bất kỳ lúc nào.`, onLog);
+      } else if (runFailedCount > 0 || job.currentIndex <= job.endIndex) {
+        job.status = 'paused';
+        if (firstFailedIdx !== null) job.currentIndex = firstFailedIdx;
+        pushLog(job, `Tạm dừng vì có ${Math.max(1, runFailedCount)} chương lỗi (bắt đầu từ chương ${job.currentIndex + 1}). Nhấn Tiếp tục để dịch bù.`, onLog);
       } else if (job.currentIndex > job.endIndex) {
         job.status = 'completed';
         pushLog(job, `Hoàn tất hàng đợi! Đã dịch ${job.stats.completedChapters} chương, bỏ qua ${job.stats.skippedChapters} chương.`, onLog);

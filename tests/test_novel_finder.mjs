@@ -4,6 +4,14 @@ import assert from 'node:assert/strict';
 import {
   normalizeFinderQuery,
   detectScriptLang,
+  foldDiacritics,
+  stripWikiTitleSuffix,
+  isRelevantWikiTitleMatch,
+  findLocalTitleMatch,
+  parseWikipediaLanglinksJson,
+  parseWikidataEntitiesJson,
+  lookupOriginalTitlesFree,
+  resolveOriginalTitleForSearch,
   parseSuggestedTitlesJson,
   buildDownloadSearchQuery,
   buildExternalSearchLinks,
@@ -323,4 +331,298 @@ test('downloadAndPrepareNovel decodes GB18030 zip and saveNovelBundleToLibrary b
   assert.equal(epubBytes[1], 0x4b);
   assert.equal(epubBytes[2], 0x03);
   assert.equal(epubBytes[3], 0x04);
+});
+
+test('findLocalTitleMatch matches diacritic-folded Vietnamese and respects langHint', () => {
+  assert.equal(foldDiacritics('Đấu Phá Thương Khung'), 'dau pha thuong khung');
+  const hit1 = findLocalTitleMatch('dau pha thuong khung', { langHint: 'zh' });
+  assert.equal(hit1.title, '斗破苍穹');
+  assert.equal(hit1.lang, 'zh');
+
+  const hit2 = findLocalTitleMatch('Quỷ Bí Chi Chủ', { langHint: 'auto' });
+  assert.equal(hit2.title, '诡秘之主');
+
+  assert.equal(findLocalTitleMatch('Đấu Phá Thương Khung', { langHint: 'ja' }), null);
+});
+
+test('Wikipedia langlinks and Wikidata parsers extract Simplified Chinese and strip suffixes', async () => {
+  assert.equal(stripWikiTitleSuffix('Đấu phá thương khung (tiểu thuyết)'), 'Đấu phá thương khung');
+  assert.equal(stripWikiTitleSuffix('斗破苍穹 (小说)'), '斗破苍穹');
+  assert.equal(stripWikiTitleSuffix('盜墓筆記 (電視劇)'), '盜墓筆記');
+
+  const wp = parseWikipediaLanglinksJson({
+    query: {
+      pages: {
+        1: {
+          index: 1,
+          title: 'Toàn chức cao thủ (tiểu thuyết)',
+          pageprops: { wikibase_item: 'Q12345' },
+          langlinks: [
+            { lang: 'en', '*': 'The King\'s Avatar (novel)' },
+            { lang: 'zh', '*': '全职高手 (小说)' }
+          ]
+        }
+      }
+    }
+  }, { langHint: 'zh', query: 'Toàn Chức Cao Thủ' });
+  assert.equal(wp.length, 1);
+  assert.equal(wp[0].title, '全职高手');
+  assert.equal(wp[0].lang, 'zh');
+
+  const wd = parseWikidataEntitiesJson({
+    entities: {
+      Q12345: {
+        labels: {
+          vi: { value: 'Toàn chức cao thủ' },
+          'zh-hans': { value: '全职高手' },
+          'zh-hant': { value: '全職高手' }
+        }
+      }
+    }
+  }, { langHint: 'zh' });
+  assert.equal(wd.length, 1);
+  assert.equal(wd[0].title, '全职高手');
+
+  const freeDedup = await lookupOriginalTitlesFree('Đạo Mộ Bút Ký', {
+    langHint: 'zh',
+    fetchSourceImpl: async ({ url }) => {
+      if (url.includes('vi.wikipedia.org')) {
+        return {
+          blocked: false,
+          body: JSON.stringify({
+            query: {
+              pages: {
+                1: {
+                  index: 1,
+                  title: 'Đạo mộ bút ký',
+                  pageprops: { wikibase_item: 'Q70001' },
+                  langlinks: [{ lang: 'zh', '*': '盜墓筆記 (電視劇)' }]
+                }
+              }
+            }
+          })
+        };
+      }
+      if (url.includes('wbgetentities')) {
+        return {
+          blocked: false,
+          body: JSON.stringify({
+            entities: {
+              Q70001: {
+                labels: {
+                  vi: { value: 'Đạo mộ bút ký' },
+                  'zh-hans': { value: '盗墓笔记' },
+                  'zh-hant': { value: '盜墓筆記' }
+                }
+              }
+            }
+          })
+        };
+      }
+      return { blocked: false, body: '{}' };
+    }
+  });
+  assert.equal(freeDedup.items.length, 1);
+  assert.equal(freeDedup.items[0].title, '盗墓笔记');
+
+  assert.equal(isRelevantWikiTitleMatch('Toàn Chức Pháp Sư', 'Pháp'), false);
+  assert.equal(isRelevantWikiTitleMatch('Toàn Chức Pháp Sư', 'Việt Nam'), false);
+  assert.equal(isRelevantWikiTitleMatch('Đạo Mộ Bút Ký', 'Chung cực bút ký'), false);
+  assert.equal(isRelevantWikiTitleMatch('Đạo Mộ Bút Ký', 'Đạo mộ bút ký'), true);
+
+  const filteredOut = parseWikipediaLanglinksJson({
+    query: {
+      pages: {
+        1: { index: 1, title: 'Pháp', langlinks: [{ lang: 'zh', '*': '法国' }] },
+        2: { index: 2, title: 'Việt Nam', langlinks: [{ lang: 'zh', '*': '越南' }] },
+        3: { index: 3, title: 'Hồ Chí Minh', langlinks: [{ lang: 'zh', '*': '胡志明' }] }
+      }
+    }
+  }, { langHint: 'zh', query: 'Pháp Sư Không Tồn Tại' });
+  assert.equal(filteredOut.length, 0);
+});
+
+test('resolveOriginalTitleForSearch follows local -> wiki -> ai -> fallback without calling AI when no key', async () => {
+  let aiCalls = 0;
+  const rLocal = await resolveOriginalTitleForSearch('Đấu Phá Thương Khung', {
+    langHint: 'zh',
+    hasAiKey: true,
+    suggestAiImpl: async () => { aiCalls++; return { text: '[]' }; }
+  });
+  assert.equal(rLocal.converted, true);
+  assert.equal(rLocal.source, 'local');
+  assert.equal(rLocal.resolvedTitle, '斗破苍穹');
+  assert.equal(aiCalls, 0);
+
+  const rWiki = await resolveOriginalTitleForSearch('Truyện Lạ Test', {
+    langHint: 'zh',
+    hasAiKey: false,
+    fetchSourceImpl: async ({ url }) => {
+      if (url.includes('vi.wikipedia.org')) {
+        return {
+          blocked: false,
+          body: JSON.stringify({
+            query: {
+              pages: {
+                10: {
+                  index: 1,
+                  title: 'Truyện Lạ Test',
+                  langlinks: [{ lang: 'zh', '*': '测试小说 (小说)' }]
+                }
+              }
+            }
+          })
+        };
+      }
+      return { blocked: false, body: '{}' };
+    }
+  });
+  assert.equal(rWiki.converted, true);
+  assert.equal(rWiki.source, 'wiki');
+  assert.equal(rWiki.resolvedTitle, '测试小说');
+
+  const rNoKey = await resolveOriginalTitleForSearch('Khong Co O Dau', {
+    langHint: 'zh',
+    hasAiKey: false,
+    fetchSourceImpl: async () => ({ blocked: false, body: '{}' }),
+    suggestAiImpl: async () => { aiCalls++; return { text: '[]' }; }
+  });
+  assert.equal(rNoKey.converted, false);
+  assert.equal(rNoKey.source, 'fallback');
+  assert.equal(aiCalls, 0);
+
+  const rAi = await resolveOriginalTitleForSearch('Khong Co O Dau', {
+    langHint: 'zh',
+    hasAiKey: true,
+    fetchSourceImpl: async () => ({ blocked: false, body: '{}' }),
+    suggestAiImpl: async () => {
+      aiCalls++;
+      return { text: JSON.stringify({ items: [{ title: '未知之书', lang: 'zh' }] }) };
+    }
+  });
+  assert.equal(rAi.converted, true);
+  assert.equal(rAi.source, 'ai');
+  assert.equal(rAi.resolvedTitle, '未知之书');
+  assert.equal(aiCalls, 1);
+});
+
+test('buildDownloadSearchQuery avoids OR for zh all and parseDuckDuckGoHtml prioritizes zh results', () => {
+  assert.equal(buildDownloadSearchQuery('诡秘之主', { lang: 'zh', format: 'all' }), '"诡秘之主" 全本 txt 下载');
+  const html = `
+    <div class="result">
+      <a class="result__a" href="https://vn.example.com/truyen">Đọc truyện Quỷ Bí</a>
+      <a class="result__snippet">Bản tiếng Việt đầy đủ</a>
+    </div>
+    <div class="result">
+      <a class="result__a" href="https://zh.example.com/book">诡秘之主 全本小说</a>
+      <a class="result__snippet">无错精校版下载</a>
+    </div>
+  `;
+  const parsed = parseDuckDuckGoHtml(html, 10, { targetLang: 'zh' });
+  assert.equal(parsed.results[0].host, 'zh.example.com');
+  assert.equal(parsed.results[1].host, 'vn.example.com');
+});
+
+test('extractNovelEntriesFromZip aborts zip bomb via onprogress even when header lies', async () => {
+  const zipBytes = buildZipStore([{ name: 'a.txt', data: GB18030_SAMPLE }]);
+  let aborted = false;
+  const lyingBombLoader = async () => ({
+    ZipReader: class {
+      async getEntries() {
+        return [{
+          filename: 'lie.txt',
+          directory: false,
+          uncompressedSize: 100,
+          async getData(_writer, opts) {
+            opts?.onprogress?.(MAX_ZIP_UNCOMPRESSED_BYTES + 1024);
+            if (opts?.signal?.aborted) {
+              aborted = true;
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            return new Blob([new Uint8Array(10)]);
+          }
+        }];
+      }
+      async close() {}
+    },
+    BlobReader: class {},
+    BlobWriter: class {}
+  });
+  await assert.rejects(() => extractNovelEntriesFromZip(zipBytes, { zipModuleLoader: lyingBombLoader }), /40 MB|zip bomb/i);
+  assert.equal(aborted, true);
+});
+
+test('fetchExternalSourceFile reads staged fileUrl on Android, falls back to base64, and honors AbortSignal', async () => {
+  const { fetchExternalSourceFile } = await import('../js/android-bridge.js');
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  const listeners = new Map();
+  const fakeWin = {
+    addEventListener(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(fn);
+    },
+    removeEventListener(name, fn) {
+      listeners.get(name)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev);
+    },
+    TtvAndroid: {
+      isAndroidApp: () => true,
+      sourceFetchFile: () => {}
+    }
+  };
+  globalThis.window = fakeWin;
+  try {
+    // 1. fileUrl path (no base64 through evaluateJavascript)
+    const sampleBytes = new TextEncoder().encode('hello staged');
+    fakeWin.TtvAndroid.sourceFetchFile = (reqId) => {
+      queueMicrotask(() => fakeWin.dispatchEvent({
+        type: 'ttv-native-source-file-result',
+        detail: {
+          requestId: reqId,
+          ok: true,
+          fileUrl: 'https://appassets.androidplatform.net/_ttv_dl/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          finalUrl: 'https://example.org/book.txt',
+          fileName: 'book.txt',
+          contentType: 'text/plain'
+        }
+      }));
+    };
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).includes('/_ttv_dl/'));
+      return new Response(sampleBytes, { status: 200 });
+    };
+    const r1 = await fetchExternalSourceFile({ url: 'https://example.org/book.txt' });
+    assert.deepEqual(Array.from(r1.bytes), Array.from(sampleBytes));
+
+    // 2. Legacy base64 fallback
+    fakeWin.TtvAndroid.sourceFetchFile = (reqId) => {
+      queueMicrotask(() => fakeWin.dispatchEvent({
+        type: 'ttv-native-source-file-result',
+        detail: {
+          requestId: reqId,
+          ok: true,
+          base64: Buffer.from('legacy').toString('base64'),
+          finalUrl: 'https://example.org/legacy.txt',
+          fileName: 'legacy.txt',
+          contentType: 'text/plain'
+        }
+      }));
+    };
+    const r2 = await fetchExternalSourceFile({ url: 'https://example.org/legacy.txt' });
+    assert.equal(new TextDecoder().decode(r2.bytes), 'legacy');
+
+    // 3. AbortSignal cancels cleanly
+    fakeWin.TtvAndroid.sourceFetchFile = () => {};
+    const ctrl = new AbortController();
+    const p = fetchExternalSourceFile({ url: 'https://example.org/slow.txt', signal: ctrl.signal });
+    ctrl.abort();
+    await assert.rejects(() => p, (err) => err?.name === 'AbortError');
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
+  }
 });

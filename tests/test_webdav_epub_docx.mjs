@@ -295,7 +295,14 @@ test('backup prefs validator rejects invalid/stale prefs without touching newer 
       'ttv.theme': 'bogus-theme',
       'ttv.bilingualMode': 'interleave',
       'ttv.ttsPrefs': '{not-json',
-      'ttv.translatePrefs': JSON.stringify({ provider: 'custom', customBaseUrl: 'http://evil.example/v1' })
+      'ttv.translatePrefs': JSON.stringify({ provider: 'custom', customBaseUrl: 'http://evil.example/v1' }),
+      'ttv.ttsCustomCfg': JSON.stringify({
+        geminiModel: 'gemini-3.8-flash-lite-tts',
+        openaiBaseUrl: 'http://evil.example/v1',
+        openaiModel: 'gpt-4o-mini-tts',
+        openaiCustomVoice: 'alloy',
+        apiKey: 'sk-should-be-dropped'
+      })
     },
     { exportedAt: '2026-12-23T00:00:00.000Z', localPrefsUpdatedAt: '2026-12-22T00:00:00.000Z' }
   );
@@ -305,6 +312,12 @@ test('backup prefs validator rejects invalid/stale prefs without touching newer 
   assert.equal(globalThis.localStorage.getItem('ttv.ttsPrefs'), null); // invalid JSON ignored
   const trPrefs = JSON.parse(globalThis.localStorage.getItem('ttv.translatePrefs') || '{}');
   assert.equal(trPrefs.customBaseUrl, ''); // insecure HTTP remote base URL cleared
+  const ttsCustom = JSON.parse(globalThis.localStorage.getItem('ttv.ttsCustomCfg') || '{}');
+  assert.equal(ttsCustom.geminiModel, 'gemini-3.8-flash-lite-tts');
+  assert.equal(ttsCustom.openaiBaseUrl, '');
+  assert.equal(ttsCustom.openaiModel, 'gpt-4o-mini-tts');
+  assert.equal(ttsCustom.openaiCustomVoice, 'alloy');
+  assert.equal('apiKey' in ttsCustom, false);
 
   await assert.rejects(
     () => restoreFromBackupObject({ format: 'bad-format', data: {} }),

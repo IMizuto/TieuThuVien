@@ -141,7 +141,8 @@ object NativeHttpBridge {
 
     data class FileRequest(
         val url: String,
-        val maxBytes: Int = HARD_FILE_MAX_BYTES
+        val maxBytes: Int = HARD_FILE_MAX_BYTES,
+        val encodeBase64: Boolean = true
     )
 
     data class FileResponse(
@@ -154,7 +155,8 @@ object NativeHttpBridge {
         val blocked: Boolean = false,
         val blockedKind: String = "",
         val blockedMessage: String = "",
-        val isHtmlPage: Boolean = false
+        val isHtmlPage: Boolean = false,
+        val rawBytes: ByteArray = ByteArray(0)
     )
 
     data class LlmRequest(
@@ -607,7 +609,8 @@ object NativeHttpBridge {
                 contentType = raw.contentType,
                 fileName = extractFileNameFromDisposition(raw.contentDisposition, currentUrl),
                 bytes = decompressed.size,
-                base64 = NativeHttpIo.encodeBase64(decompressed)
+                base64 = if (req.encodeBase64) NativeHttpIo.encodeBase64(decompressed) else "",
+                rawBytes = decompressed
             )
         }
     }

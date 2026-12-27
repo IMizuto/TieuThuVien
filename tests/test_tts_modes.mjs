@@ -17,7 +17,8 @@ import {
   buildTtsQueueFromCached,
   mergeShortTtsItems,
   createAudioPrefetchManager,
-  buildTtsMediaSignature
+  buildTtsMediaSignature,
+  syncAudioElementMetadata
 } from '../js/tts.js';
 
 // 1. Read modes & clear Vietnamese labels
@@ -313,6 +314,17 @@ assert.equal(pickWebSpeechVoice([], 'vi-VN'), null);
   assert.notEqual(s1, buildTtsMediaSignature({ active: false, playing: true, title: 'Truyện A', subtitle: 'Đoạn 1/10' }));
   assert.notEqual(s1, buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện B', subtitle: 'Đoạn 1/10' }));
   assert.notEqual(s1, buildTtsMediaSignature({ active: true, playing: true, title: 'Truyện A', subtitle: 'Đoạn 2/10' }));
+}
+
+// 14. (#4) syncAudioElementMetadata handles preloaded audio whose loadedmetadata already fired
+{
+  const words = [{ text: 'Xin' }, { text: 'chào' }];
+  const durMs = syncAudioElementMetadata({ readyState: 4, duration: 4.0 }, words);
+  assert.equal(durMs, 4000);
+  assert.equal(typeof words[0].offsetMs, 'number');
+  assert.equal(typeof words[1].durationMs, 'number');
+  assert.equal(syncAudioElementMetadata({ readyState: 0, duration: NaN }, []), 0);
+  assert.equal(syncAudioElementMetadata({ readyState: 1, duration: 0 }, []), 0);
 }
 
 console.log('TTS_MODES_TEST_OK');

@@ -31,9 +31,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +54,13 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         val tempFile: File,
         val byteCount: Long
     )
+
+    private data class StagedDownload(
+        val file: File,
+        val createdAtMs: Long
+    )
+
+    private val stagedDownloads = ConcurrentHashMap<String, StagedDownload>()
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
@@ -281,6 +291,10 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
             val url = request.url ?: return null
             if (!APP_HOST.equals(url.host, ignoreCase = true)) {
                 return null
+            }
+            val path = url.path.orEmpty()
+            if (path.startsWith(STAGED_DOWNLOAD_PREFIX)) {
+                return serveStagedDownload(path.removePrefix(STAGED_DOWNLOAD_PREFIX))
             }
             val response = assetLoader.shouldInterceptRequest(url) ?: return null
             val resolvedMime = AssetMimeTypes.resolve(url.path)
@@ -773,6 +787,58 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    private fun pruneExpiredDownloads(nowMs: Long = System.currentTimeMillis()) {
+        val expired = mutableListOf<String>()
+        for ((token, staged) in stagedDownloads) {
+            if (nowMs - staged.createdAtMs > STAGED_DOWNLOAD_TTL_MS || !staged.file.isFile) {
+                expired.add(token)
+            }
+        }
+        for (token in expired) {
+            stagedDownloads.remove(token)?.file?.delete()
+        }
+    }
+
+    private fun serveStagedDownload(token: String): WebResourceResponse {
+        val notFound = {
+            WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                404,
+                "Not Found",
+                mapOf("Cache-Control" to "no-store"),
+                ByteArrayInputStream(ByteArray(0))
+            )
+        }
+        if (!STAGED_TOKEN_RE.matches(token)) return notFound()
+        val staged = stagedDownloads.remove(token) ?: return notFound()
+        val file = staged.file
+        if (!file.isFile) return notFound()
+        return try {
+            val len = file.length().toString()
+            val autoDeleteStream = object : FilterInputStream(file.inputStream()) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        file.delete()
+                    }
+                }
+            }
+            WebResourceResponse(
+                "application/octet-stream",
+                null,
+                200,
+                "OK",
+                mapOf("Cache-Control" to "no-store", "Content-Length" to len),
+                autoDeleteStream
+            )
+        } catch (_: Exception) {
+            file.delete()
+            notFound()
+        }
+    }
+
     override fun onSourceFetchFile(requestId: String, payloadJson: String) {
         activityScope.launch {
             val resultJson = withContext(Dispatchers.IO) {
@@ -785,9 +851,20 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                     }
                     val req = NativeHttpBridge.FileRequest(
                         url = obj.optString("url"),
-                        maxBytes = maxBytes
+                        maxBytes = maxBytes,
+                        encodeBase64 = false
                     )
                     val resp = NativeHttpBridge.fetchFile(req)
+                    var fileUrl = ""
+                    if (!resp.blocked && !resp.isHtmlPage && resp.rawBytes.isNotEmpty()) {
+                        pruneExpiredDownloads()
+                        val token = UUID.randomUUID().toString().replace("-", "")
+                        val dir = File(cacheDir, PENDING_DOWNLOADS_DIR).apply { mkdirs() }
+                        val stagedFile = File(dir, "$token.bin")
+                        stagedFile.writeBytes(resp.rawBytes)
+                        stagedDownloads[token] = StagedDownload(stagedFile, System.currentTimeMillis())
+                        fileUrl = "https://$APP_HOST$STAGED_DOWNLOAD_PREFIX$token"
+                    }
                     JSONObject()
                         .put("requestId", requestId)
                         .put("ok", true)
@@ -796,7 +873,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
                         .put("contentType", resp.contentType)
                         .put("fileName", resp.fileName)
                         .put("bytes", resp.bytes)
-                        .put("base64", resp.base64)
+                        .put("fileUrl", fileUrl)
                         .put("blocked", resp.blocked)
                         .put("blockedKind", resp.blockedKind)
                         .put("blockedMessage", resp.blockedMessage)
@@ -1088,6 +1165,9 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         pendingSave?.tempFile?.delete()
         pendingSave = null
         File(cacheDir, PENDING_EXPORTS_DIR).deleteRecursively()
+        stagedDownloads.values.forEach { it.file.delete() }
+        stagedDownloads.clear()
+        File(cacheDir, PENDING_DOWNLOADS_DIR).deleteRecursively()
         if (::nativeTts.isInitialized) {
             nativeTts.release()
         }
@@ -1116,6 +1196,10 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_TTS_MEDIA_ACTION = "ttv-native-tts-media"
         private const val EVENT_UPDATE_STATUS = "ttv-update-status"
         private const val PENDING_EXPORTS_DIR = "pending_exports"
+        private const val PENDING_DOWNLOADS_DIR = "pending_downloads"
+        private const val STAGED_DOWNLOAD_PREFIX = "/_ttv_dl/"
+        private const val STAGED_DOWNLOAD_TTL_MS = 5 * 60 * 1000L
+        private val STAGED_TOKEN_RE = Regex("^[a-f0-9]{32}$")
         private const val MAX_EXPORT_BYTES = 64 * 1024 * 1024
     }
 }

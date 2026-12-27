@@ -2,6 +2,8 @@ package io.tieuthuvien.app
 
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -89,35 +91,51 @@ object NativeWebDavClient {
         }
     }
 
+    internal fun prioritizeAddresses(addresses: List<InetAddress>, maxAttempts: Int = 3): List<InetAddress> =
+        addresses.sortedBy { if (it is Inet4Address) 0 else 1 }.take(maxAttempts)
+
     private fun executeSingleHop(
         method: String,
         target: WebDavSecurity.ValidatedTarget,
-        addresses: List<java.net.InetAddress>,
+        addresses: List<InetAddress>,
         auth: String?,
         depth: String?,
         contentType: String?,
         ifMatch: String?,
         bodyBytes: ByteArray
     ): WebDavResponse {
+        val candidates = prioritizeAddresses(addresses, 3)
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val socket = (factory.createSocket() as SSLSocket)
-        socket.use { tls ->
-            tls.soTimeout = WebDavSecurity.TIMEOUT_MS
-            val params = tls.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            if (!NativeHttpIo.isIpLiteral(target.host)) {
-                params.serverNames = listOf(SNIHostName(target.host))
-            }
-            tls.sslParameters = params
+        var lastConnectError: IOException? = null
+        var socket: SSLSocket? = null
 
+        for (addr in candidates) {
+            val candidateSocket = factory.createSocket() as SSLSocket
             try {
-                tls.connect(InetSocketAddress(addresses.first(), target.port), WebDavSecurity.TIMEOUT_MS)
-                tls.startHandshake()
+                candidateSocket.soTimeout = WebDavSecurity.TIMEOUT_MS
+                val params = candidateSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                if (!NativeHttpIo.isIpLiteral(target.host)) {
+                    params.serverNames = listOf(SNIHostName(target.host))
+                }
+                candidateSocket.sslParameters = params
+                candidateSocket.connect(InetSocketAddress(addr, target.port), WebDavSecurity.TIMEOUT_MS)
+                candidateSocket.startHandshake()
+                socket = candidateSocket
+                break
             } catch (_: SSLException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
                 throw IOException("Lỗi chứng chỉ TLS/SSL khi kết nối máy chủ WebDAV")
-            } catch (_: IOException) {
-                throw IOException("Không kết nối được tới máy chủ WebDAV")
+            } catch (ex: IOException) {
+                try { candidateSocket.close() } catch (_: Exception) {}
+                lastConnectError = ex
             }
+        }
+
+        val connectedSocket = socket
+            ?: throw IOException("Không kết nối được tới máy chủ WebDAV", lastConnectError)
+
+        connectedSocket.use { tls ->
 
             val hostHeader = if (target.host.contains(':')) {
                 if (target.port == 443) "[${target.host}]" else "[${target.host}]:${target.port}"

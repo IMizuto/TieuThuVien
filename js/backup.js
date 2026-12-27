@@ -19,6 +19,7 @@ const SAFE_LS_KEYS = [
   'ttv.readerFlow',
   'ttv.bilingualMode',
   'ttv.ttsPrefs',
+  'ttv.ttsCustomCfg',
   'ttv.comicPrefs',
   'ttv.libraryPrefs'
 ];
@@ -26,6 +27,7 @@ const JSON_PREF_KEYS = new Set([
   LEGACY_PREF_KEY,
   TR_PREFS_KEY,
   'ttv.ttsPrefs',
+  'ttv.ttsCustomCfg',
   'ttv.comicPrefs',
   'ttv.libraryPrefs'
 ]);
@@ -53,6 +55,19 @@ function sanitizePrefValue(key, rawVal) {
         obj.customBaseUrl = '';
         return JSON.stringify(obj);
       }
+    }
+    if (key === 'ttv.ttsCustomCfg') {
+      const clean = {
+        geminiModel: typeof obj.geminiModel === 'string' ? obj.geminiModel.trim() : '',
+        openaiBaseUrl: '',
+        openaiModel: typeof obj.openaiModel === 'string' ? obj.openaiModel.trim() : '',
+        openaiCustomVoice: typeof obj.openaiCustomVoice === 'string' ? obj.openaiCustomVoice.trim() : ''
+      };
+      if (typeof obj.openaiBaseUrl === 'string' && obj.openaiBaseUrl.trim()) {
+        const checked = validateCustomBaseUrl(obj.openaiBaseUrl);
+        clean.openaiBaseUrl = checked.ok ? checked.baseUrl : '';
+      }
+      return JSON.stringify(clean);
     }
     return rawVal;
   }

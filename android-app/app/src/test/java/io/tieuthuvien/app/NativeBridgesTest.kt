@@ -182,4 +182,17 @@ class NativeBridgesTest {
         assertEquals("en", NativeTtsManager.classifyVoiceLang("en", "en-us-x-sfg-local"))
         assertFalse(NativeTtsManager.shouldFallbackToUs("vie"))
     }
+
+    @Test
+    fun prioritizesIpv4AndCapsWebDavAttempts() {
+        val v6a = InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946")
+        val v6b = InetAddress.getByName("2001:4860:4860::8888")
+        val v4a = InetAddress.getByName("93.184.216.34")
+        val v4b = InetAddress.getByName("1.1.1.1")
+        val ordered = NativeWebDavClient.prioritizeAddresses(listOf(v6a, v4a, v6b, v4b), 3)
+        assertEquals(3, ordered.size)
+        assertEquals("93.184.216.34", ordered[0].hostAddress)
+        assertEquals("1.1.1.1", ordered[1].hostAddress)
+        assertEquals(v6a.hostAddress, ordered[2].hostAddress)
+    }
 }

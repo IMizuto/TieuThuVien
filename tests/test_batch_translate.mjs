@@ -214,4 +214,97 @@ const preCached = [
   assert.ok(stopped.lastError.includes('[ĐÃ ẨN KHÓA]'));
 }
 
+// 6. (#5) Repeated identical lines must match exact `bookId::chapterId::id` key, not a hash Set
+{
+  const repeatedCh = [
+    { chapterId: 'sec:0', title: '第一章', blocks: [{ tag: 'p', text: 'Vâng.' }, { tag: 'p', text: 'Vâng.' }] }
+  ];
+  const partialCache = [
+    {
+      key: 'book-1::sec:0::0',
+      chapterKey: 'book-1::sec:0',
+      srcHash: fakeHash('Vâng.'),
+      dst: 'Vâng ạ.',
+      targetLang: 'vi'
+    }
+  ];
+  const env = makeFakeDeps({
+    chapters: repeatedCh,
+    initialTranslations: partialCache,
+    translateImpl: async (items, opts, trRows) => {
+      const m = new Map();
+      for (const it of items) {
+        trRows.push({
+          key: `book-1::${opts.chapterId}::${it.id}`,
+          chapterKey: `book-1::${opts.chapterId}`,
+          srcHash: it.srcHash,
+          dst: 'Vâng ạ.',
+          targetLang: 'vi'
+        });
+        m.set(it.id, { dst: 'Vâng ạ.' });
+      }
+      return m;
+    }
+  });
+  const engine = createBatchTranslateEngine(env.deps);
+  const job = await engine.createJob({ book: env.book, startIndex: 0, endIndex: 0, totalChapters: 1, translateTitles: false });
+  const done = await engine.start(job);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.stats.skippedChapters, 0);
+  assert.ok(env.calls.some((c) => c.chapterId === 'sec:0'));
+}
+
+// 7. (#3a) Single network error on the LAST chapter must pause (never stay stuck at 'running')
+{
+  const env = makeFakeDeps({
+    chapters: chData.slice(0, 2),
+    translateImpl: async (items, opts, trRows) => {
+      if (opts.chapterId === 'sec:1') {
+        throw new Error('Network timeout');
+      }
+      const m = new Map();
+      for (const it of items) {
+        trRows.push({ key: `book-1::${opts.chapterId}::${it.id}`, chapterKey: `book-1::${opts.chapterId}`, srcHash: it.srcHash, dst: `VI:${it.text}`, targetLang: 'vi' });
+        m.set(it.id, { dst: `VI:${it.text}` });
+      }
+      return m;
+    }
+  });
+  const engine = createBatchTranslateEngine(env.deps);
+  const job = await engine.createJob({ book: env.book, startIndex: 0, endIndex: 1, totalChapters: 2, translateTitles: false });
+  const stopped = await engine.start(job);
+  assert.equal(stopped.status, 'paused');
+  assert.equal(stopped.currentIndex, 1);
+  assert.ok(stopped.lastError.includes('Network timeout'));
+}
+
+// 8. (#3b) Single error on a middle chapter + success on last -> pause at failed chapter, then resume cleanly
+{
+  let failOnce = true;
+  const env = makeFakeDeps({
+    chapters: chData,
+    translateImpl: async (items, opts, trRows) => {
+      if (opts.chapterId === 'sec:1' && failOnce) {
+        failOnce = false;
+        throw new Error('Transient 502');
+      }
+      const m = new Map();
+      for (const it of items) {
+        trRows.push({ key: `book-1::${opts.chapterId}::${it.id}`, chapterKey: `book-1::${opts.chapterId}`, srcHash: it.srcHash, dst: `VI:${it.text}`, targetLang: 'vi' });
+        m.set(it.id, { dst: `VI:${it.text}` });
+      }
+      return m;
+    }
+  });
+  const engine = createBatchTranslateEngine(env.deps);
+  const job = await engine.createJob({ book: env.book, startIndex: 0, endIndex: 2, totalChapters: 3, translateTitles: false });
+  const paused = await engine.start(job);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.currentIndex, 1);
+
+  const resumed = await engine.start(paused.id);
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.currentIndex, 3);
+}
+
 console.log('TEST_BATCH_TRANSLATE_OK');

@@ -24,15 +24,36 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
 
 export const CURATED_TITLE_HINTS = [
   { title: '诡秘之主', viTitle: 'Quỷ Bí Chi Chủ', author: '爱潜水的乌贼', lang: 'zh', note: 'Lord of the Mysteries' },
+  { title: '宿命之环', viTitle: 'Túc Mệnh Chi Hoàn', author: '爱潜水的乌贼', lang: 'zh', note: 'Quỷ Bí phần 2' },
+  { title: '斗破苍穹', viTitle: 'Đấu Phá Thương Khung', author: '天蚕土豆', lang: 'zh', note: 'Huyền huyễn' },
+  { title: '斗罗大陆', viTitle: 'Đấu La Đại Lục', author: '唐家三少', lang: 'zh', note: 'Huyền huyễn' },
   { title: '凡人修仙传', viTitle: 'Phàm Nhân Tu Tiên Truyện', author: '忘语', lang: 'zh', note: 'Tiên hiệp kinh điển' },
+  { title: '遮天', viTitle: 'Già Thiên', author: '辰东', lang: 'zh', note: 'Huyền huyễn tiên hiệp' },
+  { title: '完美世界', viTitle: 'Thế Giới Hoàn Mỹ', author: '辰东', lang: 'zh', note: 'Huyền huyễn' },
+  { title: '神墓', viTitle: 'Thần Mộ', author: '辰东', lang: 'zh', note: 'Huyền huyễn' },
+  { title: '仙逆', viTitle: 'Tiên Nghịch', author: '耳根', lang: 'zh', note: 'Tiên hiệp' },
+  { title: '求魔', viTitle: 'Cầu Ma', author: '耳根', lang: 'zh', note: 'Tiên hiệp' },
+  { title: '我欲封天', viTitle: 'Ngã Dục Phong Thiên', author: '耳根', lang: 'zh', note: 'Tiên hiệp' },
+  { title: '一念永恒', viTitle: 'Nhất Niệm Vĩnh Hằng', author: '耳根', lang: 'zh', note: 'Tiên hiệp hài' },
   { title: '大奉打更人', viTitle: 'Đại Phụng Đả Canh Nhân', author: '卖报小郎君', lang: 'zh', note: 'Huyền huyễn phá án' },
   { title: '全职高手', viTitle: 'Toàn Chức Cao Thủ', author: '蝴蝶蓝', lang: 'zh', note: 'Võng du / eSports' },
+  { title: '全职法师', viTitle: 'Toàn Chức Pháp Sư', author: '乱', lang: 'zh', note: 'Đô thị ma pháp' },
   { title: '蛊真人', viTitle: 'Cổ Chân Nhân', author: '蛊真人', lang: 'zh', note: 'Hắc ám tu tiên' },
-  { title: '宿命之环', viTitle: 'Túc Mệnh Chi Hoàn', author: '爱潜水的乌贼', lang: 'zh', note: 'Quỷ Bí phần 2' },
+  { title: '牧神记', viTitle: 'Mục Thần Ký', author: '宅猪', lang: 'zh', note: 'Huyền huyễn' },
+  { title: '盘龙', viTitle: 'Bàn Long', author: '我吃西红柿', lang: 'zh', note: 'Kỳ huyễn' },
+  { title: '星辰变', viTitle: 'Tinh Thần Biến', author: '我吃西红柿', lang: 'zh', note: 'Tiên hiệp' },
+  { title: '诛仙', viTitle: 'Tru Tiên', author: '萧鼎', lang: 'zh', note: 'Tiên hiệp kinh điển' },
+  { title: '剑来', viTitle: 'Kiếm Lai', author: '烽火戏诸侯', lang: 'zh', note: 'Tiên hiệp' },
+  { title: '将夜', viTitle: 'Tướng Dạ', author: '猫腻', lang: 'zh', note: 'Huyền huyễn' },
+  { title: '庆余年', viTitle: 'Khánh Dư Niên', author: '猫腻', lang: 'zh', note: 'Cổ đại quyền mưu' },
+  { title: '道诡异仙', viTitle: 'Đạo Quỷ Dị Tiên', author: '狐尾的笔', lang: 'zh', note: 'Huyền nghi tu tiên' },
+  { title: '神秘复苏', viTitle: 'Thần Bí Phục Tô', author: '佛前献花', lang: 'zh', note: 'Linh dị' },
   { title: 'Re:ゼロから始める異世界生活', viTitle: 'Re:Zero', author: '長月達平', lang: 'ja', note: 'Isekai light novel' },
   { title: '転生したらスライムだった件', viTitle: 'Chuyển Sinh Thành Slime', author: '伏瀬', lang: 'ja', note: 'Tensura' },
   { title: '無職転生', viTitle: 'Mushoku Tensei', author: '理不尽な孫の手', lang: 'ja', note: 'Thất nghiệp chuyển sinh' },
   { title: 'オーバーロード', viTitle: 'Overlord', author: '丸山くがね', lang: 'ja', note: 'Dark fantasy LN' },
+  { title: 'ソードアート・オンライン', viTitle: 'Sword Art Online', author: '川原礫', lang: 'ja', note: 'SAO light novel' },
+  { title: '전지적 독자 시점', viTitle: 'Toàn Tri Độc Giả', author: '싱숑', lang: 'ko', note: 'Omniscient Reader' },
   { title: 'Dune', viTitle: 'Xứ Cát', author: 'Frank Herbert', lang: 'en', note: 'Sci-fi classic' },
   { title: 'The Hobbit', viTitle: 'Anh Chàng Hobbit', author: 'J.R.R. Tolkien', lang: 'en', note: 'High fantasy' }
 ];
@@ -72,6 +93,367 @@ export function detectScriptLang(text = '') {
   if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(s)) return 'zh';
   if (/[ăâđêôơưĂÂĐÊÔƠƯàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]/i.test(s)) return 'vi';
   return 'en';
+}
+
+export function foldDiacritics(str = '') {
+  return String(str ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function stripWikiTitleSuffix(title = '') {
+  return normalizeFinderQuery(
+    String(title ?? '').replace(/\s*[（(]\s*(?:tiểu thuyết|truyện|light novel|novel|web novel|小说|網絡小說|网络小说|ライトノベル|小説|소설|manga|anime|phim|film|电视剧|電視劇|动画|動畫|电影|電影|漫画|漫畫|テレビアニメ|ドラマ|드라마)[^）)]*[）)]\s*$/i, '')
+  );
+}
+
+export function findLocalTitleMatch(query, { langHint = 'auto', history = [] } = {}) {
+  const folded = foldDiacritics(query);
+  if (!folded || folded.length < 2) return null;
+  const pool = [
+    ...(Array.isArray(history) ? history : []),
+    ...CURATED_TITLE_HINTS
+  ];
+  let best = null;
+  let bestScore = -1;
+  for (const item of pool) {
+    if (!item || !item.title) continue;
+    const itemLang = ALLOWED_LANGS.has(item.lang) ? item.lang : detectScriptLang(item.title);
+    // Skip entries that are still Vietnamese when user wants a foreign original
+    if (itemLang === 'vi') continue;
+    if (langHint !== 'auto' && itemLang !== langHint) continue;
+
+    const fields = [item.viTitle, item.title, item.note].filter(Boolean).map(foldDiacritics);
+    let score = -1;
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      if (!f) continue;
+      if (f === folded) score = Math.max(score, i === 0 ? 100 : 95);
+      else if (f.startsWith(folded) && folded.length >= 4) score = Math.max(score, 70);
+      else if (folded.length >= 5 && f.includes(folded)) score = Math.max(score, 55);
+      else if (i === 0 && f.length >= 5 && folded.includes(f)) score = Math.max(score, 50);
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        title: item.title,
+        viTitle: item.viTitle || '',
+        author: item.author || '',
+        lang: itemLang,
+        note: item.note || 'Từ điển cục bộ',
+        source: 'local'
+      };
+    }
+  }
+  return best;
+}
+
+function getLangPriorityOrder(langHint = 'auto') {
+  if (langHint === 'zh') return ['zh', 'ja', 'ko', 'en'];
+  if (langHint === 'ja') return ['ja', 'zh', 'en', 'ko'];
+  if (langHint === 'ko') return ['ko', 'zh', 'ja', 'en'];
+  if (langHint === 'en') return ['en', 'zh', 'ja', 'ko'];
+  return ['zh', 'ja', 'ko', 'en'];
+}
+
+export function isRelevantWikiTitleMatch(query = '', candidateViTitle = '') {
+  const foldedQuery = foldDiacritics(query);
+  if (!foldedQuery) return true;
+  const foldedCand = foldDiacritics(candidateViTitle);
+  if (!foldedCand) return false;
+  if (foldedCand === foldedQuery) return true;
+  const qTokens = foldedQuery.split(/[^a-z0-9]+/).filter(Boolean);
+  const cTokens = foldedCand.split(/[^a-z0-9]+/).filter(Boolean);
+  if (!qTokens.length || !cTokens.length) return false;
+  if (qTokens.length === 1) {
+    return cTokens.includes(qTokens[0]) && cTokens.length <= 2;
+  }
+  const cSet = new Set(cTokens);
+  const hits = qTokens.filter((t) => cSet.has(t)).length;
+  return hits >= 2 && (hits / qTokens.length) >= 0.65 && (hits / cTokens.length) >= 0.5;
+}
+
+export function parseWikipediaLanglinksJson(json, { langHint = 'auto', query = '' } = {}) {
+  const pagesObj = json?.query?.pages;
+  if (!pagesObj || typeof pagesObj !== 'object') return [];
+  const pages = Object.values(pagesObj).sort((a, b) => (Number(a?.index) || 99) - (Number(b?.index) || 99));
+  const order = getLangPriorityOrder(langHint);
+  const foldedQuery = foldDiacritics(query);
+  const items = [];
+  const seen = new Set();
+
+  for (const page of pages) {
+    if (!page || typeof page !== 'object') continue;
+    const viTitle = stripWikiTitleSuffix(page.title || '');
+    if (query && !isRelevantWikiTitleMatch(query, viTitle)) continue;
+    const qid = String(page.pageprops?.wikibase_item || '').trim();
+    const langlinks = Array.isArray(page.langlinks) ? page.langlinks : [];
+    const byLang = new Map();
+    for (const ll of langlinks) {
+      const lCode = String(ll?.lang || '').toLowerCase();
+      const rawTitle = ll?.['*'] || ll?.title || '';
+      const clean = stripWikiTitleSuffix(rawTitle);
+      if (!clean) continue;
+      if (lCode.startsWith('zh') && !byLang.has('zh')) byLang.set('zh', clean);
+      else if (lCode === 'ja' && !byLang.has('ja')) byLang.set('ja', clean);
+      else if (lCode === 'ko' && !byLang.has('ko')) byLang.set('ko', clean);
+      else if (lCode === 'en' && !byLang.has('en')) byLang.set('en', clean);
+    }
+
+    const pickedLangs = langHint !== 'auto'
+      ? (byLang.has(langHint) ? [langHint] : [])
+      : order.filter((l) => byLang.has(l)).slice(0, 2);
+
+    for (const lang of pickedLangs) {
+      const title = byLang.get(lang);
+      const key = `${lang}:${title.toLowerCase()}`;
+      if (!title || seen.has(key)) continue;
+      seen.add(key);
+      const isExact = foldedQuery && foldDiacritics(viTitle) === foldedQuery;
+      items.push({
+        title,
+        lang,
+        author: '',
+        viTitle,
+        note: 'Wikipedia',
+        source: 'wiki',
+        qid,
+        _rank: isExact ? 2 : 1
+      });
+    }
+  }
+
+  items.sort((a, b) => b._rank - a._rank);
+  return items.slice(0, MAX_TITLE_SUGGESTIONS).map(({ _rank, ...rest }) => rest);
+}
+
+export function parseWikidataEntitiesJson(json, { langHint = 'auto', query = '' } = {}) {
+  const entitiesObj = json?.entities;
+  if (!entitiesObj || typeof entitiesObj !== 'object') return [];
+  const order = getLangPriorityOrder(langHint);
+  const labelKeys = {
+    zh: ['zh-hans', 'zh-cn', 'zh-sg', 'zh', 'zh-hant', 'zh-tw'],
+    ja: ['ja'],
+    ko: ['ko'],
+    en: ['en']
+  };
+  const items = [];
+  const seen = new Set();
+
+  for (const [qid, ent] of Object.entries(entitiesObj)) {
+    if (!ent || ent.missing !== undefined || typeof ent !== 'object') continue;
+    const labels = ent.labels || {};
+    const viTitle = stripWikiTitleSuffix(labels.vi?.value || '');
+    if (query && !isRelevantWikiTitleMatch(query, viTitle)) continue;
+    const candidates = langHint !== 'auto' ? [langHint] : order;
+    for (const lang of candidates) {
+      let value = '';
+      for (const k of labelKeys[lang] || [lang]) {
+        const v = stripWikiTitleSuffix(labels[k]?.value || '');
+        if (v) {
+          value = v;
+          break;
+        }
+      }
+      if (!value) continue;
+      if (lang === 'zh' && !/[\u4e00-\u9fff]/.test(value)) continue;
+      const key = `${lang}:${value.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        title: value,
+        lang,
+        author: '',
+        viTitle,
+        note: 'Wikidata',
+        source: 'wiki',
+        qid
+      });
+      if (langHint === 'auto') break;
+    }
+    if (items.length >= MAX_TITLE_SUGGESTIONS) break;
+  }
+
+  return items;
+}
+
+export async function lookupOriginalTitlesFree(query, {
+  langHint = 'auto',
+  fetchSourceImpl = fetchExternalSource
+} = {}) {
+  const clean = normalizeFinderQuery(query);
+  if (!clean) return { items: [], source: 'wiki' };
+
+  const wikiItems = [];
+  const qids = [];
+  try {
+    const wpUrl = `https://vi.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(clean)}&gsrlimit=5&prop=langlinks|pageprops&lllimit=50&format=json&utf8=1`;
+    const wpResp = await fetchSourceImpl({
+      url: wpUrl,
+      charset: 'utf-8',
+      accept: 'application/json',
+      acceptLanguage: 'vi,en;q=0.8'
+    });
+    if (wpResp && !wpResp.blocked && wpResp.body) {
+      const wpJson = JSON.parse(wpResp.body);
+      const parsed = parseWikipediaLanglinksJson(wpJson, { langHint, query: clean });
+      wikiItems.push(...parsed);
+      const pagesObj = wpJson?.query?.pages || {};
+      const sortedPages = Object.values(pagesObj).sort((a, b) => (Number(a?.index) || 99) - (Number(b?.index) || 99));
+      for (const p of sortedPages) {
+        const viTitle = stripWikiTitleSuffix(p?.title || '');
+        if (!isRelevantWikiTitleMatch(clean, viTitle)) continue;
+        const qid = String(p?.pageprops?.wikibase_item || '').trim();
+        if (/^Q\d+$/.test(qid) && !qids.includes(qid)) qids.push(qid);
+      }
+    }
+  } catch (_) {}
+
+  let wdItems = [];
+  try {
+    if (!qids.length && (!wikiItems.length || langHint === 'zh')) {
+      const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(clean)}&language=vi&limit=5&format=json`;
+      const sResp = await fetchSourceImpl({
+        url: searchUrl,
+        charset: 'utf-8',
+        accept: 'application/json',
+        acceptLanguage: 'vi,en;q=0.8'
+      });
+      if (sResp && !sResp.blocked && sResp.body) {
+        const sJson = JSON.parse(sResp.body);
+        for (const hit of Array.isArray(sJson?.search) ? sJson.search : []) {
+          const id = String(hit?.id || '').trim();
+          if (/^Q\d+$/.test(id) && !qids.includes(id)) qids.push(id);
+        }
+      }
+    }
+
+    if (qids.length && (!wikiItems.length || langHint === 'zh' || langHint === 'auto')) {
+      const entUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qids.slice(0, 5).join('|'))}&props=labels|descriptions&languages=zh-hans|zh-cn|zh-sg|zh|ja|ko|en|vi&format=json`;
+      const eResp = await fetchSourceImpl({
+        url: entUrl,
+        charset: 'utf-8',
+        accept: 'application/json',
+        acceptLanguage: 'vi,zh-CN;q=0.9,en;q=0.8'
+      });
+      if (eResp && !eResp.blocked && eResp.body) {
+        wdItems = parseWikidataEntitiesJson(JSON.parse(eResp.body), { langHint, query: clean });
+      }
+    }
+  } catch (_) {}
+
+  // Prefer Wikidata Simplified Chinese (zh-hans) labels ahead of Wikipedia traditional/mixed titles
+  const wdQids = new Set(
+    wdItems
+      .filter((x) => x && x.qid)
+      .map((x) => `${x.lang}:${x.qid}`)
+  );
+  const merged = [];
+  const seen = new Set();
+  for (const item of [...wdItems, ...wikiItems]) {
+    if (!item?.title) continue;
+    if (item.note === 'Wikipedia' && item.qid && wdQids.has(`${item.lang}:${item.qid}`)) continue;
+    const key = `${item.lang}:${item.title.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({
+      title: item.title,
+      lang: item.lang,
+      author: item.author || '',
+      viTitle: item.viTitle || '',
+      note: item.note || 'Wikipedia',
+      source: 'wiki'
+    });
+    if (merged.length >= MAX_TITLE_SUGGESTIONS) break;
+  }
+
+  return { items: merged, source: 'wiki' };
+}
+
+export async function resolveOriginalTitleForSearch(query, {
+  langHint = 'auto',
+  history = [],
+  fetchSourceImpl = fetchExternalSource,
+  suggestAiImpl,
+  hasAiKey = false
+} = {}) {
+  const clean = normalizeFinderQuery(query);
+  if (!clean) {
+    return { resolvedTitle: '', converted: false, lang: langHint !== 'auto' ? langHint : 'en', source: 'fallback', matched: null, candidates: [] };
+  }
+
+  const scriptLang = detectScriptLang(clean);
+  const alreadyNative =
+    (scriptLang === 'zh' || scriptLang === 'ja' || scriptLang === 'ko') && (langHint === 'auto' || langHint === scriptLang) ||
+    (langHint === 'en' && scriptLang === 'en');
+  if (alreadyNative) {
+    return { resolvedTitle: clean, converted: false, lang: scriptLang, source: 'input', matched: null, candidates: [] };
+  }
+
+  // Tier 1: Local curated dictionary + search history (instant, diacritic-insensitive)
+  const localHit = findLocalTitleMatch(clean, { langHint, history });
+  if (localHit) {
+    return {
+      resolvedTitle: localHit.title,
+      converted: true,
+      lang: localHit.lang,
+      source: 'local',
+      matched: localHit,
+      candidates: [localHit]
+    };
+  }
+
+  // Tier 2: Free Wikipedia / Wikidata cross-language lookup (no API key needed)
+  const wikiRes = await lookupOriginalTitlesFree(clean, { langHint, fetchSourceImpl });
+  const wikiList = Array.isArray(wikiRes?.items) ? wikiRes.items : [];
+  if (wikiList.length) {
+    const best = wikiList[0];
+    return {
+      resolvedTitle: best.title,
+      converted: true,
+      lang: best.lang,
+      source: 'wiki',
+      matched: best,
+      candidates: wikiList
+    };
+  }
+
+  // Tier 3: BYOK AI fallback (only when configured)
+  if (hasAiKey) {
+    try {
+      const aiRes = await suggestOriginalTitles(clean, { langHint, suggestAiImpl });
+      const aiList = (aiRes?.items || []).filter((it) => {
+        if (!it?.title) return false;
+        if (langHint !== 'auto') return it.lang === langHint;
+        return it.lang !== 'vi';
+      });
+      if (aiList.length) {
+        const best = { ...aiList[0], source: 'ai' };
+        return {
+          resolvedTitle: best.title,
+          converted: true,
+          lang: best.lang,
+          source: 'ai',
+          matched: best,
+          candidates: aiList.map((x) => ({ ...x, source: 'ai' }))
+        };
+      }
+    } catch (_) {}
+  }
+
+  return {
+    resolvedTitle: clean,
+    converted: false,
+    lang: langHint !== 'auto' ? langHint : scriptLang,
+    source: 'fallback',
+    matched: null,
+    candidates: []
+  };
 }
 
 function stripJsonFence(raw = '') {
@@ -144,7 +526,7 @@ export function buildDownloadSearchQuery(title, { lang = 'auto', format = 'txt' 
   }
   if (fmt === 'all') {
     return resolvedLang === 'zh'
-      ? `${quoted} txt OR epub OR zip 下载`
+      ? `${quoted} 全本 txt 下载`
       : `${quoted} txt OR epub OR zip`;
   }
   // default: txt
@@ -279,7 +661,7 @@ function hasDdgBotChallenge(html = '') {
   return DDG_BOT_MARKERS.some((marker) => sample.includes(marker));
 }
 
-export function parseDuckDuckGoHtml(html = '', maxResults = MAX_FINDER_RESULTS) {
+export function parseDuckDuckGoHtml(html = '', maxResults = MAX_FINDER_RESULTS, { targetLang = '' } = {}) {
   const raw = String(html ?? '');
   if (hasDdgBotChallenge(raw)) {
     return {
@@ -316,6 +698,16 @@ export function parseDuckDuckGoHtml(html = '', maxResults = MAX_FINDER_RESULTS) 
     const snipMatch = windowHtml.match(/class\s*=\s*["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div|span)>/i);
     const title = stripHtmlTags(cur.titleHtml).slice(0, 180) || info.fileName || info.host;
     const snippet = snipMatch ? stripHtmlTags(snipMatch[1]).slice(0, 260) : '';
+    const sample = `${title} ${snippet}`;
+    let score = info.score;
+    if (targetLang === 'zh') {
+      if (/[\u4e00-\u9fff\u3400-\u4dbf]/.test(sample)) score += 15;
+      else if (/[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]/i.test(sample)) score -= 8;
+    } else if (targetLang === 'ja' && /[\u3040-\u30ff]/.test(sample)) {
+      score += 15;
+    } else if (targetLang === 'ko' && /[\uac00-\ud7af]/.test(sample)) {
+      score += 15;
+    }
 
     results.push({
       title,
@@ -325,7 +717,7 @@ export function parseDuckDuckGoHtml(html = '', maxResults = MAX_FINDER_RESULTS) 
       kind: info.kind,
       isDirectFile: info.isDirectFile,
       fileName: info.fileName,
-      score: info.score
+      score
     });
   }
 
@@ -417,7 +809,7 @@ export async function searchDownloadSources(title, {
     };
   }
 
-  const parsed = parseDuckDuckGoHtml(resp?.body || '', MAX_FINDER_RESULTS);
+  const parsed = parseDuckDuckGoHtml(resp?.body || '', MAX_FINDER_RESULTS, { targetLang: resolvedLang });
   if (parsed.blocked) {
     return {
       ok: false,
@@ -550,6 +942,32 @@ function isUnsafeZipPath(name = '') {
   return false;
 }
 
+async function readZipEntryBounded(entry, writer, remainingBytes) {
+  const limit = Math.max(0, Number(remainingBytes) || 0);
+  const ctrl = new AbortController();
+  let exceeded = false;
+  try {
+    const blob = await entry.getData(writer, {
+      signal: ctrl.signal,
+      onprogress: (progress) => {
+        if (progress > limit && !exceeded) {
+          exceeded = true;
+          ctrl.abort();
+        }
+      }
+    });
+    if (exceeded || blob.size > limit) {
+      throw new Error('Tổng dung lượng giải nén thực tế vượt trần an toàn 40 MB (chống zip bomb).');
+    }
+    return blob;
+  } catch (err) {
+    if (exceeded || ctrl.signal.aborted) {
+      throw new Error('Tổng dung lượng giải nén thực tế vượt trần an toàn 40 MB (chống zip bomb).');
+    }
+    throw err;
+  }
+}
+
 export async function extractNovelEntriesFromZip(bytes, { zipModuleLoader } = {}) {
   const u8 = toUint8Array(bytes);
   if (!looksLikeZipBytes(u8)) {
@@ -597,10 +1015,7 @@ export async function extractNovelEntriesFromZip(bytes, { zipModuleLoader } = {}
     if (epubEntries.length) {
       epubEntries.sort((a, b) => (Number(b.uncompressedSize) || 0) - (Number(a.uncompressedSize) || 0));
       const picked = epubEntries[0];
-      const blob = await picked.getData(new BlobWriter('application/epub+zip'));
-      if (blob.size > MAX_ZIP_UNCOMPRESSED_BYTES) {
-        throw new Error('Tệp EPUB giải nén vượt trần an toàn 40 MB.');
-      }
+      const blob = await readZipEntryBounded(picked, new BlobWriter('application/epub+zip'), MAX_ZIP_UNCOMPRESSED_BYTES);
       const epubBytes = new Uint8Array(await blob.arrayBuffer());
       const baseName = String(picked.filename || 'book.epub').replace(/\\/g, '/').split('/').pop() || 'book.epub';
       return { kind: 'epub', epubBytes, fileName: baseName };
@@ -620,11 +1035,8 @@ export async function extractNovelEntriesFromZip(bytes, { zipModuleLoader } = {}
     const files = [];
     let actualTotal = 0;
     for (const entry of textEntries) {
-      const blob = await entry.getData(new BlobWriter());
+      const blob = await readZipEntryBounded(entry, new BlobWriter(), MAX_ZIP_UNCOMPRESSED_BYTES - actualTotal);
       actualTotal += blob.size;
-      if (actualTotal > MAX_ZIP_UNCOMPRESSED_BYTES) {
-        throw new Error('Tổng dung lượng giải nén thực tế vượt trần an toàn 40 MB (chống zip bomb).');
-      }
       const entryBytes = new Uint8Array(await blob.arrayBuffer());
       const baseName = String(entry.filename || 'chuong.txt').replace(/\\/g, '/').split('/').pop() || 'chuong.txt';
       files.push({

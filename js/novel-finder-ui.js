@@ -8,12 +8,17 @@ import {
   CURATED_TITLE_HINTS,
   normalizeFinderQuery,
   detectScriptLang,
+  foldDiacritics,
+  findLocalTitleMatch,
+  lookupOriginalTitlesFree,
+  resolveOriginalTitleForSearch,
   suggestOriginalTitles,
   searchDownloadSources,
   inspectDirectSourceUrl,
   downloadAndPrepareNovel,
   saveNovelBundleToLibrary
 } from './novel-finder.js';
+import { getApiKeys, getTranslatePrefs } from './translate.js';
 
 const HISTORY_KEY = 'ttv.finderHistory';
 const MAX_HISTORY = 15;
@@ -84,12 +89,24 @@ function saveHistoryItem(item) {
 
 function matchesSuggestion(item, qLower) {
   if (!qLower) return true;
+  const qFold = foldDiacritics(qLower);
   return (
-    item.title.toLowerCase().includes(qLower) ||
-    (item.viTitle || '').toLowerCase().includes(qLower) ||
-    (item.author || '').toLowerCase().includes(qLower) ||
-    (item.note || '').toLowerCase().includes(qLower)
+    foldDiacritics(item.title).includes(qFold) ||
+    foldDiacritics(item.viTitle || '').includes(qFold) ||
+    foldDiacritics(item.author || '').includes(qFold) ||
+    foldDiacritics(item.note || '').includes(qFold)
   );
+}
+
+function hasConfiguredAi() {
+  try {
+    const prefs = getTranslatePrefs?.() || {};
+    if (prefs.provider === 'ollama') return true;
+    const keys = getApiKeys?.() || {};
+    return Boolean(prefs.provider && String(keys[prefs.provider] || '').trim());
+  } catch (_) {
+    return false;
+  }
 }
 
 function buildSafeMatchText(parent, text, query) {
@@ -162,6 +179,7 @@ export function createNovelFinderController({
   }
 
   let aiSuggestions = [];
+  let aiSuggestionsQuery = '';
   let shownItems = [];
   let activeIndex = 0;
   let listboxOpen = false;
@@ -248,8 +266,25 @@ export function createNovelFinderController({
   function renderSuggestions({ forceOpen = false } = {}) {
     const query = normalizeFinderQuery(titleInput.value);
     const qLower = query.toLowerCase();
-    const pool = buildPool();
-    shownItems = qLower ? pool.filter((item) => matchesSuggestion(item, qLower)).slice(0, 5) : pool.slice(0, 5);
+    const qFold = foldDiacritics(query);
+    if (aiSuggestions.length && qFold && qFold === aiSuggestionsQuery) {
+      const rest = buildPool()
+        .filter((it) => it.source !== 'ai' && it.source !== 'wiki' && matchesSuggestion(it, qLower));
+      const mergedShown = [];
+      const seenTitles = new Set();
+      for (const item of [...aiSuggestions, ...rest]) {
+        if (!item?.title) continue;
+        const key = item.title.toLowerCase();
+        if (seenTitles.has(key)) continue;
+        seenTitles.add(key);
+        mergedShown.push(item);
+        if (mergedShown.length >= 6) break;
+      }
+      shownItems = mergedShown;
+    } else {
+      const pool = buildPool();
+      shownItems = qLower ? pool.filter((item) => matchesSuggestion(item, qLower)).slice(0, 5) : pool.slice(0, 5);
+    }
     activeIndex = 0;
 
     suggestList.querySelectorAll('.u034-o, .u034-none').forEach((n) => n.remove());
@@ -258,7 +293,7 @@ export function createNovelFinderController({
     if (forceOpen) setListboxOpen(true);
 
     if (!shownItems.length) {
-      const empty = el('li', 'u034-none', `Không có gợi ý sẵn cho “${query}”. Bấm “Gợi ý tên gốc (AI)” hoặc “Tìm nguồn tải”.`);
+      const empty = el('li', 'u034-none', `Không có gợi ý sẵn cho “${query}”. Bấm “Tìm tên gốc (Wiki / AI)” hoặc “Tìm nguồn tải”.`);
       empty.setAttribute('role', 'presentation');
       suggestList.append(empty);
       updateGhostAndMark();
@@ -281,7 +316,10 @@ export function createNovelFinderController({
       const sub = el('small', '', subParts.join(' · ') || 'Tên gốc');
       textWrap.append(strong, sub);
 
-      const tag = el('em', '', item.source === 'ai' ? 'AI' : (item.source === 'history' ? 'Gần đây' : 'Gợi ý'));
+      const tagLabel = item.source === 'ai'
+        ? 'AI'
+        : (item.source === 'wiki' ? 'Wiki' : (item.source === 'history' ? 'Gần đây' : (item.source === 'local' ? 'Từ điển' : 'Gợi ý')));
+      const tag = el('em', '', tagLabel);
       li.append(badge, textWrap, tag);
 
       li.addEventListener('pointermove', () => {
@@ -624,27 +662,72 @@ export function createNovelFinderController({
     if (aiBusy) return;
     const query = normalizeFinderQuery(titleInput.value);
     if (!query) {
-      setStatus('Hãy nhập tên truyện tiếng Việt hoặc tên gốc trước khi gọi AI gợi ý.', { isError: true });
+      setStatus('Hãy nhập tên truyện tiếng Việt hoặc tên gốc trước khi tìm tên gốc.', { isError: true });
       titleInput.focus();
       return;
     }
     aiBusy = true;
     if (aiBtn) {
       aiBtn.disabled = true;
-      aiBtn.textContent = 'Đang gợi ý…';
+      aiBtn.textContent = 'Đang tìm…';
     }
-    setStatus('Đang hỏi AI gợi ý tên gốc (Trung · Nhật · Anh)…');
+    const langHint = langSelect?.value || 'auto';
+    const aiReady = hasConfiguredAi();
+    setStatus('Đang tra tên gốc (Từ điển cục bộ · Wikipedia / Wikidata)…');
     try {
-      const res = await suggestOriginalTitles(query, { langHint: langSelect?.value || 'auto' });
-      if (!res.items.length) {
-        setStatus('AI không tìm thấy tên gốc chắc chắn hơn. Bạn có thể tự nhập tên gốc rồi bấm Tìm nguồn tải.');
+      const merged = [];
+      const seen = new Set();
+      const sources = [];
+      const pushUnique = (item, src) => {
+        if (!item?.title) return;
+        const key = `${item.lang || ''}:${item.title.toLowerCase()}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        merged.push({ ...item, source: item.source || src });
+      };
+
+      const localHit = findLocalTitleMatch(query, { langHint, history: loadHistory() });
+      if (localHit) {
+        pushUnique(localHit, 'local');
+        sources.push('Từ điển');
+      }
+
+      const wikiRes = await lookupOriginalTitlesFree(query, { langHint });
+      if (wikiRes?.items?.length) {
+        wikiRes.items.forEach((it) => pushUnique(it, 'wiki'));
+        sources.push('Wikipedia');
+      }
+
+      if (aiReady) {
+        try {
+          const aiRes = await suggestOriginalTitles(query, { langHint });
+          if (aiRes?.items?.length) {
+            aiRes.items.forEach((it) => pushUnique(it, 'ai'));
+            sources.push(aiRes.model ? `AI (${aiRes.model})` : 'AI');
+          }
+        } catch (aiErr) {
+          if (!merged.length) throw aiErr;
+        }
+      }
+
+      if (!merged.length) {
+        const msg = aiReady
+          ? 'Không tìm thấy tên gốc trên Wikipedia hoặc AI. Bạn có thể tự nhập tên gốc rồi bấm Tìm nguồn tải.'
+          : 'Không tìm thấy tên gốc miễn phí trên Wikipedia/Wikidata. Nhập API key để dùng thêm AI hoặc tự dán tên chữ gốc.';
+        setStatus(msg, {
+          isError: !aiReady,
+          actionLabel: aiReady ? '' : 'Mở Cài đặt',
+          onAction: aiReady ? null : () => onOpenSettings?.()
+        });
         return;
       }
-      aiSuggestions = res.items.map((x) => ({ ...x, source: 'ai' }));
+
+      aiSuggestions = merged;
+      aiSuggestionsQuery = foldDiacritics(query);
       renderSuggestions({ forceOpen: true });
-      setStatus(`Đã gợi ý ${res.items.length} tên gốc${res.model ? ` (${res.model})` : ''}. Chọn 1 dòng bên dưới.`);
+      setStatus(`Đã tìm thấy ${merged.length} tên gốc (${sources.join(' + ')}). Chọn 1 dòng bên dưới.`);
     } catch (err) {
-      const msg = err?.message || 'Không thể gợi ý tên gốc từ AI.';
+      const msg = err?.message || 'Không thể tra cứu tên gốc.';
       const needsKey = /API key|Cài đặt|chưa nhập|chọn nguồn AI/i.test(msg);
       setStatus(msg, {
         isError: true,
@@ -655,7 +738,7 @@ export function createNovelFinderController({
       aiBusy = false;
       if (aiBtn) {
         aiBtn.disabled = false;
-        aiBtn.textContent = 'Gợi ý tên gốc (AI)';
+        aiBtn.textContent = 'Tìm tên gốc (Wiki / AI)';
       }
     }
   }
@@ -670,7 +753,10 @@ export function createNovelFinderController({
     }
     setListboxOpen(false);
     hideBlocked();
-    saveHistoryItem(selectedItem?.title === title ? selectedItem : { title, lang: langSelect?.value === 'auto' ? detectScriptLang(title) : langSelect.value });
+
+    const langHint = langSelect?.value || 'auto';
+    const format = formatSelect?.value || 'txt';
+    const aiReady = hasConfiguredAi();
 
     searchBusy = true;
     if (searchBtn) {
@@ -678,21 +764,70 @@ export function createNovelFinderController({
       searchBtn.textContent = 'Đang tìm…';
     }
     if (resultsEl) resultsEl.setAttribute('aria-busy', 'true');
-    setStatus(`Đang tìm nguồn tải cho “${title}”…`);
+
     try {
-      const res = await searchDownloadSources(title, {
-        lang: langSelect?.value || 'auto',
-        format: formatSelect?.value || 'txt'
+      let searchTitle = title;
+      let searchLang = langHint;
+      let conversionNote = '';
+      let unresolvedViNote = false;
+
+      if (selectedItem?.title === title) {
+        searchLang = langHint !== 'auto' ? langHint : (selectedItem.lang || detectScriptLang(title));
+      } else {
+        setStatus(`Đang quy đổi tên gốc cho “${title}”…`);
+        const resolved = await resolveOriginalTitleForSearch(title, {
+          langHint,
+          history: loadHistory(),
+          hasAiKey: aiReady
+        });
+        if (resolved.converted && resolved.resolvedTitle) {
+          searchTitle = resolved.resolvedTitle;
+          searchLang = resolved.lang;
+          const srcLabel = resolved.source === 'local' ? 'Từ điển' : (resolved.source === 'wiki' ? 'Wikipedia' : 'AI');
+          conversionNote = `Đã tự quy đổi “${title}” → “${searchTitle}” (${srcLabel}) · `;
+          if (resolved.candidates?.length) {
+            aiSuggestions = resolved.candidates;
+            aiSuggestionsQuery = foldDiacritics(title);
+          }
+          selectedItem = {
+            ...(resolved.matched || { title: searchTitle, lang: searchLang }),
+            viTitle: resolved.matched?.viTitle || title
+          };
+          if (langBadgeEl) langBadgeEl.textContent = LANG_CODE[searchLang] || detectScriptLang(searchTitle).toUpperCase();
+          saveHistoryItem(selectedItem);
+        } else {
+          saveHistoryItem({ title, lang: langHint === 'auto' ? detectScriptLang(title) : langHint });
+          if (detectScriptLang(title) === 'vi' && ['zh', 'ja', 'ko'].includes(langHint)) {
+            unresolvedViNote = true;
+          }
+        }
+      }
+
+      setStatus(`${conversionNote}Đang tìm nguồn tải cho “${searchTitle}”…`);
+      const res = await searchDownloadSources(searchTitle, {
+        lang: searchLang,
+        format
       });
       renderExternalLinks(res.externalLinks);
       if (res.blocked) {
         resultsEl?.replaceChildren();
         renderBlocked(res.blockedMessage, res.externalLinks?.[0]?.url || res.searchUrl);
-        setStatus('Máy tìm kiếm đang giới hạn tự động. Dùng liên kết trình duyệt bên dưới hoặc dán URL trực tiếp.', { isError: true });
+        setStatus(`${conversionNote}Máy tìm kiếm đang giới hạn tự động. Dùng liên kết trình duyệt bên dưới hoặc dán URL trực tiếp.`, { isError: true });
         return;
       }
       renderResults(res.results);
-      setStatus(`Tìm thấy ${res.results.length} kết quả cho “${res.query}”.`);
+      if (unresolvedViNote) {
+        setStatus(
+          `Chưa tìm thấy tên gốc (${langHint.toUpperCase()}) cho “${title}” nên kết quả có thể vẫn là web Việt. Tìm thấy ${res.results.length} kết quả.`,
+          {
+            isError: false,
+            actionLabel: aiReady ? '' : 'Mở Cài đặt',
+            onAction: aiReady ? null : () => onOpenSettings?.()
+          }
+        );
+      } else {
+        setStatus(`${conversionNote}Tìm thấy ${res.results.length} kết quả cho “${res.query}”.`);
+      }
     } catch (err) {
       const msg = err?.message || 'Không thể kết nối tầng tìm kiếm.';
       setStatus(msg, { isError: true });
@@ -748,6 +883,10 @@ export function createNovelFinderController({
   titleInput.addEventListener('input', () => {
     root.classList.remove('is-set');
     selectedItem = null;
+    if (aiSuggestionsQuery && foldDiacritics(titleInput.value) !== aiSuggestionsQuery) {
+      aiSuggestions = [];
+      aiSuggestionsQuery = '';
+    }
     renderSuggestions({ forceOpen: true });
   });
   titleInput.addEventListener('keydown', (e) => {

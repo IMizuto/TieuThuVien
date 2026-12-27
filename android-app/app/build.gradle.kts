@@ -27,8 +27,8 @@ android {
         applicationId = "io.tieuthuvien.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.4.3"
+        versionCode = 16
+        versionName = "1.5.0"
 
         val updateFeedUrl = gradleProp(
             "app.updateFeedUrl",
