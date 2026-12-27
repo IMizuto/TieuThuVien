@@ -44,6 +44,16 @@ function uint8ToBase64(bytes) {
   return btoa(bin);
 }
 
+function base64ToUint8(b64) {
+  const bin = atob(String(b64 || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export const WEB_SOURCE_FILE_MAX_BYTES = 20 * 1024 * 1024;
+export const ANDROID_SOURCE_FILE_MAX_BYTES = 15 * 1024 * 1024;
+
 function waitForNativeEvent(eventName, requestId, timeoutMs, timeoutError) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -302,6 +312,183 @@ export async function fetchExternalSource({ url, charset = 'auto', accept, accep
     blocked: Boolean(data.blocked),
     blockedKind: String(data.blockedKind || ''),
     blockedMessage: String(data.blockedMessage || ''),
+    via: 'local-proxy'
+  };
+}
+
+async function androidSourceFetchFile({ url, maxBytes = ANDROID_SOURCE_FILE_MAX_BYTES, signal } = {}) {
+  if (!isAndroidApp() || typeof window.TtvAndroid?.sourceFetchFile !== 'function') {
+    throw new Error('Bản Android hiện tại chưa hỗ trợ tải tệp trực tiếp.');
+  }
+  if (signal?.aborted) throw makeAbortError('Đã hủy tải tệp');
+  const requestId = nextReqId('srcfile');
+  const detail = await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('ttv-native-source-file-result', onEvent);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onEvent = (ev) => {
+      const d = ev?.detail;
+      if (!d || d.requestId !== requestId || settled) return;
+      settled = true;
+      cleanup();
+      resolve(d);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(makeAbortError('Đã hủy tải tệp'));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Hết thời gian chờ tải tệp từ nguồn ngoài trên Android'));
+    }, 60_000);
+    window.addEventListener('ttv-native-source-file-result', onEvent);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      window.TtvAndroid.sourceFetchFile(requestId, JSON.stringify({
+        url: String(url || '').trim(),
+        maxBytes: Math.min(Number(maxBytes) || ANDROID_SOURCE_FILE_MAX_BYTES, ANDROID_SOURCE_FILE_MAX_BYTES)
+      }));
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    }
+  });
+  if (!detail?.ok) {
+    throw new Error(detail?.error || 'Không thể tải tệp từ nguồn ngoài');
+  }
+  const bytes = detail.base64 ? base64ToUint8(detail.base64) : new Uint8Array(0);
+  return {
+    ok: true,
+    blocked: Boolean(detail.blocked),
+    blockedKind: String(detail.blockedKind || ''),
+    blockedMessage: String(detail.blockedMessage || ''),
+    isHtmlPage: Boolean(detail.isHtmlPage),
+    url: String(detail.finalUrl || url || ''),
+    fileName: String(detail.fileName || 'novel.txt'),
+    contentType: String(detail.contentType || 'application/octet-stream'),
+    bytes,
+    size: bytes.byteLength,
+    via: 'android-native'
+  };
+}
+
+/**
+ * Unified zero-log HTTPS binary file fetcher (.txt/.zip/.epub):
+ *  - Android APK: <= 15 MB via NativeHttpBridge.fetchFile.
+ *  - Local Web/PWA with server.py: <= 20 MB via POST ./api/source/file with streaming progress.
+ */
+export async function fetchExternalSourceFile({ url, maxBytes, signal, onProgress } = {}) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl || !/^https:\/\//i.test(cleanUrl)) {
+    throw new Error('URL tệp phải bắt đầu bằng https:// để bảo mật.');
+  }
+  if (signal?.aborted) throw makeAbortError('Đã hủy tải tệp');
+
+  if (isAndroidApp()) {
+    onProgress?.({ loaded: 0, total: 0, fraction: 0.2 });
+    const res = await androidSourceFetchFile({
+      url: cleanUrl,
+      maxBytes: Math.min(Number(maxBytes) || ANDROID_SOURCE_FILE_MAX_BYTES, ANDROID_SOURCE_FILE_MAX_BYTES),
+      signal
+    });
+    onProgress?.({ loaded: res.size, total: res.size, fraction: 1 });
+    return res;
+  }
+
+  const hasProxy = await isSourceProxyAvailable();
+  if (!hasProxy) {
+    throw new Error(
+      'Cần chạy server.py cục bộ (Mo-TieuThuVien.bat) hoặc dùng bản Android APK để tải tệp trực tiếp không bị chặn CORS.'
+    );
+  }
+
+  const capped = Math.min(Number(maxBytes) || WEB_SOURCE_FILE_MAX_BYTES, WEB_SOURCE_FILE_MAX_BYTES);
+  const res = await fetch('./api/source/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: cleanUrl, maxBytes: capped }),
+    signal
+  });
+
+  const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+  if (ctype.includes('application/json')) {
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `Không thể tải tệp (HTTP ${res.status})`);
+    }
+    return {
+      ok: true,
+      blocked: Boolean(data.blocked),
+      blockedKind: String(data.blockedKind || ''),
+      blockedMessage: String(data.blockedMessage || ''),
+      isHtmlPage: Boolean(data.isHtmlPage),
+      url: String(data.finalUrl || cleanUrl),
+      fileName: '',
+      contentType: String(data.contentType || ''),
+      bytes: new Uint8Array(0),
+      size: 0,
+      via: 'local-proxy'
+    };
+  }
+
+  if (!res.ok) {
+    throw new Error(`Không thể tải tệp nguồn (HTTP ${res.status})`);
+  }
+
+  const total = Number(res.headers.get('content-length')) || 0;
+  let bytes;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        if (loaded > capped) {
+          try { await reader.cancel(); } catch (_) {}
+          throw new Error('Tệp vượt quá giới hạn tối đa 20 MB.');
+        }
+        onProgress?.({ loaded, total, fraction: total > 0 ? Math.min(1, loaded / total) : 0.45 });
+      }
+    }
+    bytes = new Uint8Array(loaded);
+    let offset = 0;
+    for (const c of chunks) {
+      bytes.set(c, offset);
+      offset += c.byteLength;
+    }
+  } else {
+    bytes = new Uint8Array(await res.arrayBuffer());
+    onProgress?.({ loaded: bytes.byteLength, total: bytes.byteLength, fraction: 1 });
+  }
+
+  const safeDecode = (val) => {
+    try { return decodeURIComponent(String(val || '')); } catch (_) { return String(val || ''); }
+  };
+  return {
+    ok: true,
+    blocked: false,
+    blockedKind: '',
+    blockedMessage: '',
+    isHtmlPage: false,
+    url: safeDecode(res.headers.get('x-ttv-final-url')) || cleanUrl,
+    fileName: safeDecode(res.headers.get('x-ttv-file-name')) || 'novel.txt',
+    contentType: String(res.headers.get('x-ttv-content-type') || 'application/octet-stream'),
+    bytes,
+    size: bytes.byteLength,
     via: 'local-proxy'
   };
 }

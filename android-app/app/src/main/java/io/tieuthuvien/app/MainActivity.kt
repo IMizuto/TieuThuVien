@@ -773,6 +773,52 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         }
     }
 
+    override fun onSourceFetchFile(requestId: String, payloadJson: String) {
+        activityScope.launch {
+            val resultJson = withContext(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(payloadJson)
+                    val maxBytes = if (obj.has("maxBytes") && !obj.isNull("maxBytes")) {
+                        obj.optInt("maxBytes", NativeHttpBridge.HARD_FILE_MAX_BYTES)
+                    } else {
+                        NativeHttpBridge.HARD_FILE_MAX_BYTES
+                    }
+                    val req = NativeHttpBridge.FileRequest(
+                        url = obj.optString("url"),
+                        maxBytes = maxBytes
+                    )
+                    val resp = NativeHttpBridge.fetchFile(req)
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", true)
+                        .put("status", resp.status)
+                        .put("finalUrl", resp.finalUrl)
+                        .put("contentType", resp.contentType)
+                        .put("fileName", resp.fileName)
+                        .put("bytes", resp.bytes)
+                        .put("base64", resp.base64)
+                        .put("blocked", resp.blocked)
+                        .put("blockedKind", resp.blockedKind)
+                        .put("blockedMessage", resp.blockedMessage)
+                        .put("isHtmlPage", resp.isHtmlPage)
+                } catch (e: IllegalArgumentException) {
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", e.message ?: "Yêu cầu tải tệp không hợp lệ")
+                } catch (e: Exception) {
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Không thể tải tệp từ nguồn ngoài"
+                    JSONObject()
+                        .put("requestId", requestId)
+                        .put("ok", false)
+                        .put("error", msg)
+                }
+            }
+            dispatchJsEvent(EVENT_SOURCE_FILE_RESULT, resultJson)
+        }
+    }
+
     override fun onLlmProxyPost(requestId: String, payloadJson: String) {
         activityScope.launch {
             val resultJson = withContext(Dispatchers.IO) {
@@ -1062,6 +1108,7 @@ class MainActivity : ComponentActivity(), TtvAndroidBridge.Host {
         private const val EVENT_WEBDAV_RESULT = "ttv-native-webdav-result"
         private const val EVENT_SOURCE_RESULT = "ttv-native-source-result"
         private const val EVENT_SOURCE_IMAGE_RESULT = "ttv-native-source-image-result"
+        private const val EVENT_SOURCE_FILE_RESULT = "ttv-native-source-file-result"
         private const val EVENT_LLM_RESULT = "ttv-native-llm-result"
         private const val EVENT_TTS = "ttv-native-tts"
         private const val EVENT_EDGE_TTS_RESULT = "ttv-native-edge-tts-result"

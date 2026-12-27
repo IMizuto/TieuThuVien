@@ -138,6 +138,12 @@ class SourceFetchSecurityAndCharsetTests(unittest.TestCase):
         self.assertTrue(blocked)
         self.assertEqual(kind, "captcha")
 
+        blocked, kind, _ = server._detect_source_block(
+            200, "text/html", "nginx", "", '<div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too.</div>'
+        )
+        self.assertTrue(blocked)
+        self.assertEqual(kind, "captcha")
+
         blocked, kind, _ = server._detect_source_block(401, "text/html", "nginx", "", "Login required")
         self.assertTrue(blocked)
         self.assertEqual(kind, "auth")

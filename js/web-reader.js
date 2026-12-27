@@ -24,7 +24,6 @@ import {
   extractTocFromHtml,
   resolveSafeHttpsUrl
 } from './sources.js';
-import { createMangaDexExploreController } from './mangadex-ui.js';
 
 export const POLITE_PREFETCH_DELAY_MS = 1200;
 
@@ -353,12 +352,4 @@ function hydrateWebBookCoverAsync(meta, coverUrl, onLibraryChanged) {
       .then(() => onLibraryChanged?.())
       .catch(() => {});
   }).catch(() => {});
-}
-
-export function createExploreController({ onOpenBook, onLibraryChanged, onToast }) {
-  // Phase 17.5: Text web-source UI removed from Explore tab; keep web-book reader helpers above intact for existing DB books.
-  const mangaDexExplore = createMangaDexExploreController({ onOpenBook, onLibraryChanged, onToast });
-  return {
-    handleBack: () => Boolean(mangaDexExplore?.handleBack?.())
-  };
 }

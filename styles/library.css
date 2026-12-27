@@ -1351,16 +1351,16 @@ body.is-bulk-selecting .u450-top {
    7. Notched Bottom Tab Bar (#041) — preserves .tab-capsule hook
    ========================================================= */
 .tab-capsule.u041-nav {
-  --x: calc(10px + (100% - 20px) / 8);
+  --x: calc(6px + (100% - 12px) / 10);
   position: fixed;
   left: 50%;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 20;
   display: block;
-  width: min(380px, calc(100vw - 24px));
+  width: min(440px, calc(100vw - 16px));
   min-width: 0;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 16px);
   height: 64px;
   padding: 0;
   border-radius: 26px;
@@ -1412,7 +1412,7 @@ body.is-bulk-selecting .u450-top {
   inset: 0;
   display: flex;
   margin: 0;
-  padding: 0 10px;
+  padding: 0 6px;
   list-style: none;
 }
 
@@ -1460,9 +1460,13 @@ body.is-bulk-selecting .u450-top {
   left: 0;
   right: 0;
   bottom: 8px;
-  font-size: 11px;
+  padding: 0 2px;
+  font-size: 10.5px;
   font-weight: 600;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink);
   opacity: 0;
   transform: translateY(5px);
@@ -1477,6 +1481,24 @@ body.is-bulk-selecting .u450-top {
 .tab-btn.u041-tab[aria-selected="true"] .u041-lab {
   opacity: 1;
   transform: none;
+}
+
+@media (max-width: 400px) {
+  .u041-bar {
+    -webkit-mask: radial-gradient(circle 31px at var(--x) -2px, transparent 96%, #000 100%);
+    mask: radial-gradient(circle 31px at var(--x) -2px, transparent 96%, #000 100%);
+  }
+
+  .u041-bub {
+    top: -20px;
+    width: 46px;
+    height: 46px;
+    margin-left: -23px;
+  }
+
+  .tab-btn.u041-tab[aria-selected="true"] .u041-ic {
+    transform: translateY(-26px);
+  }
 }
 
 /* =========================================================

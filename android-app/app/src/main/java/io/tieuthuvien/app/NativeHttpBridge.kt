@@ -39,6 +39,7 @@ object NativeHttpBridge {
     const val HARD_MAX_BYTES = 4 * 1024 * 1024
     const val DEFAULT_IMAGE_MAX_BYTES = 2 * 1024 * 1024
     const val HARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+    const val HARD_FILE_MAX_BYTES = 15 * 1024 * 1024
     const val TIMEOUT_MS = 20_000
     const val MAX_REDIRECTS = 5
     const val MAX_LLM_REQ_BYTES = 2 * 1024 * 1024
@@ -91,7 +92,10 @@ object NativeHttpBridge {
         "js.hcaptcha.com",
         "verify you are human",
         "are you a robot",
-        "captcha-delivery"
+        "captcha-delivery",
+        "anomaly-modal",
+        "bots use duckduckgo",
+        "please complete the following challenge"
     )
     private val AUTH_BODY_MARKERS = listOf(
         "type=\"password\"",
@@ -135,6 +139,24 @@ object NativeHttpBridge {
         val base64: String
     )
 
+    data class FileRequest(
+        val url: String,
+        val maxBytes: Int = HARD_FILE_MAX_BYTES
+    )
+
+    data class FileResponse(
+        val status: Int,
+        val finalUrl: String,
+        val contentType: String,
+        val fileName: String,
+        val bytes: Int,
+        val base64: String = "",
+        val blocked: Boolean = false,
+        val blockedKind: String = "",
+        val blockedMessage: String = "",
+        val isHtmlPage: Boolean = false
+    )
+
     data class LlmRequest(
         val url: String,
         val headers: Map<String, String> = emptyMap(),
@@ -164,7 +186,8 @@ object NativeHttpBridge {
         val server: String,
         val cfMitigated: String,
         val rawBytes: ByteArray,
-        val retryAfter: String = ""
+        val retryAfter: String = "",
+        val contentDisposition: String = ""
     )
 
     data class BlockInfo(
@@ -468,6 +491,127 @@ object NativeHttpBridge {
         }
     }
 
+    private fun sanitizeFileName(rawName: String): String {
+        val noCtrl = rawName.replace(Regex("[\\x00-\\x1F\\x7F]+"), "").trim()
+        val base = noCtrl.replace('\\', '/').substringAfterLast('/').replace("..", "_").trim(' ', '.')
+        return if (base.isEmpty()) "novel.txt" else base.take(140)
+    }
+
+    private fun extractFileNameFromDisposition(headerVal: String, fallbackUrl: String): String {
+        val star = Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)""").find(headerVal)
+        if (star != null) {
+            val raw = star.groupValues[1].trim().trim('"', '\'')
+            val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+            if (decoded.isNotBlank()) return sanitizeFileName(decoded)
+        }
+        val plain = Regex("""filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))""", RegexOption.IGNORE_CASE).find(headerVal)
+        if (plain != null) {
+            val raw = plain.groupValues[1].ifEmpty { plain.groupValues[2] }.trim().trim('"', '\'')
+            val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+            if (decoded.isNotBlank()) return sanitizeFileName(decoded)
+        }
+        return try {
+            val seg = URI(fallbackUrl).rawPath?.trimEnd('/')?.substringAfterLast('/').orEmpty()
+            val decoded = if (seg.isNotEmpty()) java.net.URLDecoder.decode(seg, "UTF-8") else ""
+            sanitizeFileName(decoded)
+        } catch (_: Exception) {
+            "novel.txt"
+        }
+    }
+
+    private fun looksLikeHtmlPayload(contentType: String, data: ByteArray): Boolean {
+        val ctype = contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (ctype.contains("text/html") || ctype.contains("application/xhtml+xml")) return true
+        val headLen = minOf(data.size, 512)
+        if (headLen <= 0) return false
+        val head = String(data, 0, headLen, StandardCharsets.UTF_8)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            .lowercase(Locale.ROOT)
+        return head.startsWith("<!doctype html") || head.startsWith("<html")
+    }
+
+    /**
+     * Stateless, zero-log HTTPS binary file fetcher (.txt/.zip/.epub, <= 15 MB) with SSRF/DNS-rebinding guard.
+     */
+    fun fetchFile(req: FileRequest): FileResponse {
+        val maxBytes = req.maxBytes.coerceIn(1024, HARD_FILE_MAX_BYTES)
+        var currentUrl = req.url.trim()
+        var redirects = 0
+        while (true) {
+            val target = validateSourceUrlSyntax(currentUrl)
+            val addrs = resolveAndValidatePublicAddresses(target.host)
+            val raw = executeSingleHop(
+                target = target,
+                addresses = addrs,
+                accept = "text/plain,application/zip,application/epub+zip,application/octet-stream,*/*;q=0.5",
+                acceptLanguage = "vi,en;q=0.9,ja;q=0.8,zh-CN;q=0.8",
+                maxBytes = maxBytes
+            )
+
+            val isRedirect = raw.status in setOf(301, 302, 303, 307, 308)
+            if (isRedirect && raw.location.isNotBlank()) {
+                if (redirects >= MAX_REDIRECTS) {
+                    throw IOException("Nguồn tệp chuyển hướng quá nhiều lần")
+                }
+                val nextUrl = try {
+                    URI(currentUrl).resolve(raw.location.trim()).toString()
+                } catch (_: Exception) {
+                    throw IOException("Địa chỉ chuyển hướng tệp không hợp lệ")
+                }
+                validateSourceUrlSyntax(nextUrl)
+                currentUrl = nextUrl
+                redirects++
+                continue
+            }
+
+            val decompressed = decompressBody(raw.rawBytes, raw.contentEncoding, maxBytes)
+            val isHtml = looksLikeHtmlPayload(raw.contentType, decompressed)
+            if (raw.status != 200 || isHtml) {
+                val sampleLen = minOf(decompressed.size, 16_384)
+                val sampleText = String(decompressed, 0, sampleLen, StandardCharsets.UTF_8)
+                val block = detectBlockedResponse(
+                    status = raw.status,
+                    contentType = raw.contentType,
+                    server = raw.server,
+                    cfMitigated = raw.cfMitigated,
+                    bodySample = sampleText
+                )
+                if (block.blocked) {
+                    return FileResponse(
+                        status = raw.status,
+                        finalUrl = currentUrl,
+                        contentType = raw.contentType,
+                        fileName = "",
+                        bytes = 0,
+                        blocked = true,
+                        blockedKind = block.kind,
+                        blockedMessage = block.message
+                    )
+                }
+                if (raw.status != 200) {
+                    throw IOException("Không tải được tệp nguồn (HTTP ${raw.status})")
+                }
+                return FileResponse(
+                    status = raw.status,
+                    finalUrl = currentUrl,
+                    contentType = raw.contentType,
+                    fileName = "",
+                    bytes = decompressed.size,
+                    isHtmlPage = true
+                )
+            }
+
+            return FileResponse(
+                status = raw.status,
+                finalUrl = currentUrl,
+                contentType = raw.contentType,
+                fileName = extractFileNameFromDisposition(raw.contentDisposition, currentUrl),
+                bytes = decompressed.size,
+                base64 = NativeHttpIo.encodeBase64(decompressed)
+            )
+        }
+    }
+
     internal fun sanitizeLlmHeaders(headersIn: Map<String, String>): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         for ((rawKey, rawVal) in headersIn) {
@@ -762,6 +906,7 @@ object NativeHttpBridge {
         }
 
         val noBody = status in 100..199 || status == 204 || status == 304
+        val overflowMsg = overflowMessage(maxBytes)
         val rawBody: ByteArray = if (noBody) {
             ByteArray(0)
         } else {
@@ -770,7 +915,7 @@ object NativeHttpBridge {
                 NativeHttpIo.decodeChunkedStream(
                     input,
                     maxBytes,
-                    SOURCE_OVERFLOW_MSG,
+                    overflowMsg,
                     "Phản hồi chunked không hợp lệ từ nguồn truyện"
                 )
             } else {
@@ -781,11 +926,11 @@ object NativeHttpBridge {
                         throw IOException("Header Content-Length không hợp lệ")
                     }
                     if (expectedLen > maxBytes) {
-                        throw IOException(SOURCE_OVERFLOW_MSG)
+                        throw IOException(overflowMsg)
                     }
                     NativeHttpIo.readExactBytes(input, expectedLen)
                 } else {
-                    NativeHttpIo.readBoundedToEof(input, maxBytes, SOURCE_OVERFLOW_MSG)
+                    NativeHttpIo.readBoundedToEof(input, maxBytes, overflowMsg)
                 }
             }
         }
@@ -798,15 +943,17 @@ object NativeHttpBridge {
             server = headers["server"].orEmpty(),
             cfMitigated = headers["cf-mitigated"].orEmpty(),
             rawBytes = rawBody,
-            retryAfter = headers["retry-after"].orEmpty()
+            retryAfter = headers["retry-after"].orEmpty(),
+            contentDisposition = headers["content-disposition"].orEmpty()
         )
     }
 
     internal fun decompressBody(rawBytes: ByteArray, contentEncoding: String, maxBytes: Int): ByteArray {
+        val overflowMsg = overflowMessage(maxBytes)
         val enc = contentEncoding.trim().lowercase(Locale.ROOT)
         if (rawBytes.isEmpty() || enc.isEmpty() || enc == "identity") {
             if (rawBytes.size > maxBytes) {
-                throw IOException("Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB")
+                throw IOException(overflowMsg)
             }
             return rawBytes
         }
@@ -816,14 +963,14 @@ object NativeHttpBridge {
                 // Handle both zlib-wrapped deflate and raw deflate
                 try {
                     val first = InflaterInputStream(ByteArrayInputStream(rawBytes))
-                    return NativeHttpIo.readBoundedToEof(first, maxBytes, SOURCE_OVERFLOW_MSG)
+                    return NativeHttpIo.readBoundedToEof(first, maxBytes, overflowMsg)
                 } catch (_: IOException) {
                     InflaterInputStream(ByteArrayInputStream(rawBytes), Inflater(true))
                 }
             }
             else -> return rawBytes
         }
-        stream.use { return NativeHttpIo.readBoundedToEof(it, maxBytes, SOURCE_OVERFLOW_MSG) }
+        stream.use { return NativeHttpIo.readBoundedToEof(it, maxBytes, overflowMsg) }
     }
 
     internal fun normalizeCharsetLabel(raw: String?): String? {
@@ -1022,5 +1169,13 @@ object NativeHttpBridge {
         return BlockInfo(blocked = false)
     }
 
-    private const val SOURCE_OVERFLOW_MSG = "Phản hồi từ nguồn truyện vượt quá giới hạn 4 MB"
+    private fun overflowMessage(maxBytes: Int): String {
+        val mb = maxBytes / (1024.0 * 1024.0)
+        val label = if (mb >= 1.0 && mb % 1.0 == 0.0) {
+            "${mb.toInt()} MB"
+        } else {
+            String.format(Locale.ROOT, "%.1f MB", mb)
+        }
+        return "Phản hồi từ nguồn truyện vượt quá giới hạn $label"
+    }
 }

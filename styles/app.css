@@ -2540,247 +2540,892 @@ button {
   }
 }
 
-/* ---- MangaDex Official API Panel (Phase 16 · Step 16.2) ---- */
-.md-panel {
+/* =====================================================================
+ * Phase 21 · Step 21.2 — Novel Finder & Lucian #034 Airport Autocomplete
+ * Adapted from Lucian UX/UI Prompt #034 · MIT License (c) 2026 Seokwoooo
+ * Uses strictly Warm Folio tokens from styles/tokens.css (zero raw hex)
+ * ===================================================================== */
+.nf-panel {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  margin-bottom: var(--space-4);
   min-width: 0;
-  font-family: var(--font-sans);
-  color: var(--ink);
 }
-.md-panel-header {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.u034.nf-u034 {
+  position: relative;
+  width: 100%;
+  font-family: inherit;
 }
-.md-panel-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.md-panel-title {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--ink);
-}
-.md-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 9px;
-  border-radius: var(--radius-chip);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11.5px;
+.u034-lab {
+  display: block;
+  margin: 0 2px 6px;
+  font-size: 12.5px;
   font-weight: 600;
-}
-.md-panel-note {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
   color: var(--ink-secondary);
 }
-.md-search-row {
+.u034-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 12px;
+  border-radius: var(--radius-card);
+  background: var(--ux-surface);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  transition: box-shadow 200ms var(--ux-ease);
+}
+.u034-box:focus-within {
+  box-shadow: 0 0 0 2px var(--ux-accent), 0 0 0 5px var(--ux-accent-soft);
+}
+.u034-pl {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: var(--ink-tertiary);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 220ms var(--ux-ease), transform 320ms var(--ux-spring);
+}
+.u034.is-set .u034-pl {
+  stroke: var(--ux-accent);
+  transform: scale(1.06);
+}
+.u034-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 48px;
+}
+.u034-ghost,
+.u034-in {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 48px;
+  background: none;
+  white-space: pre;
+  overflow: hidden;
+}
+.u034-ghost {
+  color: var(--ink-tertiary);
+  pointer-events: none;
+  opacity: 0.72;
+}
+.u034-ghost b {
+  font-weight: inherit;
+  color: transparent;
+}
+.u034-in {
+  outline: 0;
+  color: var(--ink);
+}
+.u034-in::placeholder {
+  color: var(--ink-tertiary);
+  font-weight: 400;
+}
+.u034-code {
+  flex: none;
+  padding: 4px 8px;
+  border-radius: var(--radius-chip);
+  background: var(--ux-accent-soft);
+  color: var(--ux-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 180ms var(--ux-ease), transform 280ms var(--ux-spring);
+}
+.u034.is-set .u034-code {
+  opacity: 1;
+  transform: none;
+}
+.u034-list {
+  position: relative;
+  margin: 8px 0 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: var(--radius-card);
+  background: var(--ux-surface);
+  box-shadow: 0 0 0 1px var(--line-hairline), var(--shadow-card);
+  overflow: hidden;
+}
+.u034-hl {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 6px;
+  height: 58px;
+  border-radius: var(--radius-cover);
+  background: var(--ux-surface-2);
+  transform: translateY(calc(var(--i, 0) * 58px));
+  transition: transform 280ms var(--ux-spring), opacity 160ms var(--ux-ease);
+  pointer-events: none;
+}
+.u034-o {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  padding: 6px 10px;
+  border-radius: var(--radius-cover);
+  cursor: pointer;
+}
+.u034-o i.nf-lang-chip {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: var(--radius-cover);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(150px, 190px) auto;
+  place-items: center;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+.u034-o i.nf-lang-chip.is-ja {
+  background: var(--ink-secondary);
+}
+.u034-o i.nf-lang-chip.is-en {
+  background: var(--ink-tertiary);
+}
+.u034-o .nf-opt-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.u034-o b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u034-o b mark {
+  background: none;
+  color: var(--ux-accent);
+}
+.u034-o small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u034-o em {
+  flex: none;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-tertiary);
+}
+.u034-none {
+  position: relative;
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-tertiary);
+}
+
+.nf-controls-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto auto;
   gap: var(--space-2);
   align-items: end;
 }
-.md-field {
+.nf-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
-.md-field-label {
+.nf-field-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
 }
-.md-input,
-.md-select,
-.md-search-btn,
-.md-save-read,
-.md-detail-close {
-  min-height: 38px;
+.nf-select,
+.nf-action-btn,
+.nf-direct-input,
+.nf-inspect-btn {
+  min-height: 40px;
 }
-.md-status.is-error {
+.nf-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+.nf-status.is-error {
   color: var(--flag);
 }
-.md-results {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--space-2);
-  max-height: 360px;
-  overflow-y: auto;
+.nf-inline-action {
+  margin-left: 4px;
 }
-.md-result-item,
-.md-detail-card {
+.nf-results-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.nf-external-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nf-ext-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-tertiary);
+}
+.nf-ext-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-page);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.nf-ext-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.nf-blocked-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--flag);
+  background: var(--bg-page);
+}
+.nf-blocked-msg {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.nf-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.nf-result-card,
+.nf-direct-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: var(--space-3);
   border-radius: var(--radius-card);
-  background: var(--bg-well);
   border: 1px solid var(--line-hairline);
+  background: var(--bg-page);
 }
-.md-result-title,
-.md-detail-title {
+.nf-direct-card.is-blocked {
+  border-color: var(--flag);
+}
+.nf-direct-card.is-ready {
+  border-color: var(--accent);
+}
+.nf-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.nf-kind-badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+.nf-kind-badge.is-direct {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.nf-card-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.35;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-.md-result-meta,
-.md-detail-meta {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-tertiary);
-  overflow-wrap: anywhere;
-}
-.md-result-desc,
-.md-detail-desc {
+.nf-card-host,
+.nf-card-snippet,
+.nf-direct-note,
+.nf-empty-note {
   margin: 0;
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
-.md-result-actions {
+.nf-card-host {
+  color: var(--ink-tertiary);
+}
+.nf-card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
 }
-.md-detail-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.md-save-read {
-  align-self: flex-start;
-}
-.md-chapter-list {
+.nf-direct-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(46dvh, 320px);
-  overflow-y: auto;
-  margin-top: 4px;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line-hairline);
 }
-.md-chapter-btn {
+.nf-direct-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: stretch;
+}
+.nf-direct-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.nf-inspect-btn {
+  flex: none;
+}
+.nf-link-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 12px;
-  text-align: left;
-  font-family: var(--font-sans);
-  color: var(--ink);
-  background: var(--bg-page);
-  border: 1px solid var(--line-hairline);
+  gap: 6px;
+}
+.nf-link-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
   border-radius: var(--radius-cover);
-  cursor: pointer;
+  background: var(--bg-well);
 }
-.md-chapter-btn:hover:not(:disabled) {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+.nf-link-text {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
-.md-chapter-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
+.nf-link-text strong,
+.nf-link-text small {
   overflow-wrap: anywhere;
 }
-.md-chapter-meta {
+.nf-link-text strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.nf-link-text small {
   font-size: 11.5px;
   color: var(--ink-tertiary);
 }
-.md-btn {
-  min-height: 36px;
-  padding: 6px 12px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--line-strong);
-  background: var(--bg-page);
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.md-btn-primary {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-color: var(--accent);
-}
-.md-btn-secondary:hover:not(:disabled) {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+.nf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
 }
 @media (max-width: 639px) {
-  .md-search-row {
-    grid-template-columns: 1fr;
-  }
-  .md-search-btn,
-  .md-save-read {
-    width: 100%;
-  }
-}
-@media (min-width: 900px) {
-  .md-results {
+  .nf-controls-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .md-chapter-btn {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
+  .nf-action-btn,
+  .nf-inspect-btn {
+    width: 100%;
+  }
+  .nf-direct-row {
+    flex-direction: column;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .md-panel * {
+  .nf-panel *,
+  .u034.nf-u034 *,
+  .u004.nf-u004 *,
+  .u032.bs-u032 *,
+  .u454.bs-u454 * {
     animation: none !important;
     transition: none !important;
   }
 }
 
 /* =====================================================================
+ * Phase 21 · Step 21.4 — Book Studio Lucian #032 & #454
+ * Adapted from Lucian UX/UI Prompt #032 & #454 · MIT License (c) 2026 Seokwoooo
+ * Uses strictly Warm Folio tokens from styles/tokens.css (zero raw hex)
+ * ===================================================================== */
+.u032.bs-u032 {
+  position: relative;
+  width: 100%;
+  font-family: inherit;
+}
+.u032.bs-u032 .u032-zone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 124px;
+  padding: 16px 14px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--bg-page);
+  color: var(--ink);
+  cursor: pointer;
+  touch-action: manipulation;
+  text-align: center;
+  transition: transform 280ms var(--ux-spring), background-color 220ms var(--ux-ease);
+}
+.u032.bs-u032 .u032-zone:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 3px;
+}
+.u032.bs-u032 .u032-dash {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.u032.bs-u032 .u032-dash rect {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.8;
+  stroke-dasharray: 8 6;
+  transition: stroke 220ms var(--ux-ease);
+}
+.u032.bs-u032 .u032-zone:hover .u032-dash rect,
+.u032.bs-u032.is-over .u032-dash rect {
+  stroke: var(--ux-accent);
+  animation: u032-march 0.9s linear infinite;
+}
+@keyframes u032-march {
+  to { stroke-dashoffset: -28; }
+}
+.u032.bs-u032.is-over .u032-zone {
+  transform: scale(1.015);
+  background: var(--accent-soft);
+}
+.u032.bs-u032 .u032-orb {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
+  background: var(--accent);
+  transition: transform 280ms var(--ux-spring);
+}
+.u032.bs-u032 .u032-orb svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.u032.bs-u032 .u032-zone:hover .u032-orb {
+  transform: translateY(-2px);
+}
+.u032.bs-u032.is-over .u032-orb {
+  transform: translateY(-4px) scale(1.06);
+}
+.u032.bs-u032 .u032-zone b {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.u032.bs-u032 .u032-zone b em {
+  font-style: normal;
+  color: var(--ux-accent);
+}
+.u032.bs-u032 .u032-zone small {
+  font-size: 12px;
+  color: var(--ink-tertiary);
+}
+.bs-drop-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.u454.bs-u454 {
+  position: relative;
+  width: 100%;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-hairline);
+  font-family: inherit;
+}
+.u454.bs-u454 .u454-tr {
+  position: absolute;
+  left: 9.5px;
+  top: 28px;
+  bottom: 24px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  overflow: hidden;
+  pointer-events: none;
+}
+.u454.bs-u454 .u454-tr i {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: 50% 0;
+  transform: scaleY(var(--u454-p, 0));
+  transition: transform 420ms var(--ux-ease);
+}
+.u454.bs-u454 .u454-l {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.u454.bs-u454 .u454-s {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+.u454.bs-u454 .u454-ic {
+  position: relative;
+  flex: none;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--bg-page);
+}
+.u454.bs-u454 .u454-ic > * {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 50%;
+  transition: opacity 220ms var(--ux-ease), transform 320ms var(--ux-spring);
+}
+.u454.bs-u454 .u454-d {
+  width: 9px;
+  height: 9px;
+  margin: -4.5px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-tertiary);
+  opacity: 0.75;
+}
+.u454.bs-u454 .u454-sp {
+  width: 17px;
+  height: 17px;
+  margin: -8.5px;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  opacity: 0;
+  transform: scale(0.4);
+  animation: u454-spin 0.7s linear infinite;
+}
+@keyframes u454-spin {
+  to { transform: rotate(360deg); }
+}
+.u454.bs-u454 .u454-ck {
+  width: 21px;
+  height: 21px;
+  margin: -10.5px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-ink);
+  opacity: 0;
+  transform: scale(0.3);
+}
+.u454.bs-u454 .u454-ck svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.u454.bs-u454 .u454-ck path {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  transition: stroke-dashoffset 280ms var(--ux-ease) 90ms;
+}
+.u454.bs-u454 .u454-s[data-s="run"] .u454-d,
+.u454.bs-u454 .u454-s[data-s="done"] .u454-d {
+  opacity: 0;
+  transform: scale(0.3);
+}
+.u454.bs-u454 .u454-s[data-s="run"] .u454-sp {
+  opacity: 1;
+  transform: none;
+}
+.u454.bs-u454 .u454-s[data-s="done"] .u454-ck {
+  opacity: 1;
+  transform: none;
+}
+.u454.bs-u454 .u454-s[data-s="done"] .u454-ck path {
+  stroke-dashoffset: 0;
+}
+.u454.bs-u454 .u454-t {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  overflow-wrap: anywhere;
+}
+.u454.bs-u454 .u454-s[data-s="run"] .u454-t,
+.u454.bs-u454 .u454-s[data-s="done"] .u454-t {
+  color: var(--ink);
+  font-weight: 600;
+}
+.u454.bs-u454 .u454-m {
+  flex: none;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+/* =====================================================================
+ * Phase 21 · Step 21.3 — Lucian #004 Progress Download Button
+ * Adapted from Lucian UX/UI Prompt #004 · MIT License (c) 2026 Seokwoooo
+ * Uses strictly Warm Folio tokens from styles/tokens.css (zero raw hex)
+ * ===================================================================== */
+.u004.nf-u004 {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  margin: 4px 0 2px;
+  font-family: inherit;
+}
+.u004.nf-u004 .u004-btn {
+  --p: 0;
+  position: relative;
+  width: min(100%, 300px);
+  height: 54px;
+  border: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--bg-page);
+  overflow: hidden;
+  isolation: isolate;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  transition: width 480ms var(--ux-ease), transform 320ms var(--ux-spring), background-color 320ms var(--ux-ease);
+}
+.u004.nf-u004 .u004-btn:hover {
+  transform: translateY(-1px);
+}
+.u004.nf-u004 .u004-btn:active {
+  transform: scale(0.98);
+}
+.u004.nf-u004 .u004-btn:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 3px;
+}
+.u004.nf-u004 .u004-idle,
+.u004.nf-u004 .u004-run,
+.u004.nf-u004 .u004-ok {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  transition: opacity 280ms var(--ux-ease), transform 380ms var(--ux-ease);
+}
+.u004.nf-u004 .u004-idle {
+  gap: 10px;
+  padding: 0 18px 0 8px;
+}
+.u004.nf-u004 .u004-arw {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg-page) 16%, transparent);
+  overflow: hidden;
+}
+.u004.nf-u004 .u004-arw svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.u004.nf-u004 .u004-idle b {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.u004.nf-u004 .u004-idle small {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.72;
+}
+.u004.nf-u004 .u004-track {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--ink) 86%, var(--bg-page));
+  opacity: 0;
+  transition: opacity 260ms var(--ux-ease);
+}
+.u004.nf-u004 .u004-bar {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p));
+  border-radius: inherit;
+}
+.u004.nf-u004 .u004-run {
+  justify-content: space-between;
+  padding: 0 20px;
+  opacity: 0;
+  transform: translateY(10px);
+  color: var(--accent-ink);
+}
+.u004.nf-u004 .u004-run b {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.u004.nf-u004 .u004-run small {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+.u004.nf-u004 .u004-ok {
+  justify-content: center;
+  gap: 8px;
+  opacity: 0;
+  transform: scale(0.7);
+  color: var(--accent-ink);
+}
+.u004.nf-u004 .u004-ok i {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.u004.nf-u004 .u004-ok svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.u004.nf-u004 .u004-ok path {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  transition: stroke-dashoffset 360ms var(--ux-ease) 160ms;
+}
+.u004.nf-u004 .u004-ok span {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-width 420ms var(--ux-ease), opacity 280ms var(--ux-ease);
+}
+.u004.nf-u004[data-state="run"] .u004-idle {
+  opacity: 0;
+  transform: translateY(-10px);
+}
+.u004.nf-u004[data-state="run"] .u004-track {
+  opacity: 1;
+}
+.u004.nf-u004[data-state="run"] .u004-run {
+  opacity: 1;
+  transform: none;
+}
+.u004.nf-u004[data-state="fold"] .u004-idle,
+.u004.nf-u004[data-state="done"] .u004-idle {
+  opacity: 0;
+}
+.u004.nf-u004[data-state="fold"] .u004-btn {
+  width: 54px;
+  background: var(--accent);
+}
+.u004.nf-u004[data-state="fold"] .u004-bar {
+  opacity: 0;
+}
+.u004.nf-u004[data-state="fold"] .u004-ok,
+.u004.nf-u004[data-state="done"] .u004-ok {
+  opacity: 1;
+  transform: none;
+}
+.u004.nf-u004[data-state="fold"] .u004-ok path,
+.u004.nf-u004[data-state="done"] .u004-ok path {
+  stroke-dashoffset: 0;
+}
+.u004.nf-u004[data-state="done"] .u004-btn {
+  background: var(--accent);
+  transition-timing-function: var(--ux-spring);
+}
+.u004.nf-u004[data-state="done"] .u004-ok span {
+  max-width: 220px;
+  opacity: 1;
+}
+.u004.nf-u004 .u004-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* =====================================================================
  * Phase 18 · Step 18.3 — Book Studio (TXT→EPUB & Batch Translation Queue)
  * Uses strictly Warm Folio tokens from styles/tokens.css
  * ===================================================================== */
-.explore-subtabs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
-  margin: var(--space-4) 0 var(--space-3);
-  padding: 4px;
-  border: 1px solid var(--line-hairline);
-  border-radius: var(--radius-btn);
-  background: var(--bg-well);
-}
-.explore-subtab {
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 0;
-  border-radius: calc(var(--radius-btn) - 3px);
-  background: transparent;
-  color: var(--ink-secondary);
-  font-family: var(--font-sans);
-  font-size: 13.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.explore-subtab.is-active {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
 .bs-panel {
   display: flex;
   flex-direction: column;

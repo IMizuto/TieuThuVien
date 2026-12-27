@@ -21,6 +21,7 @@ import {
   buildChapterTitleIndex,
   triggerEpubDownload
 } from './epub-export.js';
+import { extractNovelEntriesFromZip } from './novel-finder.js';
 import { blobToCoverDataUrl } from './covers.js';
 import {
   listBooks,
@@ -61,11 +62,8 @@ export function createBookStudioController({
 } = {}) {
   const byId = (id) => document.getElementById(id);
 
-  // Explore top subtabs
-  const tabStudioBtn = byId('btn-explore-tab-studio');
-  const tabMdBtn = byId('btn-explore-tab-mangadex');
-  const panelStudio = byId('explore-panel-studio');
-  const panelMd = byId('explore-panel-mangadex');
+  // Book Studio container
+  const panelStudio = byId('studio-panel') || byId('explore-panel-studio');
 
   // Book Studio inner tool tabs
   const modePackBtn = byId('btn-bs-mode-pack');
@@ -77,22 +75,11 @@ export function createBookStudioController({
   if (!panelStudio || !panelPack || !panelBatch) {
     return {
       refreshBooks: async () => {},
-      handleBack: () => false,
-      setSubTab: () => {}
+      handleBack: () => false
     };
   }
 
-  /* ---- Shared subtab switching ---- */
-  function setSubTab(tab) {
-    const isStudio = tab !== 'mangadex';
-    tabStudioBtn?.classList.toggle('is-active', isStudio);
-    tabStudioBtn?.setAttribute('aria-selected', String(isStudio));
-    tabMdBtn?.classList.toggle('is-active', !isStudio);
-    tabMdBtn?.setAttribute('aria-selected', String(!isStudio));
-    if (panelStudio) panelStudio.hidden = !isStudio;
-    if (panelMd) panelMd.hidden = isStudio;
-  }
-
+  /* ---- Tool mode switching ---- */
   function setToolMode(mode) {
     const isPack = mode !== 'batch';
     modePackBtn?.classList.toggle('is-active', isPack);
@@ -104,8 +91,6 @@ export function createBookStudioController({
     if (!isPack) void refreshBooks();
   }
 
-  tabStudioBtn?.addEventListener('click', () => setSubTab('studio'));
-  tabMdBtn?.addEventListener('click', () => setSubTab('mangadex'));
   modePackBtn?.addEventListener('click', () => setToolMode('pack'));
   modeBatchBtn?.addEventListener('click', () => setToolMode('batch'));
 
@@ -113,7 +98,11 @@ export function createBookStudioController({
    * Tool 1: TXT/MD -> EPUB 3 Packager
    * ===================================================================== */
   const txtInput = byId('bs-txt-files');
+  const dropZoneEl = byId('bs-drop-zone');
+  const dropZoneBtn = byId('bs-u032-zone');
   const clearFilesBtn = byId('btn-bs-clear-files');
+  const agentStepsEl = byId('bs-u454-steps');
+  const agentFillEl = byId('bs-u454-fill');
   const fileListEl = byId('bs-file-list');
   const titleInput = byId('bs-book-title');
   const authorInput = byId('bs-book-author');
@@ -328,36 +317,96 @@ export function createBookStudioController({
     }
   }
 
+  async function ingestLocalFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setPackStatus('Đang đọc tệp vào bộ nhớ…');
+    let added = 0;
+    let zipInfoCount = 0;
+    for (const f of files) {
+      const name = String(f.name || 'tep.txt');
+      try {
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (/\.zip$/i.test(name)) {
+          const extracted = await extractNovelEntriesFromZip(bytes);
+          if (extracted.kind === 'epub') {
+            onToast?.(`“${name}” là tệp EPUB sẵn — hãy thêm trực tiếp ở tab Thư viện.`, 4200);
+            continue;
+          }
+          for (const entry of extracted.files) {
+            loadedFiles.push(entry);
+            added++;
+            zipInfoCount++;
+          }
+        } else {
+          loadedFiles.push({
+            name,
+            size: bytes.byteLength,
+            bytes,
+            format: /\.md$/i.test(name) ? 'md' : 'txt'
+          });
+          added++;
+        }
+      } catch (err) {
+        onToast?.(err?.message || `Không đọc được tệp ${name}`, 4200);
+      }
+    }
+    if (added > 0 && titleInput && !titleInput.value.trim()) {
+      const firstStem = loadedFiles[0].name.replace(/\.(txt|md|zip)$/i, '').replace(/[_]+/g, ' ').trim();
+      titleInput.value = firstStem;
+    }
+    renderFileList();
+    if (added > 0) {
+      const ok = runPreviewParse();
+      if (ok && zipInfoCount > 0) {
+        onToast?.(`Đã giải nén an toàn ${zipInfoCount} tệp từ gói ZIP.`);
+      }
+    } else {
+      syncPackButtons();
+    }
+  }
+
   txtInput?.addEventListener('change', async () => {
     // Copy FileList before clearing input.value (Android WebView SAF safety)
     const files = Array.from(txtInput.files || []);
     txtInput.value = '';
-    if (!files.length) return;
-    setPackStatus('Đang đọc tệp vào bộ nhớ…');
-    let added = 0;
-    for (const f of files) {
-      try {
-        const buf = await f.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const name = String(f.name || 'tep.txt');
-        loadedFiles.push({
-          name,
-          size: bytes.byteLength,
-          bytes,
-          format: /\.md$/i.test(name) ? 'md' : 'txt'
-        });
-        added++;
-      } catch (_) {
-        onToast?.(`Không đọc được tệp ${f.name || ''}`);
-      }
-    }
-    if (added > 0 && titleInput && !titleInput.value.trim()) {
-      const firstStem = loadedFiles[0].name.replace(/\.(txt|md)$/i, '').replace(/[_]+/g, ' ').trim();
-      titleInput.value = firstStem;
-    }
-    renderFileList();
-    if (added > 0) runPreviewParse();
+    await ingestLocalFiles(files);
   });
+
+  dropZoneBtn?.addEventListener('click', () => {
+    txtInput?.click();
+  });
+
+  if (dropZoneEl) {
+    let dragDepth = 0;
+    const isFileDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    dropZoneEl.addEventListener('dragenter', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      dropZoneEl.classList.add('is-over');
+    });
+    dropZoneEl.addEventListener('dragover', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      dropZoneEl.classList.add('is-over');
+    });
+    dropZoneEl.addEventListener('dragleave', (e) => {
+      if (!isFileDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropZoneEl.classList.remove('is-over');
+    });
+    dropZoneEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropZoneEl.classList.remove('is-over');
+      if (e.dataTransfer?.files?.length) {
+        void ingestLocalFiles(e.dataTransfer.files);
+      }
+    });
+  }
 
   clearFilesBtn?.addEventListener('click', () => {
     loadedFiles = [];
@@ -553,6 +602,70 @@ export function createBookStudioController({
     if (exportEpubBtn) exportEpubBtn.disabled = running || exportBusy || !hasBook;
   }
 
+  function renderAgentSteps(state, clampedPct) {
+    if (!agentStepsEl || !state) return;
+    const totalRange = Math.max(1, (state.endIndex - state.startIndex) + 1);
+    const s = state.stats || {};
+    const doneCh = (s.completedChapters || 0) + (s.skippedChapters || 0);
+    const st = String(state.status || 'idle');
+
+    const map = {
+      prepare: { status: 'wait', meta: '' },
+      translate: { status: 'wait', meta: '' },
+      cache: { status: 'wait', meta: '' },
+      done: { status: 'wait', meta: '' }
+    };
+    let fillRatio = 0;
+
+    if (st === 'completed') {
+      map.prepare = { status: 'done', meta: `${totalRange} ch` };
+      map.translate = { status: 'done', meta: `${doneCh}/${totalRange} ch` };
+      map.cache = { status: 'done', meta: `${s.translatedBlocks || 0} mới · ${s.cachedBlocks || 0} cache` };
+      map.done = { status: 'done', meta: '100%' };
+      fillRatio = 1;
+    } else if (st === 'running') {
+      map.prepare = { status: 'done', meta: `${totalRange} ch` };
+      map.translate = { status: 'run', meta: `${doneCh}/${totalRange} ch` };
+      map.cache = {
+        status: (s.translatedBlocks || 0) + (s.cachedBlocks || 0) > 0 ? 'run' : 'wait',
+        meta: `${s.translatedBlocks || 0} mới · ${s.cachedBlocks || 0} cache`
+      };
+      map.done = { status: 'wait', meta: `${clampedPct}%` };
+      fillRatio = Math.max(0.28, Math.min(0.85, 0.33 + (clampedPct / 100) * 0.45));
+    } else if (st === 'paused') {
+      map.prepare = { status: 'done', meta: `${totalRange} ch` };
+      map.translate = { status: 'wait', meta: `Dừng ${doneCh}/${totalRange}` };
+      map.cache = {
+        status: (s.translatedBlocks || 0) + (s.cachedBlocks || 0) > 0 ? 'done' : 'wait',
+        meta: `${s.translatedBlocks || 0} mới · ${s.cachedBlocks || 0} cache`
+      };
+      map.done = { status: 'wait', meta: 'Tạm dừng' };
+      fillRatio = Math.max(0.33, (clampedPct / 100) * 0.67);
+    } else if (st === 'cancelled' || st === 'error') {
+      map.prepare = { status: 'done', meta: `${totalRange} ch` };
+      map.translate = { status: 'wait', meta: st === 'cancelled' ? 'Đã hủy' : 'Lỗi' };
+      map.cache = {
+        status: (s.translatedBlocks || 0) > 0 ? 'done' : 'wait',
+        meta: `${s.translatedBlocks || 0} mới`
+      };
+      map.done = { status: 'wait', meta: `${clampedPct}%` };
+      fillRatio = Math.min(0.6, (clampedPct / 100) * 0.6);
+    }
+
+    agentStepsEl.classList.toggle('is-done', st === 'completed');
+    if (agentFillEl) agentFillEl.style.setProperty('--u454-p', fillRatio.toFixed(3));
+    agentStepsEl.querySelectorAll('.u454-s[data-bs-step]').forEach((li) => {
+      const key = li.getAttribute('data-bs-step');
+      const info = map[key];
+      if (!info) return;
+      li.dataset.s = info.status;
+      if (info.status === 'run') li.setAttribute('aria-current', 'step');
+      else li.removeAttribute('aria-current');
+      const metaEl = li.querySelector(`[data-bs-meta="${key}"]`);
+      if (metaEl) metaEl.textContent = info.meta;
+    });
+  }
+
   function renderJobProgress(state) {
     if (!progressBox || !state) return;
     progressBox.hidden = false;
@@ -565,6 +678,7 @@ export function createBookStudioController({
 
     if (progressBarEl) progressBarEl.style.width = `${clampedPct}%`;
     if (progressTrackEl) progressTrackEl.setAttribute('aria-valuenow', String(clampedPct));
+    renderAgentSteps(state, clampedPct);
 
     if (progressTextEl) {
       const chNum = Math.min(state.endIndex + 1, state.currentIndex + 1);
@@ -873,9 +987,30 @@ export function createBookStudioController({
   // Initial lightweight check for paused queue banner
   void refreshPausedBanner();
 
+  function loadExternalFiles({ files = [], title = '', author = '', lang = '' } = {}) {
+    const list = Array.isArray(files) ? files.filter((f) => f && f.bytes) : [];
+    if (!list.length) return false;
+    setToolMode('pack');
+    loadedFiles = list.map((f) => ({
+      name: String(f.name || 'chuong.txt'),
+      size: Number(f.size) || f.bytes.byteLength || 0,
+      bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes),
+      format: f.format || (/\.md$/i.test(String(f.name || '')) ? 'md' : 'txt')
+    }));
+    parsedChapters = [];
+    if (titleInput && title) titleInput.value = String(title).trim();
+    if (authorInput && author) authorInput.value = String(author).trim();
+    if (langSelect && lang && ['vi', 'zh', 'ja', 'en', 'ko'].includes(lang)) {
+      langSelect.value = lang;
+    }
+    renderFileList();
+    syncPackButtons();
+    return runPreviewParse();
+  }
+
   return {
     refreshBooks,
-    setSubTab,
+    loadExternalFiles,
     handleBack: () => false
   };
 }

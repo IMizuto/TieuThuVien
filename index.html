@@ -247,39 +247,19 @@
         <ul class="lib-grid" id="library-list"></ul>
       </section>
 
-      <!-- VIEW 1B: KHÁM PHÁ (Xưởng Sách · MangaDex) -->
-      <section class="view" id="view-explore" aria-label="Xưởng Sách và MangaDex">
+      <!-- VIEW 1B: XƯỞNG SÁCH (Đóng gói TXT→EPUB & Dịch hàng loạt) -->
+      <section class="view" id="view-studio" aria-label="Xưởng Sách">
         <div class="explore-hero">
-          <p class="eyebrow">Xưởng Sách &amp; Khám phá</p>
-          <h2 class="explore-title">Xưởng Sách &amp; <em>MangaDex</em></h2>
-          <p class="explore-sub">Đóng gói tệp TXT thành EPUB chuẩn, dịch hàng loạt nhiều chương ngay trên máy hoặc tìm truyện tranh qua API chính thức <strong>api.mangadex.org</strong>.</p>
-        </div>
-
-        <div class="explore-subtabs" role="tablist" aria-label="Chuyển đổi Xưởng Sách và MangaDex">
-          <button
-            id="btn-explore-tab-studio"
-            class="explore-subtab is-active"
-            type="button"
-            role="tab"
-            aria-selected="true"
-            aria-controls="explore-panel-studio"
-          >Xưởng Sách</button>
-          <button
-            id="btn-explore-tab-mangadex"
-            class="explore-subtab"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="explore-panel-mangadex"
-          >MangaDex</button>
+          <p class="eyebrow">Xưởng Sách</p>
+          <h2 class="explore-title">Xưởng <em>Sách</em></h2>
+          <p class="explore-sub">Đóng gói tệp TXT / MD thành EPUB 3 chuẩn và dịch hàng loạt nhiều chương ngay trên thiết bị.</p>
         </div>
 
         <!-- Book Studio Panel (Phase 18 · Step 18.3) -->
         <section
-          id="explore-panel-studio"
+          id="studio-panel"
           class="explore-sources-panel bs-panel"
-          role="tabpanel"
-          aria-labelledby="btn-explore-tab-studio"
+          aria-label="Công cụ Xưởng Sách"
         >
           <div class="bs-mode-tabs" role="tablist" aria-label="Chọn công cụ Xưởng Sách">
             <button
@@ -304,12 +284,25 @@
           <div id="bs-panel-pack" class="bs-tool-panel" role="tabpanel" aria-labelledby="btn-bs-mode-pack">
             <p class="bs-note">Xử lý 100% cục bộ trên thiết bị. Chọn 1 hoặc nhiều tệp <strong>.txt / .md</strong>, sắp thứ tự, sửa tiêu đề mục lục rồi lưu thành EPUB 3.</p>
 
-            <div class="bs-file-toolbar">
-              <label class="btn-primary btn-primary--sm bs-file-pick" for="bs-txt-files">
-                <span>+ Chọn tệp TXT / MD</span>
-                <input id="bs-txt-files" type="file" accept=".txt,.md,text/plain,text/markdown" multiple hidden />
-              </label>
-              <button id="btn-bs-clear-files" class="btn-mini" type="button" hidden>Xóa danh sách</button>
+            <!-- Lucian #032 Drag-and-drop upload (adapted to Warm Folio) -->
+            <div class="ux u032 bs-u032" id="bs-drop-zone">
+              <button type="button" id="bs-u032-zone" class="u032-zone" aria-describedby="bs-u032-hint">
+                <svg class="u032-dash" viewBox="0 0 340 132" preserveAspectRatio="none" aria-hidden="true">
+                  <rect x="1" y="1" width="338" height="130" rx="18" ry="18" />
+                </svg>
+                <span class="u032-orb" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M12 16V4M7 9l5-5 5 5" />
+                    <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                  </svg>
+                </span>
+                <b>Kéo thả tệp vào đây hoặc <em>chọn tệp</em></b>
+                <small id="bs-u032-hint">Hỗ trợ .txt · .md · .zip (tự giải nén an toàn, chọn nhiều tệp)</small>
+              </button>
+              <input id="bs-txt-files" type="file" accept=".txt,.md,.zip,text/plain,text/markdown,application/zip" multiple hidden />
+              <div class="bs-drop-foot">
+                <button id="btn-bs-clear-files" class="btn-mini" type="button" hidden>Xóa danh sách</button>
+              </div>
             </div>
 
             <ul id="bs-file-list" class="bs-file-list" aria-label="Danh sách tệp nguồn"></ul>
@@ -450,6 +443,32 @@
                 <div class="bs-progress-fill" id="bs-progress-bar"></div>
               </div>
               <p id="bs-progress-stats" class="bs-progress-stats"></p>
+              <!-- Lucian #454 Agent task steps (adapted to Warm Folio) -->
+              <div class="ux u454 bs-u454" id="bs-u454-steps">
+                <i class="u454-tr" aria-hidden="true"><i id="bs-u454-fill"></i></i>
+                <ol class="u454-l" aria-label="Các bước dịch hàng loạt">
+                  <li class="u454-s" data-s="wait" data-bs-step="prepare">
+                    <span class="u454-ic" aria-hidden="true"><i class="u454-d"></i><i class="u454-sp"></i><span class="u454-ck"><svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9" /></svg></span></span>
+                    <span class="u454-t">Nạp sách &amp; ngữ cảnh AI</span>
+                    <span class="u454-m" data-bs-meta="prepare"></span>
+                  </li>
+                  <li class="u454-s" data-s="wait" data-bs-step="translate">
+                    <span class="u454-ic" aria-hidden="true"><i class="u454-d"></i><i class="u454-sp"></i><span class="u454-ck"><svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9" /></svg></span></span>
+                    <span class="u454-t">Dịch tuần tự từng chương</span>
+                    <span class="u454-m" data-bs-meta="translate"></span>
+                  </li>
+                  <li class="u454-s" data-s="wait" data-bs-step="cache">
+                    <span class="u454-ic" aria-hidden="true"><i class="u454-d"></i><i class="u454-sp"></i><span class="u454-ck"><svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9" /></svg></span></span>
+                    <span class="u454-t">Lưu cache &amp; cập nhật bộ nhớ</span>
+                    <span class="u454-m" data-bs-meta="cache"></span>
+                  </li>
+                  <li class="u454-s" data-s="wait" data-bs-step="done">
+                    <span class="u454-ic" aria-hidden="true"><i class="u454-d"></i><i class="u454-sp"></i><span class="u454-ck"><svg viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9" /></svg></span></span>
+                    <span class="u454-t">Sẵn sàng xuất EPUB bản dịch</span>
+                    <span class="u454-m" data-bs-meta="done"></span>
+                  </li>
+                </ol>
+              </div>
             </div>
 
             <div id="bs-quick-export" class="bs-export-box">
@@ -469,83 +488,104 @@
             <div id="bs-batch-log" class="bs-log" role="log" aria-live="polite" aria-label="Nhật ký dịch hàng loạt"></div>
           </div>
         </section>
+      </section>
 
-        <!-- MangaDex Official JSON API Panel (Phase 16 · Step 16.2) -->
-        <div
-          id="explore-panel-mangadex"
-          role="tabpanel"
-          aria-labelledby="btn-explore-tab-mangadex"
-          hidden
-        >
-        <section
-          class="explore-sources-panel md-panel"
-          aria-labelledby="md-panel-title"
-        >
-          <header class="md-panel-header">
-            <div class="md-panel-heading">
-              <h3 id="md-panel-title" class="md-panel-title">MangaDex</h3>
-              <span class="md-badge">Truyện tranh</span>
+      <!-- VIEW 1C: TÌM TRUYỆN (Gợi ý tên gốc · Tìm nguồn tải TXT/ZIP/EPUB · Đóng gói nhanh) -->
+      <section class="view" id="view-finder" aria-label="Tìm truyện">
+        <div class="explore-hero">
+          <p class="eyebrow">Tìm truyện gốc</p>
+          <h2 class="explore-title">Tìm <em>truyện</em></h2>
+          <p class="explore-sub">Gợi ý tên gốc Trung · Nhật · Anh, tìm nguồn tải TXT / ZIP / EPUB hoặc dán URL trực tiếp để đóng gói vào Thư viện.</p>
+        </div>
+
+        <section id="finder-panel" class="explore-sources-panel nf-panel" aria-label="Tìm truyện gốc và nguồn tải">
+          <!-- Lucian #034 Airport autocomplete (adapted to Warm Folio) -->
+          <div class="ux u034 nf-u034" id="nf-autocomplete">
+            <label class="u034-lab" for="nf-title-input">Tên truyện (tiếng Việt hoặc tên gốc)</label>
+            <div class="u034-box">
+              <svg class="u034-pl" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"></circle>
+                <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+              </svg>
+              <div class="u034-wrap">
+                <span id="nf-title-ghost" class="u034-ghost" aria-hidden="true"></span>
+                <input
+                  id="nf-title-input"
+                  class="u034-in"
+                  type="text"
+                  role="combobox"
+                  aria-autocomplete="both"
+                  aria-expanded="false"
+                  aria-controls="nf-suggest-list"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="140"
+                  placeholder="VD: Quỷ Bí Chi Chủ, Re:Zero, 诡秘之主…"
+                />
+              </div>
+              <span id="nf-lang-badge" class="u034-code" aria-hidden="true"></span>
             </div>
-            <p class="md-panel-note">
-              API công khai chính thức <strong>api.mangadex.org</strong>
-              · HTTPS-only
-              · Chỉ hiển thị nội dung <strong>safe</strong>/<strong>suggestive</strong>
-              · Ảnh đi qua tầng mạng an toàn zero-log
-            </p>
-          </header>
-
-          <div class="md-search-row" role="search" aria-label="Tìm truyện MangaDex">
-            <label class="md-field md-query-field" for="md-search-input">
-              <span class="md-field-label">Tên truyện</span>
-              <input
-                id="md-search-input"
-                class="modal-field md-input"
-                type="search"
-                placeholder="Nhập tên manga…"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-                enterkeyhint="search"
-                maxlength="200"
-                aria-controls="md-results"
-              />
-            </label>
-
-            <label class="md-field md-lang-field" for="md-lang-select">
-              <span class="md-field-label">Ngôn ngữ chương</span>
-              <select id="md-lang-select" class="modal-field md-select">
-                <option value="" selected>Tất cả (VI, EN, JA, ZH)</option>
-                <option value="vi">Tiếng Việt</option>
-                <option value="en">Tiếng Anh</option>
-                <option value="ja">Tiếng Nhật</option>
-                <option value="zh">Tiếng Trung</option>
-              </select>
-            </label>
-
-            <button
-              id="btn-md-search"
-              class="btn-primary btn-primary--sm md-search-btn"
-              type="button"
-              aria-controls="md-results"
-            >Tìm MangaDex</button>
+            <ul id="nf-suggest-list" class="u034-list" role="listbox" aria-label="Gợi ý tên gốc" hidden>
+              <li class="u034-hl" role="presentation"></li>
+            </ul>
           </div>
 
-          <p id="md-status" class="explore-status md-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+          <div class="nf-controls-row">
+            <label class="nf-field">
+              <span class="nf-field-label">Ngôn ngữ gốc</span>
+              <select id="nf-lang-select" class="modal-field nf-select">
+                <option value="auto" selected>Tự nhận diện</option>
+                <option value="zh">Trung (ZH)</option>
+                <option value="ja">Nhật (JA)</option>
+                <option value="en">Anh (EN)</option>
+              </select>
+            </label>
+            <label class="nf-field">
+              <span class="nf-field-label">Định dạng ưu tiên</span>
+              <select id="nf-format-select" class="modal-field nf-select">
+                <option value="txt" selected>TXT</option>
+                <option value="zip">ZIP (chứa TXT)</option>
+                <option value="epub">EPUB</option>
+                <option value="all">Tất cả (TXT/ZIP/EPUB)</option>
+              </select>
+            </label>
+            <button id="btn-nf-ai-suggest" class="btn-mini nf-action-btn" type="button">Gợi ý tên gốc (AI)</button>
+            <button id="btn-nf-search" class="btn-primary btn-primary--sm nf-action-btn" type="button">Tìm nguồn tải</button>
+          </div>
 
-          <div id="md-results" class="md-results" aria-label="Kết quả tìm kiếm MangaDex" aria-busy="false"></div>
+          <p id="nf-status" class="nf-status" role="status" aria-live="polite" hidden></p>
 
-          <section id="md-detail-card" class="md-detail-card" aria-labelledby="md-detail-title" aria-busy="false" hidden>
-            <header class="md-detail-header">
-              <h4 id="md-detail-title" class="md-detail-title"></h4>
-              <button id="btn-md-detail-close" class="btn-mini md-detail-close" type="button" aria-label="Đóng chi tiết và quay lại kết quả">Quay lại</button>
-            </header>
-            <p id="md-detail-meta" class="md-detail-meta"></p>
-            <p id="md-detail-desc" class="md-detail-desc" hidden></p>
-            <button id="btn-md-save-read" class="btn-primary btn-primary--sm md-save-read" type="button" disabled>Lưu vào tủ &amp; đọc chương đầu</button>
-            <div id="md-detail-chapters" class="md-chapter-list" role="region" aria-label="Danh sách chương MangaDex" tabindex="0"></div>
-          </section>
+          <div id="nf-results-wrap" class="nf-results-wrap">
+            <div id="nf-external-links" class="nf-external-links" hidden></div>
+
+            <div id="nf-blocked-box" class="nf-blocked-box" role="alert" hidden>
+              <p id="nf-blocked-msg" class="nf-blocked-msg"></p>
+              <a id="nf-blocked-open" class="btn-mini btn-mini--active" target="_blank" rel="noopener noreferrer">Mở trong trình duyệt</a>
+            </div>
+
+            <div id="nf-results" class="nf-results" aria-label="Kết quả nguồn tải" aria-busy="false"></div>
+          </div>
+
+          <div class="nf-direct-box">
+            <label class="nf-field-label" for="nf-direct-url">Dán URL trực tiếp (.txt / .zip / .epub hoặc trang tải)</label>
+            <div class="nf-direct-row">
+              <input
+                id="nf-direct-url"
+                class="modal-field nf-direct-input"
+                type="url"
+                placeholder="https://.../truyen.txt hoặc .zip / .epub"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="btn-nf-inspect-url" class="btn-mini btn-mini--active nf-inspect-btn" type="button">Kiểm tra URL</button>
+            </div>
+            <div id="nf-direct-result" class="nf-direct-result" hidden></div>
+          </div>
+
+          <div class="nf-actions">
+            <button id="btn-finder-open-studio" class="btn-mini" type="button">Mở Xưởng Sách (nạp tệp có sẵn)</button>
+          </div>
         </section>
-        </div>
       </section>
 
       <!-- VIEW 2: ĐANG ĐỌC (Fullscreen Immersive Reader) -->
@@ -1950,14 +1990,26 @@
         </button>
       </li>
       <li role="none">
-        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="explore">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="studio">
           <span class="u041-ic" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"></circle>
-              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 12 12 17 22 12"></polyline>
+              <polyline points="2 17 12 22 22 17"></polyline>
             </svg>
           </span>
-          <span class="u041-lab">Khám phá</span>
+          <span class="u041-lab">Xưởng Sách</span>
+        </button>
+      </li>
+      <li role="none">
+        <button type="button" class="tab-btn u041-tab" role="tab" aria-selected="false" data-tab="finder">
+          <span class="u041-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"></circle>
+              <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+            </svg>
+          </span>
+          <span class="u041-lab">Tìm truyện</span>
         </button>
       </li>
       <li role="none">

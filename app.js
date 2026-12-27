@@ -15,8 +15,8 @@ import {
 import { createLibrary } from './js/library.js';
 import { createReader } from './js/reader.js';
 import { createTranslateProfileSheet } from './js/translate-profile.js';
-import { createExploreController } from './js/web-reader.js';
 import { createBookStudioController } from './js/book-studio-ui.js';
+import { createNovelFinderController } from './js/novel-finder-ui.js';
 import { coverToneClass, bindCoverSpotlightTilt } from './js/covers.js';
 import {
   PROVIDERS,
@@ -320,25 +320,26 @@ function switchThemeWithReveal(theme, originBtn) {
 }
 
 function switchTab(tabId) {
-  currentTab = tabId;
-  if (tabId !== 'reader') {
+  const nextTab = tabId === 'explore' ? 'studio' : tabId;
+  currentTab = nextTab;
+  if (nextTab !== 'reader') {
     reader?.flushSave?.();
     reader?.exitFullscreen();
   } else if (reader?.getActive()) {
     document.body.classList.add('is-reading');
   }
   document.querySelectorAll('.view').forEach((v) => {
-    v.classList.toggle('is-active', v.id === `view-${tabId}`);
+    v.classList.toggle('is-active', v.id === `view-${nextTab}`);
   });
   document.querySelectorAll('.tab-btn').forEach((b) => {
-    b.setAttribute('aria-selected', String(b.dataset.tab === tabId));
+    b.setAttribute('aria-selected', String(b.dataset.tab === nextTab));
   });
-  notchedTabs?.sync(tabId);
-  if (tabId === 'library' && library) library.refresh().catch(() => {});
-  if (tabId === 'explore') {
+  notchedTabs?.sync(nextTab);
+  if (nextTab === 'library' && library) library.refresh().catch(() => {});
+  if (nextTab === 'studio') {
     bookStudio?.refreshBooks().catch(() => {});
   }
-  if (tabId === 'settings') refreshTranslateCacheUI();
+  if (nextTab === 'settings') refreshTranslateCacheUI();
   updateBackToTopVisibility();
   window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
 }
@@ -1170,17 +1171,23 @@ async function openBookInReader(meta, blob) {
   updateBackToTopVisibility();
 }
 
-const explore = createExploreController({
-  onOpenBook: (meta, blob) => openBookInReader(meta, blob),
-  onLibraryChanged: () => library?.refresh?.().catch(() => {}),
-  onToast: showToast
-});
-
 const bookStudio = createBookStudioController({
   onOpenBook: (meta, blob) => openBookInReader(meta, blob),
   onLibraryChanged: () => library?.refresh?.().catch(() => {}),
   onToast: showToast,
   onOpenSettings: () => switchTab('settings')
+});
+
+const novelFinder = createNovelFinderController({
+  onOpenStudio: () => switchTab('studio'),
+  onSendToStudio: (payload) => {
+    switchTab('studio');
+    bookStudio?.loadExternalFiles?.(payload);
+  },
+  onOpenBook: (meta, blob) => openBookInReader(meta, blob),
+  onLibraryChanged: () => library?.refresh?.().catch(() => {}),
+  onOpenSettings: () => switchTab('settings'),
+  onToast: showToast
 });
 
 const folioStageEl = document.getElementById('folio-stage');
@@ -1591,7 +1598,7 @@ window.__ttvHandleBack = () => {
     translateProfileSheet.close();
     return true;
   }
-  if (explore?.handleBack?.()) return true;
+  if (novelFinder?.handleBack?.()) return true;
   if (bookStudio?.handleBack?.()) return true;
   if (pasteModal && !pasteModal.hidden) {
     pasteModal.hidden = true;

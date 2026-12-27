@@ -63,6 +63,7 @@ WEBDAV_ALLOW_LOOPBACK = os.environ.get("TTV_WEBDAV_ALLOW_LOOPBACK", "0") == "1"
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 DEFAULT_SOURCE_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_SOURCE_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_FILE_BYTES = 20 * 1024 * 1024
 SOURCE_TIMEOUT_SEC = 20
 SOURCE_MAX_REDIRECTS = 5
 ALLOWED_SOURCE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
@@ -110,6 +111,9 @@ _CAPTCHA_MARKERS = (
     "verify you are human",
     "are you a robot",
     "captcha-delivery",
+    "anomaly-modal",
+    "bots use duckduckgo",
+    "please complete the following challenge",
 )
 _AUTH_MARKERS = (
     'type="password"',
@@ -937,6 +941,139 @@ def _fetch_external_source_image(url_str: str, max_bytes: int = DEFAULT_SOURCE_I
         }
 
 
+def _sanitize_download_filename(raw_name: str) -> str:
+    """Strip path traversal, slashes and control characters from a downloaded filename."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", str(raw_name or "")).strip()
+    cleaned = cleaned.replace("\\", "/").split("/")[-1].strip()
+    cleaned = cleaned.replace("..", "_").strip(" .")
+    if not cleaned:
+        return "novel.txt"
+    return cleaned[:140]
+
+
+def _extract_filename_from_disposition(header_val: str, fallback_url: str) -> str:
+    raw = str(header_val or "")
+    m_star = re.search(r"""filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)""", raw)
+    if m_star:
+        candidate = unquote(m_star.group(1).strip().strip('"').strip("'"))
+        if candidate:
+            return _sanitize_download_filename(candidate)
+    m_plain = re.search(r"""filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))""", raw, re.IGNORECASE)
+    if m_plain:
+        candidate = (m_plain.group(1) or m_plain.group(2) or "").strip().strip("'\"")
+        if candidate:
+            return _sanitize_download_filename(unquote(candidate))
+    try:
+        parsed = urlparse(str(fallback_url or ""))
+        seg = parsed.path.rstrip("/").split("/")[-1]
+        if seg:
+            return _sanitize_download_filename(unquote(seg))
+    except Exception:
+        pass
+    return "novel.txt"
+
+
+def _looks_like_html_payload(content_type: str, data: bytes) -> bool:
+    ctype = str(content_type or "").split(";", 1)[0].strip().lower()
+    if "text/html" in ctype or "application/xhtml+xml" in ctype:
+        return True
+    sample = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return sample.startswith(b"<!doctype html") or sample.startswith(b"<html")
+
+
+def _fetch_external_source_file(url_str: str, max_bytes: int = MAX_SOURCE_FILE_BYTES) -> dict:
+    """Stateless zero-log HTTPS binary file fetcher (.txt/.zip/.epub) with SSRF/DNS-rebinding guard."""
+    capped = max(1024, min(int(max_bytes or MAX_SOURCE_FILE_BYTES), MAX_SOURCE_FILE_BYTES))
+    current_url = str(url_str or "").strip()
+    ctx = ssl.create_default_context()
+    redirects = 0
+
+    while True:
+        _, host, port, path = _validate_source_url(current_url)
+        pinned_ip = _resolve_public_source_ip(host, port)
+        conn = _PinnedHTTPSConnection(host, port, pinned_ip, SOURCE_TIMEOUT_SEC, ctx)
+        try:
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": "TieuThuVien/3.0 (Local-First Reader)",
+                    "Accept": "text/plain,application/zip,application/epub+zip,application/octet-stream,*/*;q=0.5",
+                    "Accept-Encoding": "gzip, deflate, identity",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            status = resp.status
+            location = resp.getheader("Location") or ""
+            content_type = resp.getheader("Content-Type") or ""
+            content_encoding = resp.getheader("Content-Encoding") or ""
+            disposition = resp.getheader("Content-Disposition") or ""
+            server_hdr = resp.getheader("Server") or ""
+            cf_mitigated = resp.getheader("CF-Mitigated") or ""
+
+            if status in (301, 302, 303, 307, 308) and location.strip():
+                if redirects >= SOURCE_MAX_REDIRECTS:
+                    raise RuntimeError("Nguồn tệp chuyển hướng quá nhiều lần")
+                next_url = urljoin(current_url, location.strip())
+                _validate_source_url(next_url)
+                current_url = next_url
+                redirects += 1
+                continue
+
+            raw_bytes = resp.read(capped + 1)
+            if len(raw_bytes) > capped:
+                raise OverflowError("Tệp vượt quá giới hạn tối đa 20 MB. Hãy tải bằng trình duyệt rồi nạp vào Xưởng Sách.")
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        decompressed = _decompress_source_body(raw_bytes, content_encoding, capped)
+        is_html = _looks_like_html_payload(content_type, decompressed)
+        if status != 200 or is_html:
+            sample_text = decompressed[:16384].decode("utf-8", errors="ignore")
+            blocked, blocked_kind, blocked_msg = _detect_source_block(
+                status=status,
+                content_type=content_type,
+                server=server_hdr,
+                cf_mitigated=cf_mitigated,
+                body_sample=sample_text,
+            )
+            if blocked:
+                return {
+                    "ok": True,
+                    "blocked": True,
+                    "blockedKind": blocked_kind,
+                    "blockedMessage": blocked_msg,
+                    "finalUrl": current_url,
+                    "status": status,
+                }
+            if status != 200:
+                return {"ok": False, "status": status, "error": f"Không tải được tệp nguồn (HTTP {status})"}
+            return {
+                "ok": True,
+                "blocked": False,
+                "isHtmlPage": True,
+                "status": status,
+                "finalUrl": current_url,
+                "contentType": content_type,
+            }
+
+        return {
+            "ok": True,
+            "blocked": False,
+            "isHtmlPage": False,
+            "status": status,
+            "finalUrl": current_url,
+            "contentType": content_type,
+            "fileName": _extract_filename_from_disposition(disposition, current_url),
+            "bytes": len(decompressed),
+            "data": decompressed,
+        }
+
+
 def _validate_llm_target(url_str: str) -> tuple[str, int, str, str]:
     """Validate external LLM API target (HTTPS-only, public pinned IP against SSRF/rebinding)."""
     _, host, port, path = _validate_source_url(url_str)
@@ -1632,6 +1769,63 @@ class TTVHandler(SimpleHTTPRequestHandler):
         except (OSError, TimeoutError, http.client.HTTPException, RuntimeError):
             self._send_json(502, {"ok": False, "error": "Không thể tải ảnh bìa từ nguồn truyện"})
 
+    def _handle_source_file_post(self) -> None:
+        """Stateless zero-log HTTPS binary file proxy (.txt/.zip/.epub, <= 20 MB)."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 8192:
+            self._send_json(400, {"ok": False, "error": "Kích thước yêu cầu không hợp lệ"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "JSON yêu cầu không hợp lệ"})
+            return
+        if not isinstance(req, dict):
+            self._send_json(400, {"ok": False, "error": "Định dạng yêu cầu không hợp lệ"})
+            return
+        try:
+            result = _fetch_external_source_file(
+                url_str=str(req.get("url") or ""),
+                max_bytes=req.get("maxBytes") if isinstance(req.get("maxBytes"), int) else MAX_SOURCE_FILE_BYTES,
+            )
+        except PermissionError as exc:
+            self._send_json(403, {"ok": False, "error": str(exc)})
+            return
+        except OverflowError as exc:
+            self._send_json(413, {"ok": False, "error": str(exc)})
+            return
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        except ssl.SSLError:
+            self._send_json(502, {"ok": False, "error": "Lỗi chứng chỉ TLS/SSL khi tải tệp nguồn"})
+            return
+        except (OSError, TimeoutError, http.client.HTTPException, RuntimeError):
+            self._send_json(502, {"ok": False, "error": "Không thể tải tệp từ nguồn truyện"})
+            return
+
+        if result.get("blocked") or result.get("isHtmlPage") or not result.get("ok"):
+            code = 200 if result.get("ok") else 502
+            self._send_json(code, result)
+            return
+
+        payload = result.get("data") or b""
+        safe_url = quote(str(result.get("finalUrl") or "").replace("\r", "").replace("\n", ""), safe=":/?#[]@!$&'()*+,;=-._~%")
+        safe_name = quote(str(result.get("fileName") or "novel.txt").replace("\r", "").replace("\n", ""), safe="")
+        safe_ctype = str(result.get("contentType") or "application/octet-stream").replace("\r", "").replace("\n", "")[:160]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-TTV-Final-Url", safe_url[:1024])
+        self.send_header("X-TTV-File-Name", safe_name[:512])
+        self.send_header("X-TTV-Content-Type", safe_ctype)
+        self.end_headers()
+        self.wfile.write(payload)
+
     def _handle_llm_proxy_post(self) -> None:
         """Stateless zero-log HTTPS POST proxy on 127.0.0.1 for CORS-blocked LLM APIs."""
         try:
@@ -1726,6 +1920,9 @@ class TTVHandler(SimpleHTTPRequestHandler):
             return
         if clean_path == "/api/source/image":
             self._handle_source_image_post()
+            return
+        if clean_path == "/api/source/file":
+            self._handle_source_file_post()
             return
         if clean_path == "/api/llm/proxy":
             self._handle_llm_proxy_post()

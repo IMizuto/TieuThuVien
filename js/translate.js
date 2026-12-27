@@ -2806,6 +2806,78 @@ export async function explainTermWithAI(term, contextText = '', opts = {}) {
   return { text: res.text, provider, model: res.model };
 }
 
+/** Optional BYOK/Ollama helper to suggest original ZH/JA/EN/KO novel titles (explicit user click only). */
+export async function suggestOriginalTitlesWithAI(query, opts = {}) {
+  const cleanQuery = normalizeText(query).slice(0, 140);
+  if (!cleanQuery) throw new Error('Thiếu tên truyện cần gợi ý.');
+  const prefs = getTranslatePrefs();
+  const effective = resolveEffectiveTranslatePrefs({
+    globalPrefs: prefs,
+    seriesMeta: opts.seriesMeta,
+    bookMeta: opts.bookMeta
+  });
+  const provider = PROVIDERS[opts.provider] ? opts.provider : effective.provider;
+  if (!PROVIDERS[provider]?.isLLM) {
+    throw new Error('Cần chọn nguồn AI (BYOK hoặc Ollama) trong Cài đặt để gợi ý tên gốc.');
+  }
+  const apiKey = requireKeyIfNeeded(provider, opts.apiKey);
+  const primaryModel = resolveModel(prefs, provider, opts.model || (provider === effective.provider ? effective.model : ''));
+  const modelChain = resolveFallbackChain(prefs, provider, primaryModel, opts.fallbackModels);
+  const models = modelChain.length ? modelChain : (primaryModel ? [primaryModel] : ['']);
+  const ollamaUrl = (opts.ollamaUrl || effective.ollamaUrl).replace(/\/+$/, '');
+  const customBaseUrl = opts.customBaseUrl ?? effective.customBaseUrl;
+  const paceDelayMs = opts.batchDelayMs === undefined
+    ? prefs.batchDelayMs
+    : clampDelayMs(opts.batchDelayMs, prefs.batchDelayMs);
+  const paceKey = getLlmPaceKey(provider, customBaseUrl, ollamaUrl);
+  const langHint = ['zh', 'ja', 'en', 'ko'].includes(opts.langHint) ? opts.langHint : 'auto';
+  const langNote = langHint === 'auto'
+    ? 'Ưu tiên nhận diện đúng ngôn ngữ gốc (Trung/Nhật/Anh/Hàn).'
+    : `Ưu tiên ngôn ngữ gốc: ${langHint}.`;
+  const systemPrompt =
+    'Bạn là trợ lý thư mục tiểu thuyết quốc tế. Từ tên truyện tiếng Việt hoặc tên gốc do người dùng nhập, ' +
+    'hãy gợi ý tối đa 5 tên gốc chính xác nhất (Trung/Nhật/Anh/Hàn). ' +
+    `${langNote} ` +
+    'Chỉ trả về JSON thuần theo đúng schema: ' +
+    '{"items":[{"title":"<tên gốc>","lang":"zh|ja|en|ko","author":"<tác giả hoặc rỗng>","viTitle":"<tên Việt tương ứng>","note":"<ngắn <= 40 ký tự>"}]}. ' +
+    'Không dùng markdown, không giải thích ngoài JSON. Nếu không chắc, vẫn trả tối đa 1-3 ứng viên gần nhất hoặc {"items":[]}.';
+  const userPrompt = `Tên truyện cần tra tên gốc: "${cleanQuery}"`;
+
+  let lastErr = null;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    if (i > 0 && getModelCooldownRemainingMs(paceKey, model) > 0) continue;
+    try {
+      const res = await invokeLLM({
+        provider,
+        apiKey,
+        model,
+        ollamaUrl,
+        customBaseUrl,
+        systemPrompt,
+        userPrompt,
+        signal: opts.signal,
+        temperature: 0.2,
+        jsonMode: true,
+        fetchImpl: opts.fetchImpl,
+        proxyImpl: opts.proxyImpl,
+        paceKey,
+        delayMs: paceDelayMs
+      });
+      return { text: res.text, provider, model: res.model };
+    } catch (err) {
+      if (err && typeof err === 'object' && !err.model && model) err.model = model;
+      lastErr = err;
+      if (Number(err?.status) === 429) {
+        setModelCooldown(paceKey, model, err?.retryAfterMs || 0);
+        if (i < models.length - 1) continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error('Không thể gợi ý tên gốc từ AI.');
+}
+
 /** Quick connectivity check for Settings UI (skips cache). */
 export async function testProvider(opts = {}) {
   const sampleSrc = 'A quiet library welcomes every reader.';
